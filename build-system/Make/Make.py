@@ -310,6 +310,8 @@ class BazelCommandLine:
 
         if self.disable_provisioning_profiles:
             combined_arguments += ['--//Telegram:disableProvisioningProfiles']
+            # rules_apple otherwise still requests a device profile at archive time.
+            combined_arguments += ['--features=disable_legacy_signing']
         if self.disable_extensions:
             combined_arguments += ['--//Telegram:disableExtensions']
 
