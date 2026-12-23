@@ -50,6 +50,7 @@ class BazelCommandLine:
         self.show_actions = False
         self.enable_sandbox = False
         self.disable_provisioning_profiles = False
+        self.disable_extensions = False
         self.profile_swift = False
         self.embed_watch_app = False
         self.watch_api_id = None
@@ -309,6 +310,8 @@ class BazelCommandLine:
 
         if self.disable_provisioning_profiles:
             combined_arguments += ['--//Telegram:disableProvisioningProfiles']
+        if self.disable_extensions:
+            combined_arguments += ['--//Telegram:disableExtensions']
 
         combined_arguments += self.common_args
         combined_arguments += self.common_build_args
@@ -673,6 +676,9 @@ def build(bazel, arguments):
 
     bazel_command_line.set_split_swiftmodules(arguments.enableParallelSwiftmoduleGeneration)
 
+    if arguments.disableProvisioningProfiles:
+        bazel_command_line.set_disable_provisioning_profiles()
+    bazel_command_line.disable_extensions = arguments.disableExtensions
     bazel_command_line.invoke_build()
 
     # App Store review rejects a non-public libicucore function, and nothing before it does (ICUImportCheck.py).
@@ -1094,6 +1100,10 @@ if __name__ == '__main__':
         metavar='number'
     )
     add_project_and_build_common_arguments(buildParser)
+    buildParser.add_argument('--disableProvisioningProfiles', action='store_true',
+                             help='Build without embedding provisioning profiles.')
+    buildParser.add_argument('--disableExtensions', action='store_true',
+                             help='Build the main app without app extensions.')
     buildParser.add_argument(
         '--configuration',
         choices=[
