@@ -23,9 +23,9 @@ http_archive(
 # Its version must match the vendored runtime's (third-party/lean-runtime/VENDOR.md).
 http_archive(
     name = "lean_toolchain",
-    urls = ["https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-darwin_aarch64.tar.zst"],
-    sha256 = "65f22a4f047738ec742667b3247e836a86ebf06eabc12655c3dee00637e37866",
-    strip_prefix = "lean-4.34.1-darwin_aarch64",
+    urls = ["https://github.com/leanprover/lean4/releases/download/v4.34.1/lean-4.34.1-darwin.tar.zst"],
+    sha256 = "c2fee70250444e46c1106a27bddfef948d1e563eef431eaac05bb946b2f73d3a",
+    strip_prefix = "lean-4.34.1-darwin",
     build_file = "//build-system/lean:lean_toolchain.BUILD",
 )
 

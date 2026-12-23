@@ -198,6 +198,8 @@ jobs:
             --buildNumber="$BUILD_NUMBER" \
             "$@"
           }
+          echo "Checking Lean on $(uname -m)"
+          build_target --target=//build-system/lean:lean_version
           echo "Checking SwiftTL on $(sw_vers -productVersion) before compiling the app"
           build_target --target=//submodules/TelegramApi:TelegramApiGenerated
           build_target --outputBuildArtifactsPath="build/artifacts"
