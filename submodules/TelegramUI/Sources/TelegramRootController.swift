@@ -85,6 +85,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var chatListController: ChatListController?
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
+    private var clipsController: BetaClipsController?
     
     private var permissionsDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
@@ -238,6 +239,17 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         if showNewsTab {
             controllers.append(newsController)
         }
+        let clipsController = BetaClipsController()
+        clipsController.openChats = { [weak self] in
+            self?.openChatsController(activateSearch: false)
+        }
+        clipsController.returnToClips = { [weak tabBarController, weak clipsController] in
+            guard let tabBarController, let clipsController,
+                  let index = tabBarController.controllers.firstIndex(where: { $0 === clipsController }) else { return }
+            tabBarController.selectedIndex = index
+        }
+        self.clipsController = clipsController
+        controllers.append(clipsController)
         controllers.append(chatListController)
         
         var restoreSettignsController: (ViewController & SettingsController)?
@@ -294,6 +306,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
         if showNewsTab, let newsController = self.newsController {
             controllers.append(newsController)
+        }
+        if let clipsController = self.clipsController {
+            controllers.append(clipsController)
         }
         controllers.append(self.chatListController!)
         controllers.append(self.accountSettingsController!)

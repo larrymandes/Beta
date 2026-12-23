@@ -1,109 +1,225 @@
-name: CI
+name: Build Beta Clips IPA
 
 on:
   push:
-    branches: [ master ]
-
+    branches: [ clips ]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: macos-26
+    timeout-minutes: 360
 
     steps:
-      - uses: actions/checkout@v2
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          submodules: 'recursive'
-          fetch-depth: '0'
+          persist-credentials: false
+          fetch-depth: 1
 
-      - name: Set active Xcode path
+      - name: Fetch public dependencies
         run: |
-          XCODE_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["xcode"]);')
-          sudo xcode-select -s /Applications/Xcode_$XCODE_VERSION.app/Contents/Developer
+          set -euo pipefail
+          git submodule update --init --recursive --jobs 4
 
       - name: Create canonical source directory
+        shell: bash
         run: |
-          set -x
+          set -euo pipefail
           sudo mkdir -p /Users/Shared
-          cp -R $GITHUB_WORKSPACE /Users/Shared/
-          mv /Users/Shared/$(basename $GITHUB_WORKSPACE) /Users/Shared/telegram-ios
+          mkdir -p /Users/Shared/telegram-ios
+          rsync -a --exclude=.git "$GITHUB_WORKSPACE/" /Users/Shared/telegram-ios/
+          mkdir -p /Users/Shared/telegram-ios/build-input
+          mkdir -p "$HOME/telegram-bazel-cache"
+          mkdir -p "$RUNNER_TEMP/bazel-root"
 
-      - name: Build the App
+
+      - name: Allow unsigned device bundles without provisioning profiles
+        shell: bash
         run: |
-          set -x
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
 
-          # source code paths are included in the final binary, so we need to make them stable across builds
-          SOURCE_DIR=/Users/Shared/telegram-ios
+          path = Path("/Users/Shared/telegram-ios/build-system/bazel-rules/rules_apple/apple/internal/partials/provisioning_profile.bzl")
+          source = path.read_text()
+          start = source.index("    if not profile_artifact:")
+          end = source.index("\n\n    # Create intermediate file", start)
+          replacement = "    if not profile_artifact:\n        # Unsigned device builds intentionally omit embedded provisioning profiles.\n        return struct(bundle_files = [])"
+          source = source[:start] + replacement + source[end:]
+          path.write_text(source)
+          print("Patched rules_apple: missing profile now means an unsigned bundle.")
+          PY
 
-          # use canonical bazel root
-          BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
+      - name: Select available Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          REQUESTED_XCODE="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
+          REQUESTED_APP="/Applications/Xcode_${REQUESTED_XCODE}.app"
 
-          cd $SOURCE_DIR
+          if [[ -d "$REQUESTED_APP" ]]; then
+            SELECTED_APP="$REQUESTED_APP"
+            echo "Using requested Xcode $REQUESTED_XCODE"
+          else
+            echo "Xcode $REQUESTED_XCODE is not installed on this runner."
+            echo "Selecting the newest installed Xcode instead."
+            SELECTED_APP="$(find /Applications -maxdepth 1 -type d -name 'Xcode*.app' | sort -V | tail -n 1)"
+            if [[ -z "$SELECTED_APP" ]]; then
+              echo "ERROR: no Xcode installation found"
+              exit 1
+            fi
+            echo "Fallback: $SELECTED_APP"
+          fi
+
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Check Clips sources and public metadata parser
+        run: |
+          set -euo pipefail
+          src=submodules/TelegramUI/Sources
+          xcrun swiftc -frontend -parse "$src"/BetaClips*.swift "$src/TelegramRootController.swift"
+          xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/BetaClipsFeed.swift" "$src/BetaClipsPlayer.swift"
+          cp "$src/BetaClipsFeed.swift" "$RUNNER_TEMP/main.swift"
+          cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{},"stats":{"diggCount":3},"authorStats":{"followerCount":25}}"#
+          func parseFixture(_ key: String, _ body: String) -> [BetaClip] {
+              let html = "<script id='__UNIVERSAL_DATA_FOR_REHYDRATION__' type='application/json'>{\"__DEFAULT_SCOPE__\":{\"\(key)\":\(body)}}</script>"
+              return BetaClip.parse(Data(html.utf8))
+          }
+          let items = parseFixture("webapp.foryou.video", "{\"itemList\":[\(post),{}]}")
+          precondition(items.count == 1 && items[0].followers == 25 && items[0].counts[0] == 3)
+          precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(post)}}").first?.author == "Author")
+          precondition(BetaClip.parse(Data("no data".utf8)).isEmpty)
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/main.swift"
+
+      - name: Backport iOS 27.1 reserved-region APIs for older SDKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Selected iPhoneOS SDK: $SDK_VERSION"
+
+          python3 - "$SDK_VERSION" <<'PY'
+          import sys
+          from pathlib import Path
+
+          def version(value):
+              return tuple(int(part) for part in value.split(".")[:3])
+
+          if version(sys.argv[1]) >= (27, 1):
+              print("SDK supports reservedRegions; keeping native iOS 27.1 implementation.")
+              raise SystemExit(0)
+
+          root = Path("/Users/Shared/telegram-ios")
+          patches = [
+              (
+                  root / "submodules/Display/Source/ReservedArea.swift",
+                  [
+                      "    if #available(iOS 27.1, *) {",
+                      "        return view.reservedRegions(kind: .occlusion).filter(\\.isActive).map(\\.frame)",
+                      "    }",
+                      "    return []",
+                  ],
+                  [
+                      "    // Older SDK: retain the existing table-based fallback.",
+                      "    return []",
+                  ],
+              ),
+              (
+                  root / "submodules/Display/Source/WindowContent.swift",
+                  [
+                      "        if #available(iOS 27.1, *) {",
+                      "            return self.eventView.reservedRegions(kind: .division).first(where: \\.isActive)?.frame",
+                      "        }",
+                      "        return nil",
+                  ],
+                  [
+                      "        // Older SDK: no system division report is available.",
+                      "        return nil",
+                  ],
+              ),
+          ]
+
+          for path, old_lines, new_lines in patches:
+              source = path.read_text()
+              old = "\n".join(old_lines)
+              if old not in source:
+                  raise SystemExit(f"Expected source block not found in {path}; refusing an unsafe patch.")
+              path.write_text(source.replace(old, "\n".join(new_lines), 1))
+              print(f"Patched SDK-incompatible reservedRegions call in {path.name}")
+          PY
+
+      - name: Restore Bazel caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/telegram-bazel-cache
+          key: beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
+            beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /Users/Shared/telegram-ios
 
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
+          RUN_NUMBER="${{ github.run_number }}"
+          BUILD_NUMBER="$((RUN_NUMBER + BUILD_NUMBER_OFFSET))"
 
-          export APP_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["app"]);')
-          export COMMIT_COUNT=$(git rev-list --count HEAD)
-          export COMMIT_COUNT="$(($COMMIT_COUNT+$BUILD_NUMBER_OFFSET))"
-          export BUILD_NUMBER="$COMMIT_COUNT"
-          echo "BUILD_NUMBER=$(echo $BUILD_NUMBER)" >> $GITHUB_ENV
-          echo "APP_VERSION=$(echo $APP_VERSION)" >> $GITHUB_ENV
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          mkdir -p build/artifacts
           python3 -u build-system/Make/Make.py \
-            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --overrideXcodeVersion \
+            --bazelUserRoot="$RUNNER_TEMP/bazel-root" \
+            --cacheDir="$HOME/telegram-bazel-cache" \
             build \
             --configurationPath="build-system/appstore-configuration.json" \
-            --codesigningInformationPath=build-system/fake-codesigning \
+            --xcodeManagedCodesigning \
+            --disableProvisioningProfiles \
+            --disableExtensions \
             --configuration=release_arm64 \
-            --buildNumber="$BUILD_NUMBER"
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath="build/artifacts"
 
-          # collect ipa
-          OUTPUT_PATH="build/artifacts"
-          rm -rf "$OUTPUT_PATH"
-          mkdir -p "$OUTPUT_PATH"
-          for f in bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa; do
-            cp "$f" $OUTPUT_PATH/
-          done
+          IPA="build/artifacts/Telegram.ipa"
+          if [[ ! -s "$IPA" ]]; then
+            echo "ERROR: build completed without producing $IPA"
+            find bazel-bin bazel-out -type f -name '*.ipa' -print 2>/dev/null || true
+            exit 1
+          fi
 
-          # collect dsym
-          mkdir -p build/DSYMs
-          for f in bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/*.dSYM; do
-            cp -R "$f" build/DSYMs/
-          done
-          zip -r "./$OUTPUT_PATH/Telegram.DSYMs.zip" build/DSYMs 1>/dev/null
+          echo "IPA produced:"
+          ls -lh "$IPA"
+          unzip -t "$IPA"
 
-      - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          mkdir -p build/artifacts
+          cp "$IPA" "build/artifacts/Beta-Clips.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: build-${{ env.BUILD_NUMBER }}
-          release_name: Telegram ${{ env.APP_VERSION }} (${{ env.BUILD_NUMBER }})
-          body: |
-            An unsigned build of Telegram for iOS ${{ env.APP_VERSION }} (${{ env.BUILD_NUMBER }})
-          draft: false
-          prerelease: false
+          name: Beta-Clips-IPA-${{ env.BUILD_NUMBER }}
+          path: /Users/Shared/telegram-ios/build/artifacts/Beta-Clips.ipa
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload Release IPA
-        id: upload-release-ipa 
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Save Bazel caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
         with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: /Users/Shared/telegram-ios/build/artifacts/Telegram.ipa
-          asset_name: Telegram.ipa
-          asset_content_type: application/zip
-
-      - name: Upload Release DSYM
-        id: upload-release-dsym 
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: /Users/Shared/telegram-ios/build/artifacts/Telegram.DSYMs.zip
-          asset_name: Telegram.DSYMs.zip
-          asset_content_type: application/zip
+          path: |
+            ~/telegram-bazel-cache
+          key: beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
