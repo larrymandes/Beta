@@ -2,7 +2,7 @@ name: Build Beta Clips IPA
 
 on:
   push:
-    branches: [ clips ]
+    branches: [ clips-intel ]
   workflow_dispatch:
 
 concurrency:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 360
 
     steps:
@@ -214,7 +214,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Beta-Clips-IPA-${{ env.BUILD_NUMBER }}
+          name: Beta-Clips-IntelHost-IPA-${{ env.BUILD_NUMBER }}
           path: /Users/Shared/telegram-ios/build/artifacts/Beta-Clips.ipa
           if-no-files-found: error
           retention-days: 14
