@@ -121,6 +121,19 @@ jobs:
               raise SystemExit(0)
 
           root = Path("/Users/Shared/telegram-ios")
+          if version(sys.argv[1]) < (27,):
+              debug = root / "submodules/DebugSettingsUI/Sources"
+              controller = debug / "DebugController.swift"
+              check = debug / "SimPlanStatusCheck.swift"
+              source = controller.read_text()
+              rows = "\n".join(f"        entries.append(.{key})" for key in ("simBindingHeader", "simPlanStatusCheck", "simPlanStatusInfo"))
+              signature = "func presentSimPlanStatusCheck(context: AccountContext, present: @escaping (ViewController) -> Void)"
+              if source.count(rows) != 1 or signature not in check.read_text():
+                  raise SystemExit("Unexpected SIM debug sources")
+              controller.write_text(source.replace(rows, "        // SIM diagnostics require SDK 27"))
+              check.write_text("import AccountContext\nimport Display\n" + signature + " {}\n")
+              print("Disabled iOS 27 SIM diagnostics for older SDK")
+
           patches = [
               (
                   root / "submodules/Display/Source/ReservedArea.swift",
