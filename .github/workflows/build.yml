@@ -5,6 +5,10 @@ on:
     branches: [ clips ]
   workflow_dispatch:
 
+concurrency:
+  group: beta-clips-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

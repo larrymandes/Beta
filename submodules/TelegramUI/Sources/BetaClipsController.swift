@@ -59,7 +59,7 @@ final class BetaClipsController: ViewController {
 
     override func loadDisplayNode() {
         displayNode = ASDisplayNode()
-        let root = displayNode.view
+        let root: UIView = displayNode.view
         root.backgroundColor = .black
         root.addSubview(player)
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
@@ -196,7 +196,7 @@ final class BetaClipsController: ViewController {
     }
 
     @objc private func background() {
-        if mini { closeMini() }
+        if mini { restore() }
         suspend()
     }
 
@@ -229,7 +229,7 @@ final class BetaClipsController: ViewController {
             empty.setTitle(feed.loading ? "Loading clips…" : "No clips available\nTap to retry", for: .normal)
             return
         }
-        player.show(clip.id)
+        player.show(clip)
         nameLabel.text = clip.author
         audience.text = clip.followers.map { "\(compact($0)) subscribers" } ?? "@\(clip.handle)"
         caption.text = clip.caption

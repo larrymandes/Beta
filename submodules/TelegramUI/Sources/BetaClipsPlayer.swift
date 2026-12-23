@@ -2,28 +2,75 @@ import UIKit
 import WebKit
 
 private final class ClipEvents: NSObject, WKScriptMessageHandler {
-    var callback: ((String) -> Void)?
+    var callback: ((String, [String: Any]) -> Void)?
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        if message.frameInfo.isMainFrame, let value = message.body as? String { callback?(value) }
+        guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url,
+              url.scheme == "https", url.host == "www.tiktok.com",
+              let event = message.body as? [String: Any] else { return }
+        callback?(url.lastPathComponent, event)
     }
 }
 
+// Use the public post page's own player. Only observe standard HTML media events.
+// The web view retains its layout size when moved into the small chat overlay.
 final class BetaClipsPlayer: UIView {
     private let events = ClipEvents()
     private let web: WKWebView
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
-    private var currentId: String?
-    private var paused = false
+    private var currentClip: BetaClip?
     private var failed = false
+    private var videoRect: CGRect?
+    private var deadline: DispatchWorkItem?
     var ended: (() -> Void)?
+
+    private static let observe = """
+    (() => {
+      const notify = data => window.webkit.messageHandlers.playback.postMessage(data);
+      let active;
+      function measure(){
+        if(!active || !active.isConnected)return;
+        const r=active.getBoundingClientRect();
+        if(r.width>80 && r.height>80) notify({type:'layout', x:r.x, y:r.y, w:r.width, h:r.height, width:innerWidth});
+      }
+      const resize=new ResizeObserver(measure);
+      document.addEventListener('playing', e=>{
+        if(!(e.target instanceof HTMLVideoElement))return;
+        if(e.target.getBoundingClientRect().width<=80)return;
+        active=e.target;
+        active.loop=false;
+        resize.disconnect();
+        resize.observe(active);
+        measure();
+        notify({type:'playing'});
+      },true);
+      document.addEventListener('pause',e=>{if(e.target===active)notify({type:'paused'})},true);
+      document.addEventListener('ended',e=>{if(e.target===active)notify({type:'ended'})},true);
+      addEventListener('resize',measure);
+      addEventListener('scroll',measure,true);
+      document.addEventListener('loadedmetadata',e=>{
+        if(e.target instanceof HTMLVideoElement){
+          e.target.playsInline=true;
+          if(e.target.getBoundingClientRect().width>80 && e.target.paused)notify({type:'available'});
+        }
+      },true);
+      window.toggleClip=()=>{
+        const v=active||Array.from(document.querySelectorAll('video')).find(el=>el.getBoundingClientRect().width>80);
+        if(!v)return;
+        if(!v.paused&&!v.muted)v.pause();
+        else {v.muted=false;v.play().catch(()=>notify({type:'paused'}))}
+      };
+    })();
+    """
 
     override init(frame: CGRect) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(events, name: "playback")
+        let scripts = config.userContentController
+        scripts.add(events, contentWorld: .defaultClient, name: "playback")
+        scripts.addUserScript(WKUserScript(source: Self.observe, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         web = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
         backgroundColor = .black
@@ -41,25 +88,29 @@ final class BetaClipsPlayer: UIView {
         state.textAlignment = .center
         state.numberOfLines = 0
         addSubview(state)
-        events.callback = { [weak self] value in
-            guard let self, self.currentId != nil else { return }
-            switch value {
-            case "error":
-                self.failed = true
+        events.callback = { [weak self] id, event in
+            guard let self, self.currentClip?.id == id else { return }
+            switch event["type"] as? String {
+            case "layout":
+                if let x = event["x"] as? Double, let y = event["y"] as? Double,
+                   let width = event["w"] as? Double, let height = event["h"] as? Double,
+                   let viewport = event["width"] as? Double, viewport > 0, width > 1, height > 1 {
+                    let k = 390.0 / viewport
+                    self.videoRect = CGRect(x: x*k, y: y*k, width: width*k, height: height*k)
+                    self.setNeedsLayout()
+                }
+            case "available":
                 self.loader.stopAnimating()
-                self.state.text = "Video unavailable\nTap to retry or swipe up"
+                self.state.text = "Tap to play"
             case "playing":
+                self.deadline?.cancel()
                 self.loader.stopAnimating()
                 self.failed = false
                 self.state.text = nil
-                self.paused = false
+                self.web.alpha = 1
             case "ended": self.ended?()
             case "paused":
-                if !self.failed {
-                    self.loader.stopAnimating()
-                    self.paused = true
-                    self.state.text = "▶"
-                }
+                self.state.text = "▶"
             default: break
             }
         }
@@ -69,13 +120,19 @@ final class BetaClipsPlayer: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        web.frame = bounds
+        let viewport = CGRect(x: 0, y: 0, width: 390, height: 844)
+        web.bounds = viewport
+        let box = videoRect ?? viewport
+        let scale = max(bounds.width / box.width, bounds.height / box.height, 0.01)
+        web.transform = CGAffineTransform(scaleX: scale, y: scale)
+        web.center = CGPoint(x: bounds.midX + (viewport.midX - box.midX) * scale, y: bounds.midY + (viewport.midY - box.midY) * scale)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 16, dy: 12)
     }
 
     func clear() {
-        currentId = nil
+        deadline?.cancel()
+        currentClip = nil
         web.stopLoading()
         web.loadHTMLString("", baseURL: nil)
         loader.stopAnimating()
@@ -83,43 +140,33 @@ final class BetaClipsPlayer: UIView {
     }
 
     func toggle() {
-        guard let id = currentId else { return }
+        guard let clip = currentClip else { return }
         if failed {
-            show(id)
+            show(clip)
         } else {
-            paused.toggle()
-            web.evaluateJavaScript(paused ? "send('pause')" : "send('unMute');send('play')", completionHandler: nil)
+            web.evaluateJavaScript("window.toggleClip?.()", in: nil, in: .defaultClient, completionHandler: nil)
         }
     }
 
-    func show(_ id: String) {
-        currentId = id
-        paused = false
+    func show(_ clip: BetaClip) {
+        deadline?.cancel()
+        currentClip = clip
         failed = false
+        videoRect = nil
+        setNeedsLayout()
         state.text = nil
         loader.startAnimating()
-        let html = """
-        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>*{margin:0;border:0}body{background:black}iframe{position:fixed;inset:0;width:100%;height:100%}</style>
-        <iframe allow="autoplay; fullscreen" src="https://www.tiktok.com/player/v1/\(id)?controls=0&autoplay=1&loop=0&description=0&music_info=0&lang=ru-RU"></iframe>
-        <script>
-        const f=document.querySelector('iframe'), originURL='https://www.tiktok.com';
-        function send(type){f.contentWindow.postMessage({'x-tiktok-player':true,type},originURL)}
-        function report(s){window.webkit.messageHandlers.playback.postMessage(s)}
-        const deadline=setTimeout(()=>report('error'),18000);
-        addEventListener('message',e=>{
-          if(e.origin!==originURL||e.source!==f.contentWindow||!e.data||!e.data['x-tiktok-player'])return;
-          const {type,value}=e.data;
-          if(type==='onPlayerReady')send('play');
-          if(type==='onPlayerError'||type==='onError'){clearTimeout(deadline);report('error')}
-          if(type==='onStateChange'){
-            if(value===1){clearTimeout(deadline);report('playing')}
-            if(value===2){clearTimeout(deadline);report('paused')}
-            if(value===0)report('ended')
-          }
-        })
-        </script>
-        """
-        web.loadHTMLString(html, baseURL: nil)
+        web.alpha = 0.01
+        var request = URLRequest(url: URL(string: clip.link.absoluteString + "?lang=ru-RU")!)
+        request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
+        web.load(request)
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.loader.stopAnimating()
+            self.failed = true
+            self.state.text = "Video unavailable\nTap to retry or use … to open TikTok"
+        }
+        deadline = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22, execute: timeout)
     }
 }
