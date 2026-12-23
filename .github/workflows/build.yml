@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 360
 
     steps:
@@ -184,7 +184,8 @@ jobs:
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
           mkdir -p build/artifacts
-          python3 -u build-system/Make/Make.py \
+          build_target() {
+            python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             --bazelUserRoot="$RUNNER_TEMP/bazel-root" \
             --cacheDir="$HOME/telegram-bazel-cache" \
@@ -195,7 +196,11 @@ jobs:
             --disableExtensions \
             --configuration=release_arm64 \
             --buildNumber="$BUILD_NUMBER" \
-            --outputBuildArtifactsPath="build/artifacts"
+            "$@"
+          }
+          echo "Checking SwiftTL on $(sw_vers -productVersion) before compiling the app"
+          build_target --target=//submodules/TelegramApi:TelegramApiGenerated
+          build_target --outputBuildArtifactsPath="build/artifacts"
 
           IPA="build/artifacts/Telegram.ipa"
           if [[ ! -s "$IPA" ]]; then
