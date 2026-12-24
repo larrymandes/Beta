@@ -8,8 +8,9 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     private var request: URLSessionDataTask?
     weak var host: UIView?
     private var page: WKWebView?
-    private var handoff: WKWebView?
-    private var triedDesktop = false
+    private var queuedPaths: [String] = []
+    private var showingVerification = false
+    private(set) var requiresVerification = false
     private var scan = 0
     private let resumeKey: String
     private(set) var issue = "No clips available"
@@ -40,32 +41,82 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         super.init()
     }
 
-    func login(qr: Bool?, completion: @escaping () -> Void) -> UIViewController {
+    private func makeBrowser(desktop: Bool) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         config.allowsInlineMediaPlayback = true
-        let browser = WKWebView(frame: .zero, configuration: config)
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        if desktop { config.defaultWebpagePreferences.preferredContentMode = .desktop }
+        config.userContentController.addUserScript(WKUserScript(
+            source: BetaClipsDiscovery.observe, injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        return WKWebView(frame: .zero, configuration: config)
+    }
+
+    func login(qr: Bool?, completion: @escaping () -> Void) -> UIViewController {
+        // Keep a pending verification in the same WebKit document. Never move a
+        // controller's root view between hierarchies or reattach a dismissed view.
+        let pending = qr == nil ? page : nil
+        if let pending {
+            page = nil
+            pending.navigationDelegate = nil
+            pending.removeFromSuperview()
+        }
+        stop()
+        showingVerification = true
+        let browser = pending ?? makeBrowser(desktop: qr == nil)
         let controller = UIViewController()
-        controller.view = browser
+        controller.view.backgroundColor = .systemBackground
+        browser.isUserInteractionEnabled = true
+        browser.accessibilityElementsHidden = false
+        browser.translatesAutoresizingMaskIntoConstraints = false
+        controller.view.addSubview(browser)
+        let guide = controller.view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            browser.topAnchor.constraint(equalTo: guide.topAnchor),
+            browser.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            browser.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+            browser.trailingAnchor.constraint(equalTo: guide.trailingAnchor)
+        ])
         controller.title = "www.tiktok.com"
         let nav = UINavigationController(rootViewController: controller)
         nav.isModalInPresentation = true
-        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak nav] _ in
-            nav?.dismiss(animated: true)
+        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak nav, weak self] _ in
+            nav?.dismiss(animated: true) { self?.showingVerification = false }
         })
-        controller.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak nav, weak self, weak browser] _ in
-            guard let self, let browser else { return }
-            self.stop()
-            self.handoff = browser
-            self.lastRequest = .distantPast
-            self.needsLogin = false
-            browser.setAllMediaPlaybackSuspended(true, completionHandler: nil)
-            nav?.dismiss(animated: true, completion: completion)
+        controller.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak nav, weak self, weak browser, weak controller] _ in
+            guard let self, let browser, let nav, let controller else { return }
+            controller.navigationItem.rightBarButtonItem?.isEnabled = false
+            controller.navigationItem.leftBarButtonItem?.isEnabled = false
+            let close: ([String]) -> Void = { [weak self, weak nav] paths in
+                guard let self, let nav else { return }
+                self.queuedPaths = paths
+                self.canResume = true
+                self.needsLogin = false
+                self.requiresVerification = false
+                self.lastRequest = .distantPast
+                nav.dismiss(animated: true) { [weak self] in
+                    self?.showingVerification = false
+                    completion()
+                }
+            }
+            guard Self.isFeed(browser.url) else { close([]); return }
+            browser.evaluateJavaScript(BetaClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak controller] result in
+                guard let self, self.showingVerification else { return }
+                let data = (try? result.get()) as? [String: Any]
+                if data?["gate"] as? Bool == true {
+                    controller?.title = "Complete verification"
+                    controller?.navigationItem.rightBarButtonItem?.isEnabled = true
+                    controller?.navigationItem.leftBarButtonItem?.isEnabled = true
+                    return
+                }
+                close(self.freshPaths(data))
+            }
         })
         if let qr {
             let path = qr ? "qrcode" : "phone-or-email/email"
             browser.load(URLRequest(url: URL(string: "https://www.tiktok.com/login/\(path)?lang=ru-RU")!))
-        } else {
+        } else if pending == nil {
             loadFeed(browser)
         }
         return nav
@@ -74,7 +125,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     func disconnect() {
         stop()
         reset()
-        handoff = nil
+        requiresVerification = false
         canResume = false
         loading = true
         let token = generation
@@ -88,18 +139,19 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     deinit { details.invalidateAndCancel() }
 
     private func reset() {
+        queuedPaths.removeAll()
         items.removeAll()
         seen.removeAll()
         lastRequest = .distantPast
     }
 
     func open() {
-        guard !loading, items.isEmpty || Date().timeIntervalSince(lastRequest) > 3 else { return }
+        guard !showingVerification, !requiresVerification, !loading, items.isEmpty || !queuedPaths.isEmpty || Date().timeIntervalSince(lastRequest) > 3 else { return }
         loading = true
         generation += 1
         let token = generation
         issue = "No clips available"
-        triedDesktop = false
+        requiresVerification = false
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.generation == token else { return }
             self.issue = "TikTok timed out"
@@ -107,15 +159,8 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         }
         deadline = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
-        if let web = handoff {
-            handoff = nil
-            canResume = true
-            attach(web)
-            if Self.isFeed(web.url) {
-                beginScan(web)
-            } else {
-                loadFeed(web)
-            }
+        if !queuedPaths.isEmpty {
+            resolveNextBatch()
         } else if canResume || !items.isEmpty {
             startDesktop()
         } else {
@@ -164,13 +209,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     }
 
     private func startDesktop() {
-        triedDesktop = true
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
-        config.defaultWebpagePreferences.preferredContentMode = .desktop
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        config.allowsInlineMediaPlayback = true
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = makeBrowser(desktop: true)
         attach(web)
         loadFeed(web)
     }
@@ -194,8 +233,16 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     private func collect(_ webView: WKWebView, attempt: Int, scanID: Int) {
         guard webView === page, scanID == scan else { return }
         guard Self.isFeed(webView.url) else {
+            if let url = webView.url, ["www.tiktok.com", "m.tiktok.com"].contains(url.host ?? ""),
+               url.path.hasPrefix("/captcha") || url.path.hasPrefix("/verify") {
+                requireVerification()
+                return
+            }
             if webView.url?.host == "www.tiktok.com", webView.url?.path.hasPrefix("/login") == true {
-                if !triedDesktop { startDesktop(); return }
+                if canResume {
+                    requireVerification()
+                    return
+                }
                 reset()
                 needsLogin = true
                 canResume = false
@@ -205,53 +252,64 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             finish()
             return
         }
-        let extract = #"""
-        (() => {
-          const paths = new Set();
-          const add = value => {
-            try {
-              const u = new URL(value,location.href);
-              if (!['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(u.hostname)) return;
-              const path = u.pathname.replace(/\/$/,'');
-              if (/^\/@[a-zA-Z0-9_.]{1,64}\/video\/[0-9]{12,24}$/.test(path)) paths.add(path);
-            } catch {}
-          };
-          add(location.href);
-          for (const a of document.querySelectorAll('a[href*="/video/"],link[rel="canonical"],meta[property="og:url"]')) add(a.href || a.content);
-          try {
-            const scope = JSON.parse(document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent || '{}').__DEFAULT_SCOPE__;
-            for (const post of scope?.['webapp.foryou.video']?.itemList || []) {
-              if (post.author?.uniqueId && post.id) add('/@'+post.author.uniqueId+'/video/'+post.id);
-            }
-          } catch {}
-          return Array.from(paths).slice(0,20);
-        })()
-        """#
-        webView.evaluateJavaScript(extract, in: nil, in: .defaultClient) { [weak self, weak webView] result in
+        webView.evaluateJavaScript(BetaClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak webView] result in
             guard let self, let webView, self.page === webView, self.scan == scanID else { return }
-            let paths = (try? result.get()) as? [String] ?? []
-            let fresh = paths.filter { path in
-                guard BetaClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
-                return !self.seen.contains(String(id))
+            let data = (try? result.get()) as? [String: Any]
+            if data?["gate"] as? Bool == true {
+                self.requireVerification()
+                return
             }
-            if fresh.isEmpty && attempt < (self.triedDesktop ? 10 : 3) {
+            let fresh = self.freshPaths(data)
+            if (fresh.isEmpty || (fresh.count < 3 && attempt < 2)) && attempt < 12 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak webView] in
                     guard let self, let webView else { return }
                     self.collect(webView, attempt: attempt + 1, scanID: scanID)
                 }
                 return
             }
-            if fresh.isEmpty && !self.triedDesktop { self.startDesktop(); return }
-            self.releasePage()
             if fresh.isEmpty {
-                self.issue = paths.isEmpty ? "No video links in For You" : "No new clips"
+                if data == nil {
+                    self.issue = "Could not read the feed"
+                } else if (data?["players"] as? Int ?? 0) > 0 {
+                    self.issue = "No new playable posts"
+                } else {
+                    self.issue = "TikTok did not return posts"
+                }
                 self.finish()
                 return
             }
+            self.releasePage()
             self.canResume = true
-            self.issue = "Video details unavailable"
-            self.resolve(Array(fresh.prefix(5)), generation: self.generation)
+            self.queuedPaths = fresh
+            self.resolveNextBatch()
         }
+    }
+
+    private func requireVerification() {
+        deadline?.cancel()
+        deadline = nil
+        scan += 1
+        page?.navigationDelegate = nil
+        loading = false
+        requiresVerification = true
+        issue = "TikTok verification required"
+        changed?()
+    }
+
+    private func freshPaths(_ data: [String: Any]?) -> [String] {
+        let paths = data?["paths"] as? [String] ?? []
+        var ids = seen
+        return paths.prefix(40).filter { path in
+            guard BetaClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
+            return ids.insert(String(id)).inserted
+        }
+    }
+
+    private func resolveNextBatch() {
+        issue = "Video details unavailable"
+        let batch = Array(queuedPaths.prefix(5))
+        queuedPaths.removeFirst(batch.count)
+        resolve(batch, generation: generation)
     }
 
     private func resolve(_ paths: [String], generation token: Int) {
@@ -280,6 +338,12 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             }
         }
         request?.resume()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === page else { return }
+        issue = "TikTok page stopped"
+        finish()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

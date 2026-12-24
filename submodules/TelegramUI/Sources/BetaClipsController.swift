@@ -165,7 +165,7 @@ final class BetaClipsController: ViewController {
         empty.titleLabel?.textAlignment = .center
         empty.addTarget(self, action: #selector(refresh), for: .touchUpInside)
         root.addSubview(empty)
-        openFeed.setTitle("Open TikTok For You", for: .normal)
+        openFeed.setTitle("Verify with TikTok", for: .normal)
         openFeed.addTarget(self, action: #selector(openCurrentFeed), for: .touchUpInside)
         openFeed.isHidden = true
         root.addSubview(openFeed)
@@ -240,6 +240,8 @@ final class BetaClipsController: ViewController {
 
     private func received() {
         guard showing || mini else { return }
+        openFeed.isHidden = !feed.requiresVerification || feed.loading
+        if feed.requiresVerification && pendingNext { pendingNext = false }
         if feed.items.isEmpty {
             index = 0
             pendingNext = false
@@ -259,7 +261,7 @@ final class BetaClipsController: ViewController {
     }
 
     private func render() {
-        openFeed.isHidden = current != nil || feed.needsLogin || feed.loading
+        openFeed.isHidden = !feed.requiresVerification || feed.loading
         empty.isHidden = current != nil
         info.isHidden = current == nil
         rail.isHidden = current == nil
@@ -324,7 +326,7 @@ final class BetaClipsController: ViewController {
                 move(dy < 0 ? 1 : -1)
             } else {
                 UIView.animate(withDuration: 0.22) { self.player.transform = .identity }
-                if dy > 85 && index == 0 { refresh() }
+                if dy > 85 && index == 0 && !feed.requiresVerification { refresh() }
             }
         }
     }
@@ -336,6 +338,10 @@ final class BetaClipsController: ViewController {
         let target = index + step
         guard target >= 0 else { return }
         if target >= feed.items.count {
+            if feed.requiresVerification {
+                openFeed.isHidden = false
+                return
+            }
             feed.open()
             if feed.loading {
                 pendingNext = true
@@ -364,6 +370,10 @@ final class BetaClipsController: ViewController {
     }
 
     @objc private func refresh() {
+        if feed.requiresVerification {
+            openCurrentFeed()
+            return
+        }
         if feed.needsLogin && !feed.loading {
             let options = UIAlertController(title: "Sign in to TikTok", message: "Sign in on TikTok, then tap Done to load For You.", preferredStyle: .actionSheet)
             for (title, qr) in [("Phone or email", false), ("QR code", true)] {
