@@ -18,6 +18,8 @@ final class BetaClipsController: ViewController {
     private let caption = UILabel()
     private let joinButton = UIButton(type: .system)
     private let empty = UIButton(type: .system)
+    private let feedHost = UIView()
+    private let openFeed = UIButton(type: .system)
     private let miniClose = UIButton(type: .system)
     private var counters: [UILabel] = []
     private var avatarTask: URLSessionDataTask?
@@ -72,6 +74,15 @@ final class BetaClipsController: ViewController {
         displayNode = ASDisplayNode()
         let root: UIView = displayNode.view
         root.backgroundColor = .black
+        feedHost.isUserInteractionEnabled = false
+        feedHost.accessibilityElementsHidden = true
+        feedHost.clipsToBounds = true
+        let cover = UIView()
+        cover.backgroundColor = .black
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        feedHost.addSubview(cover)
+        root.addSubview(feedHost)
+        feed.host = feedHost
         root.addSubview(player)
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
         shade.locations = [0, 0.21, 0.59, 1]
@@ -154,6 +165,10 @@ final class BetaClipsController: ViewController {
         empty.titleLabel?.textAlignment = .center
         empty.addTarget(self, action: #selector(refresh), for: .touchUpInside)
         root.addSubview(empty)
+        openFeed.setTitle("Open TikTok For You", for: .normal)
+        openFeed.addTarget(self, action: #selector(openCurrentFeed), for: .touchUpInside)
+        openFeed.isHidden = true
+        root.addSubview(openFeed)
         rail.isHidden = true
         info.isHidden = true
         displayNodeDidLoad()
@@ -163,6 +178,7 @@ final class BetaClipsController: ViewController {
         super.containerLayoutUpdated(layout, transition: transition)
         let size = layout.size
         let rect = CGRect(origin: .zero, size: size)
+        feedHost.frame = rect
         if !mini { player.frame = rect }
         shade.frame = rect
         let top = max(layout.statusBarHeight ?? 0, layout.safeInsets.top) + 10
@@ -171,6 +187,7 @@ final class BetaClipsController: ViewController {
         tabs.frame = CGRect(x: (size.width - 218) / 2, y: top, width: 218, height: 42)
         rail.frame = CGRect(x: size.width - layout.safeInsets.right - 62, y: max(top + 46, bottom - 360), width: 50, height: 254)
         empty.frame = CGRect(x: 20, y: size.height / 2 - 60, width: size.width - 40, height: 120)
+        openFeed.frame = CGRect(x: 20, y: empty.frame.maxY + 8, width: size.width - 40, height: 48)
         info.frame = CGRect(x: left, y: bottom - 84, width: size.width - left - layout.safeInsets.right - 18, height: 84)
         layoutInfo()
     }
@@ -242,6 +259,7 @@ final class BetaClipsController: ViewController {
     }
 
     private func render() {
+        openFeed.isHidden = current != nil || feed.needsLogin || feed.loading
         empty.isHidden = current != nil
         info.isHidden = current == nil
         rail.isHidden = current == nil
@@ -252,7 +270,7 @@ final class BetaClipsController: ViewController {
                 empty.setTitle("Sign in to TikTok\nPhone, email or QR code", for: .normal)
                 return
             }
-            empty.setTitle(feed.loading ? "Loading clips…" : "No clips available\nTap to retry", for: .normal)
+            empty.setTitle(feed.loading ? "Loading clips…" : "\(feed.issue)\nTap to retry", for: .normal)
             return
         }
         player.show(clip, session: feed.details)
@@ -336,6 +354,15 @@ final class BetaClipsController: ViewController {
         if feed.items.count - index < 3 { feed.open() }
     }
 
+    @objc private func openCurrentFeed() {
+        guard !feed.loading else { return }
+        let screen = feed.login(qr: nil) { [weak self] in
+            self?.feed.open()
+            self?.received()
+        }
+        present(screen, animated: true)
+    }
+
     @objc private func refresh() {
         if feed.needsLogin && !feed.loading {
             let options = UIAlertController(title: "Sign in to TikTok", message: "Sign in on TikTok, then tap Done to load For You.", preferredStyle: .actionSheet)
@@ -405,7 +432,7 @@ final class BetaClipsController: ViewController {
         mini = false
         miniClose.isHidden = true
         player.layer.cornerRadius = 0
-        displayNode.view.insertSubview(player, at: 0)
+        displayNode.view.insertSubview(player, aboveSubview: feedHost)
         player.frame = view.bounds
     }
 
