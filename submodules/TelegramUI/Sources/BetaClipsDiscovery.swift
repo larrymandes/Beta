@@ -8,8 +8,10 @@ enum BetaClipsDiscovery {
       if (location.protocol !== 'https:' ||
           !['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(location.hostname) ||
           !/^\/(?:foryou|for-you)?\/?$/.test(location.pathname)) return;
+      const onFeed = () => /^\/(?:foryou|for-you)?\/?$/.test(location.pathname);
       const paths = new Set();
       const accept = body => {
+        if (!onFeed()) return;
         for (const item of (body?.itemList || body?.item_list || []).slice(0,40)) {
           const post = item?.itemStruct || item;
           if (!post?.video || post.isAd || post.imagePost || post.privateItem ||
@@ -30,7 +32,10 @@ enum BetaClipsDiscovery {
             && /^\/api\/(?:recommend|foryou)\/item_list\/?$/.test(u.pathname);
         } catch { return false; }
       };
-      Object.defineProperty(window,'__doggygramPostPaths',{value:()=>Array.from(paths)});
+      Object.defineProperty(window,'__doggygramPostPaths',{value:(discard = false)=>{
+        if (discard) paths.clear();
+        return Array.from(paths);
+      }});
       const originalFetch = window.fetch;
       window.fetch = function(...args) {
         const promise = originalFetch.apply(this,args);
@@ -52,35 +57,18 @@ enum BetaClipsDiscovery {
 
     static let snapshot = #"""
     (() => {
-      const paths = new Set();
-      const add = value => {
-        if (typeof value !== 'string') return;
-        try {
-          const u = new URL(value,location.href);
-          if (u.protocol !== 'https:' || !['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(u.hostname)) return;
-          const path = u.pathname.replace(/\/$/,'');
-          if (/^\/@[a-zA-Z0-9_.]{1,64}\/video\/[0-9]{12,24}$/.test(path)) paths.add(path);
-        } catch {}
-      };
-      add(location.href);
-      try { window.__doggygramPostPaths?.().forEach(add); } catch {}
-      for (const a of document.querySelectorAll('a[href*="/video/"],link[rel="canonical"],meta[property="og:url"]')) add(a.href || a.content);
-      try {
-        const scope = JSON.parse(document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent || '{}').__DEFAULT_SCOPE__;
-        for (const post of scope?.['webapp.foryou.video']?.itemList || []) {
-          if (post.author?.uniqueId && post.id) add('/@'+post.author.uniqueId+'/video/'+post.id);
-        }
-      } catch {}
-      // Some layouts use a player ID and a profile link instead of a post link.
-      for (const video of document.querySelectorAll('video')) {
-        const card = video.closest('article,[data-e2e="recommend-list-item-container"],[data-e2e="feed-item"]');
-        if (!card) continue;
-        const id = (video.closest('[id*="xgwrapper-"]')?.id || card.getAttribute('data-item-id') || '').match(/(?:^|xgwrapper-)(\d{12,24})$/)?.[1];
-        const author = card.querySelector('a[href^="/@"],a[href^="https://www.tiktok.com/@"]')?.pathname?.split('/')[1];
-        if (id && author) add('/'+author+'/video/'+id);
-      }
+      // A guest feed uses the same endpoints. Wait for the account UI before
+      // accepting the ordered response, even if it arrived before hydration.
+      const visible = el => el.getBoundingClientRect().height > 0;
+      const guest = Array.from(document.querySelectorAll('[data-e2e="top-login-button"],[data-e2e="nav-login-button"]')).some(visible);
+      const profile = document.querySelector('a[data-e2e="nav-profile"]');
+      const signedIn = !guest && (!!document.querySelector('[data-e2e="profile-icon"]') ||
+        !!(profile && profile.origin === location.origin && /^\/@[a-zA-Z0-9_.]{1,64}\/?$/.test(profile.pathname)));
+      const onFeed = /^\/(?:foryou|for-you)?\/?$/.test(location.pathname);
       const gate = Array.from(document.querySelectorAll('#captcha_container, #captcha-verify-container, [id*="captcha-verify"], iframe[src*="captcha"], iframe[src*="verifycenter"]')).some(x => x.getBoundingClientRect().height > 0);
-      return {paths:Array.from(paths).slice(0,40),gate,players:document.querySelectorAll('video').length};
+      const posts = window.__doggygramPostPaths?.(guest || !onFeed || (gate && !signedIn)) || [];
+      const paths = signedIn && onFeed && !gate ? posts : [];
+      return {paths:paths.slice(0,40),gate,signedIn,guest};
     })()
     """#
 }

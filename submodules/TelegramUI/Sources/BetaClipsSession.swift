@@ -113,7 +113,9 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                     controller?.navigationItem.leftBarButtonItem?.isEnabled = true
                     return
                 }
-                close(self.freshPaths(data))
+                // A sign-in page can still contain the guest feed. Start a new
+                // For You request after login, reusing only an existing challenge.
+                close(qr == nil && data?["signedIn"] as? Bool == true ? self.freshPaths(data) : [])
             }
         })
         if let qr {
@@ -246,7 +248,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         guard let url, url.scheme == "https",
               ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(url.host ?? "") else { return false }
         let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return ["", "foryou", "for-you"].contains(path) || BetaClip.isPostPath(url.path)
+        return ["", "foryou", "for-you"].contains(path)
     }
 
     private func attach(_ web: WKWebView) {
@@ -324,7 +326,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                 self.requireVerification()
                 return
             }
-            let fresh = self.freshPaths(data)
+            let fresh = data?["signedIn"] as? Bool == true ? self.freshPaths(data) : []
             if (fresh.isEmpty || (fresh.count < 3 && attempt < 2)) && attempt < 12 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak webView] in
                     guard let self, let webView else { return }
@@ -335,10 +337,16 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             if fresh.isEmpty {
                 if data == nil {
                     self.issue = "Не удалось прочитать ленту"
-                } else if (data?["players"] as? Int ?? 0) > 0 {
-                    self.issue = "Новых роликов пока нет"
+                } else if data?["guest"] as? Bool == true {
+                    self.reset()
+                    self.canResume = false
+                    self.needsLogin = true
+                    self.issue = "Войдите в TikTok для рекомендаций"
+                } else if data?["signedIn"] as? Bool != true {
+                    self.requireVerification()
+                    return
                 } else {
-                    self.issue = "TikTok не вернул ролики"
+                    self.issue = "В ленте «Для вас» пока нет новых роликов"
                 }
                 self.finish()
                 return
