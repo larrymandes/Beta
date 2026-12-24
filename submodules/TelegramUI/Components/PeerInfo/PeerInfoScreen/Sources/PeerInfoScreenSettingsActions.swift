@@ -203,6 +203,10 @@ extension PeerInfoScreenNode {
                 })]), in: .window(.root))
         case .faq:
             self.openFaq()
+        case .pawlyGramChannel:
+            self.context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic, url: PawlyGramClipsSettings.channel, forceExternal: false, presentationData: self.presentationData, navigationController: self.controller?.navigationController as? NavigationController, dismissInput: {})
+        case .pawlyGramClips:
+            push(pawlyGramClipsSettingsController(context: self.context))
         case .tips:
             self.openTips()
         case .phoneNumber:

@@ -188,6 +188,8 @@ enum PeerInfoSettingsSection {
     case support
     case faq
     case tips
+    case pawlyGramChannel
+    case pawlyGramClips
     case phoneNumber
     case username
     case addAccount

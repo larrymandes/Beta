@@ -48,6 +48,8 @@ enum SettingsDestination {
     case support
     case faq
     case tips
+    case pawlyGramChannel
+    case pawlyGramClips
     case phoneNumber
     case username
     case addAccount
@@ -252,6 +254,10 @@ extension SettingsScreen {
                 })]), in: .window(.root))
         case .faq:
             self.openFaq()
+        case .pawlyGramChannel:
+            self.context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic, url: PawlyGramClipsSettings.channel, forceExternal: false, presentationData: self.presentationData, navigationController: self.navigationController as? NavigationController, dismissInput: {})
+        case .pawlyGramClips:
+            self.trimPush(pawlyGramClipsSettingsController(context: self.context))
         case .tips:
             self.openTips()
         case .phoneNumber:

@@ -1,5 +1,25 @@
 import Foundation
 
+// Append each page once. Loading more posts must not move the clip on screen.
+struct PawlyGramClipOrder {
+    private(set) var recent: [Int32] = []
+    private var shuffled: [Int32] = []
+    private var known = Set<Int32>()
+
+    mutating func append(_ ids: [Int32]) {
+        var fresh: [Int32] = []
+        for id in ids where known.insert(id).inserted {
+            fresh.append(id)
+        }
+        recent.append(contentsOf: fresh)
+        shuffled.append(contentsOf: fresh.shuffled())
+    }
+
+    func ids(shuffle: Bool, likedOnly: Bool) -> [Int32] {
+        return shuffle && !likedOnly ? shuffled : recent
+    }
+}
+
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
     let media: URL

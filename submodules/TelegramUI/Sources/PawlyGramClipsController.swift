@@ -1,5 +1,6 @@
 import UIKit
 import AccountContext
+import SettingsUI
 import TelegramCore
 import Display
 import AsyncDisplayKit
@@ -47,6 +48,9 @@ final class PawlyGramClipsController: ViewController {
     private var infoBottom: CGFloat = 0
     private var russian = false
     private var horizontal = false
+    private var preferences: PawlyGramClipsSettings
+    private var icons: [UIImageView] = []
+    private var dividers: [UIView] = []
     private var buttons: [UIButton] = []
     private let edgeLoader = UIActivityIndicatorView(style: .medium)
     private let context: AccountContext
@@ -91,6 +95,7 @@ final class PawlyGramClipsController: ViewController {
 
     init(context: AccountContext, language: String) {
         self.context = context
+        self.preferences = PawlyGramClipsSettings(context: context)
         self.feed = PawlyGramClipsFeed(context: context)
         super.init(navigationBarPresentationData: nil)
         statusBar.statusBarStyle = .White
@@ -201,6 +206,7 @@ final class PawlyGramClipsController: ViewController {
             let side = CGFloat([22, 21, 23, 22][number])
             icon.frame = CGRect(x: (46 - side) / 2, y: (number == 3 ? 23 : 21) - side / 2, width: side, height: side)
             button.addSubview(icon)
+            icons.append(icon)
             if number == 0 {
                 likeIcon = icon
                 likeButton = button
@@ -228,8 +234,10 @@ final class PawlyGramClipsController: ViewController {
                 divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
                 divider.isUserInteractionEnabled = false
                 button.addSubview(divider)
+                dividers.append(divider)
             }
         }
+        layoutActions()
         setLanguage(russian ? "ru" : "en")
         rail.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         rail.layer.borderWidth = 0.5
@@ -283,12 +291,31 @@ final class PawlyGramClipsController: ViewController {
         let left = layout.safeInsets.left + 16
         tabs.frame = CGRect(x: (size.width - 218) / 2, y: top, width: 218, height: 42)
         speedTag.frame = CGRect(x: size.width / 2 - 44, y: top + 50, width: 88, height: 32)
-        rail.frame = CGRect(x: size.width - layout.safeInsets.right - 58, y: max(top + 46, bottom - 360), width: 46, height: 232)
+        rail.frame.origin.x = size.width - layout.safeInsets.right - 58
         empty.frame = CGRect(x: 20, y: size.height / 2 - 60, width: size.width - 40, height: 120)
         edgeLoader.center = CGPoint(x: size.width / 2, y: bottom - 124)
         infoBottom = bottom
         info.frame = CGRect(x: left, y: bottom - 84, width: size.width - left - layout.safeInsets.right - 18, height: 84)
         layoutInfo()
+    }
+
+    private func layoutActions() {
+        tabs.isHidden = !preferences.showLikes
+        var offset: CGFloat = 0
+        for (i, button) in buttons.enumerated() {
+            button.isHidden = (i == 0 && !preferences.showLikes) || (i == 1 && !preferences.showComments)
+            if button.isHidden { continue }
+            let showsValue = i < counters.count && preferences.showCounts
+            let height: CGFloat = showsValue ? 62 : 46
+            button.frame = CGRect(x: 0, y: offset, width: 46, height: height)
+            icons[i].center = CGPoint(x: 23, y: showsValue ? 21 : 23)
+            if i < counters.count {
+                counters[i].isHidden = !showsValue
+                dividers[i].frame.origin.y = height - 0.5
+            }
+            offset += height
+        }
+        rail.frame.size = CGSize(width: 46, height: offset)
     }
 
     private func layoutInfo() {
@@ -327,6 +354,10 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func preload() {
+        guard preferences.preload else {
+            player.prepare([], session: feed.details)
+            return
+        }
         let neighbors = [1, 2, -1, -2, -3].compactMap { offset -> PawlyGramClip? in
             let i = index + offset
             return feed.items.indices.contains(i) ? feed.items[i] : nil
@@ -338,9 +369,22 @@ final class PawlyGramClipsController: ViewController {
         super.viewDidAppear(animated)
         showing = true
         if mini { restore() }
+        preferences = PawlyGramClipsSettings(context: context)
+        let leaveLiked = feed.likedOnly && !preferences.showLikes
+        let changeOrder = !feed.likedOnly && preferences.shuffle != feed.shuffle
+        if leaveLiked || changeOrder {
+            index = 0
+            tabs.selectedSegmentIndex = 0
+        }
+        layoutActions()
+        feed.configure(shuffle: preferences.shuffle, preload: preferences.preload, index: index)
         if let url = postedLink {
             postedLink = nil
             openPost(url)
+            return
+        }
+        if leaveLiked || changeOrder {
+            changeTab()
             return
         }
         feed.open(at: index)
@@ -588,7 +632,7 @@ final class PawlyGramClipsController: ViewController {
     @objc private func boostSpeed(_ gesture: UILongPressGestureRecognizer) {
         if gesture.state == .began {
             let at = gesture.location(in: player)
-            guard !mini, current != nil, at.x >= player.bounds.width * 0.65,
+            guard preferences.holdToSpeed, !mini, current != nil, at.x >= player.bounds.width * 0.65,
                   at.y < rail.frame.minY, at.y > tabs.frame.maxY else { return }
             boosting = player.boost(true)
             speedTag.isHidden = !boosting
@@ -639,7 +683,7 @@ final class PawlyGramClipsController: ViewController {
         let values = [clip.counts[0], feed.comments(clip), clip.counts[2]]
         for (i, value) in values.enumerated() {
             counters[i].text = value.map { compact($0) } ?? "–"
-            buttons[i].accessibilityValue = counters[i].text
+            buttons[i].accessibilityValue = preferences.showCounts ? counters[i].text : nil
         }
     }
 
@@ -672,7 +716,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func likeClip() {
-        guard let clip = current else { return }
+        guard preferences.showLikes, let clip = current else { return }
         let adding = !feed.liked(clip)
         feed.toggle(clip)
         guard current?.id == clip.id else { return }
@@ -684,7 +728,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func comments() {
-        guard let clip = current, let id = feed.messageId(clip) else { return }
+        guard preferences.showComments, let clip = current, let id = feed.messageId(clip) else { return }
         guard !mini, presentedViewController == nil else { return }
         let comments = PawlyGramClipComments(context: context, hearts: feed.hearts, postId: id, count: feed.comments(clip) ?? 0, russian: russian)
         comments.openProfile = openProfile

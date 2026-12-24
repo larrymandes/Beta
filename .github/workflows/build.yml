@@ -93,9 +93,22 @@ jobs:
           src=submodules/TelegramUI/Sources
           python3 build-system/Make/PostboxImportCheck.py
           xcrun swiftc -frontend -parse "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+          peer=submodules/TelegramUI/Components/PeerInfo
+          xcrun swiftc -frontend -parse submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift \
+            "$peer"/PeerInfoScreen/Sources/{PeerInfoScreen,PeerInfoScreenSettingsActions,PeerInfoSettingsItems}.swift \
+            "$peer"/ProfileScreen/Sources/Settings/{SettingsActions,SettingsRowViews}.swift
           xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPlayer.swift" "$src/PawlyGramClipResource.swift" "submodules/Display/Source/PawlyGramClipCovers.swift"
           cp "$src/PawlyGramClipsFeed.swift" "$RUNNER_TEMP/main.swift"
           cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
+          var clipOrder = PawlyGramClipOrder()
+          clipOrder.append([30, 29, 28, 28])
+          let firstPage = clipOrder.ids(shuffle: true, likedOnly: false)
+          precondition(firstPage.sorted() == [28, 29, 30])
+          clipOrder.append([28, 27, 26])
+          let mixed = clipOrder.ids(shuffle: true, likedOnly: false)
+          precondition(Array(mixed.prefix(3)) == firstPage && mixed.sorted() == [26, 27, 28, 29, 30])
+          precondition(clipOrder.ids(shuffle: false, likedOnly: false) == [30, 29, 28, 27, 26])
+          precondition(clipOrder.ids(shuffle: true, likedOnly: true) == clipOrder.recent)
           let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{"playAddr":"https://v16-webapp.tiktokcdn-eu.com/test.mp4"},"createTime":1700000000,"stats":{"diggCount":3,"playCount":154100},"authorStats":{"followerCount":25}}"#
           func parseFixture(_ key: String, _ body: String) -> [PawlyGramClip] {
               let html = "<script id='__UNIVERSAL_DATA_FOR_REHYDRATION__' type='application/json'>{\"__DEFAULT_SCOPE__\":{\"\(key)\":\(body)}}</script>"

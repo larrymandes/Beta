@@ -125,7 +125,9 @@ final class PawlyGramClipsFeed {
     private var peerId: EnginePeer.Id?
     private var state: SearchMessagesState?
     private var posts: [Int32: ClipPost] = [:]
-    private var order: [Int32] = []
+    private var order = PawlyGramClipOrder()
+    private(set) var shuffle = false
+    private var lookAhead = 7
     private var exhausted = false
     private var failures = 0
     private var reading = false
@@ -197,6 +199,12 @@ final class PawlyGramClipsFeed {
         changed?()
     }
 
+    func configure(shuffle: Bool, preload: Bool, index: Int) {
+        self.shuffle = shuffle
+        lookAhead = preload ? 7 : 2
+        limit = index + lookAhead
+    }
+
     func reset(liked: Bool, link: URL? = nil, reload: Bool = false) {
         generation += 1
         for task in tasks.values { task.cancel() }
@@ -211,12 +219,12 @@ final class PawlyGramClipsFeed {
         skipped.removeAll()
         failures = 0
         items.removeAll()
-        limit = 7
+        limit = lookAhead
         failed = false
         if reload {
             state = nil
             exhausted = false
-            order.removeAll()
+            order = PawlyGramClipOrder()
             resolved.removeAll()
         }
         resolved = resolved.filter { Date().timeIntervalSince($0.value.0) < 900 }
@@ -224,7 +232,7 @@ final class PawlyGramClipsFeed {
     }
 
     func open(at index: Int = 0) {
-        limit = max(limit, index + 7)
+        limit = max(limit, index + lookAhead)
         pump()
     }
 
@@ -252,14 +260,16 @@ final class PawlyGramClipsFeed {
             let stalled = self.state.map { $0 == cursor } ?? false
             self.state = cursor
             self.exhausted = batch.completed || stalled || batch.messages.isEmpty || batch.messages.count >= Int(batch.totalCount)
-            let existing = Set(self.order)
+            let existing = Set(self.order.recent)
+            var fresh: [Int32] = []
             for message in batch.messages.sorted(by: { $0.id.id > $1.id.id }) where message.id.peerId == peerId && !existing.contains(message.id.id) {
                 guard let url = PawlyGramClip.firstPost(in: message.text) else { continue }
                 if !self.hearts.busy(message.id) {
                     self.posts[message.id.id] = ClipPost(message: EngineMessage(message), url: url)
                 }
-                self.order.append(message.id.id)
+                fresh.append(message.id.id)
             }
+            self.order.append(fresh)
             self.pump()
         }))
     }
@@ -271,7 +281,7 @@ final class PawlyGramClipsFeed {
 
     private func locate(_ link: URL, clip: PawlyGramClip) {
         guard match == nil, let peerId else { return }
-        if let id = order.first(where: { key in
+        if let id = order.recent.first(where: { key in
             guard let post = posts[key] else { return false }
             return matches(post, clip: clip, link: link)
         }) {
@@ -317,10 +327,21 @@ final class PawlyGramClipsFeed {
             if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
             queue.append((match, standalone))
         }
-        for id in order {
+        let mixing = shuffle && !likedOnly
+        var seenIds = Set<String>()
+        var seenLinks = Set<URL>()
+        if mixing, let standalone {
+            seenLinks.insert(standalone)
+            if let clip = resolved[standalone]?.1 { seenIds.insert(clip.id) }
+        }
+        for id in order.ids(shuffle: shuffle, likedOnly: likedOnly) {
             guard let post = posts[id], !likedOnly || post.liked else { continue }
             if !skipped.contains(post.url) {
                 if match == id || standalone == post.url { continue }
+                if mixing {
+                    guard seenLinks.insert(post.url).inserted else { continue }
+                    if let clipId = resolved[post.url]?.1.id, !seenIds.insert(clipId).inserted { continue }
+                }
                 queue.append((id, post.url))
             }
             if queue.count >= limit + 1 { break }
