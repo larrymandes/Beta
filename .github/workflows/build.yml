@@ -116,11 +116,25 @@ jobs:
           def version(value):
               return tuple(int(part) for part in value.split(".")[:3])
 
+          root = Path("/Users/Shared/telegram-ios")
+          import subprocess
+          sdk = Path(subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip())
+          frameworks = sdk / "System/Library/Frameworks"
+          if not frameworks.is_dir():
+              raise SystemExit("Cannot locate iPhoneOS SDK frameworks")
+          if not (frameworks / "ScreenCaptureKit.framework" / "ScreenCaptureKit.tbd").is_file():
+              calls = root / "submodules/TelegramCallsUI/BUILD"
+              source = calls.read_text()
+              flag = '["-Wl,-weak_framework,ScreenCaptureKit"]'
+              if source.count(flag) != 1:
+                  raise SystemExit("Unexpected TelegramCallsUI link options")
+              calls.write_text(source.replace(flag, "[]"))
+              print("Omitted unavailable ScreenCaptureKit linker option")
+
           if version(sys.argv[1]) >= (27, 1):
               print("SDK supports reservedRegions; keeping native iOS 27.1 implementation.")
               raise SystemExit(0)
 
-          root = Path("/Users/Shared/telegram-ios")
           if version(sys.argv[1]) < (27,):
               debug = root / "submodules/DebugSettingsUI/Sources"
               controller = debug / "DebugController.swift"
