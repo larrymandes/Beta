@@ -1,4 +1,4 @@
-name: Build Beta Clips IPA
+name: Build DoggyGram IPA
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: beta-clips-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -244,13 +244,13 @@ jobs:
           unzip -t "$IPA"
 
           mkdir -p build/artifacts
-          cp "$IPA" "build/artifacts/Beta-Clips.ipa"
+          cp "$IPA" "build/artifacts/DoggyGram.ipa"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Beta-Clips-IntelHost-IPA-${{ env.BUILD_NUMBER }}
-          path: /Users/Shared/telegram-ios/build/artifacts/Beta-Clips.ipa
+          name: DoggyGram-IPA-${{ env.BUILD_NUMBER }}
+          path: /Users/Shared/telegram-ios/build/artifacts/DoggyGram.ipa
           if-no-files-found: error
           retention-days: 14
 
