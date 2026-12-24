@@ -4,7 +4,7 @@
 <h1 align="center">PawlyGram</h1>
 <p align="center">Неофициальный Telegram для iPhone с вкладкой «Клипы»</p>
 <p align="center">
-  <a href="https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel+is%3Asuccess"><strong>Тестовые сборки IPA</strong></a> ·
+  <a href="https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel+is%3Asuccess"><strong>Артефакты сборок IPA</strong></a> ·
   <a href="https://github.com/larrymandes/Beta/releases">Релизы</a> ·
   <a href="https://t.me/pawlygramvideos">Канал с клипами</a>
 </p>
@@ -59,9 +59,9 @@ TikTok может ограничить частоту запросов, запр
 
 README описывает текущий код. Более ранние сборки могут отличаться по функциям. Сверяйте коммит на странице запуска с [историей изменений](https://github.com/larrymandes/Beta/commits/main/).
 
-**Тестовые сборки** · Войдите в GitHub, откройте [успешные запуски ветки `clips-intel`](https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel+is%3Asuccess) и выберите нужный запуск. Внизу страницы в разделе **Artifacts** скачайте архив `PawlyGram-IPA-…` и извлеките `PawlyGram.ipa`. Артефакты хранятся 14 дней. [Все запуски](https://github.com/larrymandes/Beta/actions/workflows/build.yml) включают сборки в очереди и в процессе.
+**Артефакты сборок** · Войдите в GitHub, откройте [успешные запуски ветки `clips-intel`](https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel+is%3Asuccess) и выберите нужный запуск. Внизу страницы в разделе **Artifacts** скачайте архив `PawlyGram-IPA-…` и извлеките `PawlyGram.ipa`. Артефакты хранятся 14 дней. [Все запуски](https://github.com/larrymandes/Beta/actions/workflows/build.yml) включают сборки в очереди и в процессе.
 
-**Публичные релизы** · Когда сборка из `main` опубликована, в [Releases](https://github.com/larrymandes/Beta/releases) в разделе **Assets** доступны `PawlyGram.ipa` и `PawlyGram.ipa.sha256`. Архивы **Source code** содержат исходники.
+**Публичные релизы** · После успешной сборки и проверки IPA из `main` или `clips-intel` в [Releases](https://github.com/larrymandes/Beta/releases) в разделе **Assets** доступны `PawlyGram.ipa` и `PawlyGram.ipa.sha256`. Архивы **Source code** содержат исходники.
 
 ## Установка на iPhone
 
@@ -73,12 +73,12 @@ README описывает текущий код. Более ранние сбо�
 
 ## Проверка IPA
 
-Подтверждение происхождения IPA создаётся при публикации релиза из `main`. Для тестовых артефактов из `clips-intel` этот шаг пропускается. В описании релиза есть готовая команда с точным коммитом. Выполните её в папке с оригинальным IPA с помощью [GitHub CLI](https://cli.github.com/).
+Обе ветки публикуют подтверждение происхождения IPA. У старых сборок, доступных только в Artifacts, его может не быть. В описании релиза есть готовая команда с точным коммитом. Выполните её в папке с оригинальным IPA с помощью [GitHub CLI](https://cli.github.com/).
 
-Для проверки репозитория, ветки и сборочного процесса без привязки к конкретному релизу используйте
+Пример для `clips-intel`. Для релиза из `main` замените `refs/heads/clips-intel` на `refs/heads/main`.
 
 ```sh
-gh attestation verify PawlyGram.ipa --repo larrymandes/Beta --signer-workflow larrymandes/Beta/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
+gh attestation verify PawlyGram.ipa --repo larrymandes/Beta --signer-workflow larrymandes/Beta/.github/workflows/build.yml --source-ref refs/heads/clips-intel --deny-self-hosted-runners
 ```
 
 При желании сравните SHA-256 с указанным в релизе. В PowerShell выполните `Get-FileHash .\PawlyGram.ipa -Algorithm SHA256`, в macOS — `shasum -a 256 PawlyGram.ipa`. При переподписи файл меняется. Если исходный файл не проходит проверку, отложите установку.
@@ -91,6 +91,6 @@ gh attestation verify PawlyGram.ipa --repo larrymandes/Beta --signer-workflow la
 git clone --recurse-submodules https://github.com/larrymandes/Beta.git
 ```
 
-[Workflow сборки](https://github.com/larrymandes/Beta/blob/main/.github/workflows/build.yml) проверяет Swift и разбор метаданных, собирает приложение через Bazel на macOS и проверяет целостность IPA. Для ветки `main` после успешной сборки отдельное задание сравнивает SHA-256 с результатом на macOS, создаёт [подтверждение GitHub](https://github.com/actions/attest) и публикует релиз для того же коммита.
+[Workflow сборки](https://github.com/larrymandes/Beta/blob/main/.github/workflows/build.yml) проверяет Swift и разбор метаданных, собирает приложение через Bazel на macOS и проверяет целостность IPA. После успешной сборки в `main` или ручного запуска в `clips-intel` отдельное задание сравнивает SHA-256 с результатом на macOS, создаёт [подтверждение GitHub](https://github.com/actions/attest) и публикует релиз для того же коммита.
 
 Проект основан на [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS). При создании собственного клиента ознакомьтесь с [исходным руководством Telegram](https://github.com/larrymandes/Beta/blob/main/README.upstream.md) и [получите собственный API ID](https://core.telegram.org/api/obtaining_api_id). PawlyGram не связан с Telegram или TikTok официально.

@@ -320,7 +320,10 @@ jobs:
   release:
     name: Verify and publish PawlyGram
     needs: build
-    if: github.repository == 'larrymandes/Beta' && github.ref == 'refs/heads/main'
+    if: >-
+      success() && github.repository == 'larrymandes/Beta' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.ref == 'refs/heads/clips-intel' && github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -371,14 +374,14 @@ jobs:
 
           Скачайте **PawlyGram.ipa** в разделе Assets. Перед установкой подпишите IPA самостоятельно.
 
-          [Сборка GitHub Actions №$GITHUB_RUN_NUMBER]($run) · [Исходный код $GITHUB_SHA]($repo/tree/$GITHUB_SHA) · [Подтверждение происхождения IPA]($ATTESTATION)
+          [Сборка GitHub Actions №$GITHUB_RUN_NUMBER ($GITHUB_REF_NAME)]($run) · [Исходный код $GITHUB_SHA]($repo/tree/$GITHUB_SHA) · [Подтверждение происхождения IPA]($ATTESTATION)
 
           **SHA-256** \`$digest\`
 
           Проверьте исходный файл до переподписи с помощью GitHub CLI.
 
           \`\`\`sh
-          gh attestation verify PawlyGram.ipa --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/build.yml --source-ref refs/heads/main --source-digest $GITHUB_SHA --deny-self-hosted-runners
+          gh attestation verify PawlyGram.ipa --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/build.yml --source-ref $GITHUB_REF --source-digest $GITHUB_SHA --deny-self-hosted-runners
           \`\`\`
           EOF
           gh release create "$tag" PawlyGram.ipa PawlyGram.ipa.sha256 \
