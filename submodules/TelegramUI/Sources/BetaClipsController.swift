@@ -320,8 +320,8 @@ final class BetaClipsController: ViewController {
             openPost(url)
             return
         }
-        render()
         feed.open()
+        render()
         received()
     }
 
@@ -348,8 +348,8 @@ final class BetaClipsController: ViewController {
 
     @objc private func foreground() {
         if showing {
-            render()
             feed.open()
+            render()
         }
     }
 
@@ -360,7 +360,6 @@ final class BetaClipsController: ViewController {
         if feed.items.isEmpty {
             index = 0
             pendingNext = false
-            player.clear()
             setAudio(false)
             render()
             return
@@ -379,17 +378,19 @@ final class BetaClipsController: ViewController {
 
     private func render() {
         openFeed.isHidden = !feed.requiresVerification || feed.loading
-        empty.isHidden = current != nil
+        empty.isHidden = current != nil || feed.loading
         info.isHidden = current == nil
         rail.isHidden = current == nil
         guard let clip = current else {
-            let login = feed.needsLogin && !feed.loading
+            player.clear(loading: feed.loading)
+            guard !feed.loading else { return }
+            let login = feed.needsLogin
             empty.backgroundColor = login ? .systemBlue : .clear
             if login {
                 empty.setTitle("Войти в TikTok\nТелефон, почта или QR-код", for: .normal)
                 return
             }
-            empty.setTitle(feed.loading ? "Загружаем клипы…" : "\(feed.issue)\nНажмите, чтобы повторить", for: .normal)
+            empty.setTitle("\(feed.issue)\nНажмите, чтобы повторить", for: .normal)
             return
         }
         if lastRendered != clip.id {
@@ -567,8 +568,9 @@ final class BetaClipsController: ViewController {
         suspend()
         info.isHidden = true
         rail.isHidden = true
-        empty.setTitle("Открываем ролик…", for: .normal)
-        empty.isHidden = false
+        empty.isHidden = true
+        openFeed.isHidden = true
+        player.clear(loading: true)
         feed.openPost(url)
     }
 

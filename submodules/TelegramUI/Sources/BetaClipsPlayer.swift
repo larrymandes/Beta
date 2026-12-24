@@ -102,7 +102,7 @@ final class BetaClipsPlayer: UIView {
         playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27).offsetBy(dx: side * 0.035, dy: 0)
     }
 
-    func clear() {
+    func clear(loading: Bool = false) {
         timeout?.cancel()
         observation = nil
         status = nil
@@ -113,7 +113,11 @@ final class BetaClipsPlayer: UIView {
         paused = false
         failed = false
         badge.isHidden = true
-        loader.stopAnimating()
+        if loading {
+            loader.startAnimating()
+        } else {
+            loader.stopAnimating()
+        }
         state.text = nil
     }
 
@@ -125,7 +129,8 @@ final class BetaClipsPlayer: UIView {
     func show(_ clip: BetaClip, session: URLSession) {
         if active?.clip.id == clip.id && !failed { return }
         let cached = prefetched?.clip.id == clip.id && prefetched?.av.status != .failed ? prefetched : nil
-        clear()
+        // Keep the feed spinner visible until the first clip starts playing.
+        clear(loading: active == nil && loader.isAnimating)
         let slot = cached ?? ClipPlayback(clip: clip, session: session, preload: false)
         active = slot
         surface.player = slot.av
