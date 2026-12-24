@@ -16,6 +16,11 @@ jobs:
   build:
     runs-on: macos-26-intel
     timeout-minutes: 360
+    outputs:
+      ipa_id: ${{ steps.upload.outputs.artifact-id }}
+      ipa_sha256: ${{ steps.package.outputs.sha256 }}
+      app_version: ${{ steps.package.outputs.version }}
+      build_number: ${{ steps.package.outputs.number }}
 
     steps:
       - name: Checkout
@@ -258,10 +263,23 @@ jobs:
           mkdir -p build/artifacts
           cp "$IPA" "build/artifacts/DoggyGram.ipa"
 
+      - name: Record the IPA digest on the build runner
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /Users/Shared/telegram-ios/build/artifacts
+          digest="$(shasum -a 256 DoggyGram.ipa | awk '{print $1}')"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "DoggyGram.ipa SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload unsigned IPA
+        id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: DoggyGram-IPA-${{ env.BUILD_NUMBER }}
+          name: DoggyGram-IPA-${{ env.BUILD_NUMBER }}-${{ github.run_attempt }}
           path: /Users/Shared/telegram-ios/build/artifacts/DoggyGram.ipa
           if-no-files-found: error
           retention-days: 14
@@ -274,3 +292,72 @@ jobs:
           path: |
             ~/telegram-bazel-cache
           key: beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  release:
+    name: Verify and publish DoggyGram
+    needs: build
+    if: github.repository == 'larrymandes/Beta' && github.ref == 'refs/heads/clips-intel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download only the IPA from this build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.ipa_id }}
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Check the IPA against the macOS build
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.ipa_sha256 }}
+        run: |
+          set -euo pipefail
+          test -s DoggyGram.ipa
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  DoggyGram.ipa\n' "$EXPECTED_SHA256" > DoggyGram.ipa.sha256
+          sha256sum --check DoggyGram.ipa.sha256
+
+      - name: Attest the exact IPA published to Releases
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: DoggyGram.ipa
+
+      - name: Publish IPA and checksum as github-actions[bot]
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTESTATION: ${{ steps.provenance.outputs.attestation-url }}
+          VERSION: ${{ needs.build.outputs.app_version }}
+          NUMBER: ${{ needs.build.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ && "$NUMBER" =~ ^[0-9]+$ ]]
+          test -n "$ATTESTATION"
+          tag="doggygram-v$VERSION-$NUMBER-r$GITHUB_RUN_ATTEMPT"
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          run="$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          digest="$(cut -d ' ' -f1 DoggyGram.ipa.sha256)"
+          cat > notes.md <<EOF
+          **DoggyGram для iPhone** · iOS 15+ · arm64
+
+          Скачайте **DoggyGram.ipa** в разделе Assets. Перед установкой подпишите IPA самостоятельно.
+
+          [Сборка GitHub Actions №$GITHUB_RUN_NUMBER]($run) · [Исходный код $GITHUB_SHA]($repo/tree/$GITHUB_SHA) · [Подтверждение происхождения IPA]($ATTESTATION)
+
+          **SHA-256** \`$digest\`
+
+          Проверьте исходный файл до переподписи с помощью GitHub CLI.
+
+          \`\`\`sh
+          gh attestation verify DoggyGram.ipa --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/build.yml --source-ref refs/heads/clips-intel --source-digest $GITHUB_SHA --deny-self-hosted-runners
+          \`\`\`
+          EOF
+          gh release create "$tag" DoggyGram.ipa DoggyGram.ipa.sha256 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "DoggyGram $VERSION · сборка $NUMBER" --notes-file notes.md
+          echo "[DoggyGram $VERSION ($NUMBER)]($repo/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"

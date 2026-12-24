@@ -1,116 +1,78 @@
-# Telegram iOS Source Code Compilation Guide
+<p align="center">
+  <img src="https://raw.githubusercontent.com/larrymandes/Beta/clips-intel/Telegram/Telegram-iOS/Telegram.icon/Assets/Doggy.png" width="92" alt="Иконка DoggyGram">
+</p>
+<h1 align="center">DoggyGram</h1>
+<p align="center">Неофициальный клиент Telegram для iPhone со встроенной лентой TikTok.</p>
+<p align="center">
+  <a href="https://github.com/larrymandes/Beta/releases"><strong>Скачать IPA</strong></a> ·
+  <a href="https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel">Сборки</a> ·
+  <a href="https://github.com/larrymandes/Beta/tree/clips-intel">Исходный код</a>
+</p>
 
-We welcome all developers to use our API and source code to create applications on our platform.
-There are several things we require from **all developers** for the moment.
+Вкладка **Клипы** открывает рекомендации TikTok рядом с чатами. Можно смотреть ролик, отправить ссылку другу и продолжить просмотр в маленьком окне поверх переписки.
 
-# Creating your Telegram Application
+## Установка и первый вход
 
-1. [**Obtain your own api_id**](https://core.telegram.org/api/obtaining_api_id) for your application.
-2. Please **do not** use the name Telegram for your app — or make sure your users understand that it is unofficial.
-3. Kindly **do not** use our standard logo (white paper plane in a blue circle) as your app's logo.
-3. Please study our [**security guidelines**](https://core.telegram.org/mtproto/security_guidelines) and take good care of your users' data and privacy.
-4. Please remember to publish **your** code too in order to comply with the licences.
+1. Откройте [Releases](https://github.com/larrymandes/Beta/releases) и скачайте **DoggyGram.ipa** из раздела **Assets**. Архивы Source code содержат исходники.
+2. [Проверьте происхождение файла](#проверка-ipa) до подписания. Сборка для iPhone с iOS 15 и новее поставляется без подписи Apple. Подпишите и установите IPA своим инструментом для sideload.
+3. Войдите в Telegram, откройте **Клипы** и нажмите **Войти в TikTok**. Выберите QR-код либо телефон и почту. Завершите вход на странице TikTok и нажмите галочку.
+4. Если TikTok запросит проверку, нажмите **Пройти проверку TikTok**, выполните её и вернитесь к роликам.
 
-# Quick Compilation Guide
+## Что умеют Клипы
 
-## Get the Code
+**Для вас** показывает ролики из веб-ленты рекомендаций вошедшего аккаунта TikTok. Клиент проверяет признаки входа и берёт ссылки из ответов ленты. Если вход подтвердить не удалось, приложение предлагает проверку. Порядок роликов может отличаться от приложения TikTok. Нативный плеер не передаёт TikTok длительность просмотра и свайпы.
 
-```
-git clone --recursive -j8 https://github.com/TelegramMessenger/Telegram-iOS.git
-```
+**Нравится** открывает доступные в профиле TikTok понравившиеся ролики. Снимите лайк, чтобы убрать ролик из списка. При возврате в «Для вас» сохраняется позиция в ленте.
 
-## Setup Xcode
+| Действие | Как пользоваться |
+| --- | --- |
+| Переключить ролик | Смахните вверх или вниз. Без свайпа видео повторяется. Следующий ролик загружается заранее. |
+| Пауза и продолжение | Коснитесь видео. Звук использует медиарежим Telegram и регулируется громкостью медиа. |
+| Ускорение 2× | Удерживайте правую часть видео над кнопками реакций. Отпустите для возврата к обычной скорости. |
+| Автор и описание | Под роликом видны имя, аватар и доступные счётчики. Нажмите на описание, чтобы развернуть его, затем на видео, чтобы свернуть. |
+| Лайк и подписка | Нажмите сердце или кнопку рядом с именем автора. Повторное нажатие позволяет отменить действие. |
+| Комментарии | Откройте обсуждение и отправьте комментарий в TikTok. Свои комментарии, которые удалось распознать, отображаются сверху с пометкой «Вы». |
+| Отправить в Telegram | Нажмите «Поделиться» и выберите чат. Получатель получит ссылку на ролик. |
+| Репост в TikTok | Удерживайте «Поделиться» и подтвердите репост. |
+| Другие действия | В меню «…» можно скопировать ссылку, обновить ленту, открыть ролик в TikTok или выйти из аккаунта TikTok. |
 
-Install Xcode (directly from https://developer.apple.com/download/applications or using the App Store).
+Лайки, подписки, репосты и комментарии выполняются **от имени вашего аккаунта TikTok**. Если TikTok не подтвердил публикацию, проверьте её перед повторной отправкой.
 
-## Adjust Configuration
+### Просмотр поверх чатов
 
-1. Generate a random identifier:
-```
-openssl rand -hex 8
-```
-2. Create a new Xcode project. Use `Telegram` as the Product Name. Use `org.{identifier from step 1}` as the Organization Identifier.
-3. Open `Keychain Access` and navigate to `Certificates`. Locate `Apple Development: your@email.address (XXXXXXXXXX)` and double tap the certificate. Under `Details`, locate `Organizational Unit`. This is the Team ID.
-4. Edit `build-system/template_minimal_development_configuration.json`. Use data from the previous steps.
+Выберите **… → Смотреть поверх чатов**. Перетащите окно за верхнюю полоску к нужному краю экрана. Нажмите на видео для паузы или смахните по нему вертикально для смены ролика. Стрелки вернут полноэкранный режим, крестик закроет плеер. Окно работает внутри DoggyGram.
 
-## Generate an Xcode project
+### Ссылки из переписки
 
-```
-python3 build-system/Make/Make.py \
-    --cacheDir="$HOME/telegram-bazel-cache" \
-    generateProject \
-    --configurationPath=build-system/template_minimal_development_configuration.json \
-    --xcodeManagedCodesigning
-```
+DoggyGram открывает поддерживаемые ссылки на видео TikTok прямо в «Клипах», включая короткие ссылки `vm.tiktok.com` и `vt.tiktok.com`. Если Telegram сформировал предпросмотр, в нём появляется кнопка **▶ Смотреть в Клипах**. После ролика можно листать рекомендации.
 
-# Advanced Compilation Guide
+## Проверка IPA
 
-## Xcode
+Для каждой новой сборки GitHub Actions публикует IPA, файл `DoggyGram.ipa.sha256`, ссылку на запуск и подтверждение происхождения файла. В описании релиза есть готовая команда с точным коммитом. Выполните её в папке с оригинальным IPA с помощью [GitHub CLI](https://cli.github.com/).
 
-1. Copy and edit `build-system/appstore-configuration.json`.
-2. Copy `build-system/fake-codesigning`. Create and download provisioning profiles, using the `profiles` folder as a reference for the entitlements.
-3. Generate an Xcode project:
-```
-python3 build-system/Make/Make.py \
-    --cacheDir="$HOME/telegram-bazel-cache" \
-    generateProject \
-    --configurationPath=configuration_from_step_1.json \
-    --codesigningInformationPath=directory_from_step_2
+Для проверки репозитория, ветки и сборочного процесса без привязки к конкретному релизу используйте
+
+```sh
+gh attestation verify DoggyGram.ipa --repo larrymandes/Beta --signer-workflow larrymandes/Beta/.github/workflows/build.yml --source-ref refs/heads/clips-intel --deny-self-hosted-runners
 ```
 
-## IPA
+При желании сравните SHA-256 с указанным в релизе. В PowerShell выполните `Get-FileHash .\DoggyGram.ipa -Algorithm SHA256`, в macOS — `shasum -a 256 DoggyGram.ipa`. При переподписи файл меняется. Если исходный файл не проходит проверку, отложите установку.
 
-1. Repeat the steps from the previous section. Use distribution provisioning profiles.
-2. Run:
-```
-python3 build-system/Make/Make.py \
-    --cacheDir="$HOME/telegram-bazel-cache" \
-    build \
-    --configurationPath=...see previous section... \
-    --codesigningInformationPath=...see previous section... \
-    --buildNumber=100001 \
-    --configuration=release_arm64
-```
+## Сессия и ограничения
 
-# FAQ
+- Telegram и TikTok используют отдельные учётные записи. Для ленты iPhone обращается напрямую к TikTok. Вход и проверки проходят в WebKit, видео воспроизводит системный плеер.
+- На iOS 17 и новее каждый аккаунт Telegram получает отдельное постоянное хранилище WebKit для TikTok. На iOS 15–16 после перезапуска приложения может потребоваться новый вход. Пункт **Выйти из TikTok** очищает данные этой сессии на устройстве.
+- Клиент запрашивает русский интерфейс и указывает регион US. Состав ленты, доступность роликов, комментариев и действий определяет TikTok. Изменения веб-интерфейса сервиса могут временно нарушить работу этих функций.
+- У сборки идентификатор `com.larrymandes.doggygram`. В ней отключены расширения приложения, Siri и iCloud. Доступность push-уведомлений зависит от подписи и профиля.
 
-## Xcode is stuck at "build-request.json not updated yet"
+## Исходники и сборка
 
-Occasionally, you might observe the following message in your build log:
-```
-"/Users/xxx/Library/Developer/Xcode/DerivedData/Telegram-xxx/Build/Intermediates.noindex/XCBuildData/xxx.xcbuilddata/build-request.json" not updated yet, waiting...
+Разработка ведётся в [ветке `clips-intel`](https://github.com/larrymandes/Beta/tree/clips-intel). Ветка `beta` содержит старый код. Для работы с актуальной версией клонируйте нужную ветку явно.
+
+```sh
+git clone --branch clips-intel --recurse-submodules https://github.com/larrymandes/Beta.git
 ```
 
-Should this occur, simply cancel the ongoing build and initiate a new one.
+[Workflow сборки](https://github.com/larrymandes/Beta/blob/clips-intel/.github/workflows/build.yml) проверяет Swift и разбор метаданных, собирает приложение через Bazel на macOS и проверяет целостность IPA. После успешной сборки отдельное задание сравнивает SHA-256 с результатом на macOS, создаёт [подтверждение GitHub](https://github.com/actions/attest) и публикует релиз для того же коммита.
 
-## Telegram_xcodeproj: no such package 
-
-Following a system restart, the auto-generated Xcode project might encounter a build failure accompanied by this error:
-```
-ERROR: Skipping '@rules_xcodeproj_generated//generator/Telegram/Telegram_xcodeproj:Telegram_xcodeproj': no such package '@rules_xcodeproj_generated//generator/Telegram/Telegram_xcodeproj': BUILD file not found in directory 'generator/Telegram/Telegram_xcodeproj' of external repository @rules_xcodeproj_generated. Add a BUILD file to a directory to mark it as a package.
-```
-
-If you encounter this issue, re-run the project generation steps in the README.
-
-
-# Tips
-
-## Codesigning is not required for simulator-only builds
-
-Add `--disableProvisioningProfiles`:
-```
-python3 build-system/Make/Make.py \
-    --cacheDir="$HOME/telegram-bazel-cache" \
-    generateProject \
-    --configurationPath=path-to-configuration.json \
-    --codesigningInformationPath=path-to-provisioning-data \
-    --disableProvisioningProfiles
-```
-
-## Versions
-
-Each release is built using a specific Xcode version (see `versions.json`). The helper script checks the versions of the installed software and reports an error if they don't match the ones specified in `versions.json`. It is possible to bypass these checks:
-
-```
-python3 build-system/Make/Make.py --overrideXcodeVersion build ... # Don't check the version of Xcode
-```
+Проект основан на [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS). При создании собственного клиента ознакомьтесь с [исходным руководством Telegram](https://github.com/larrymandes/Beta/blob/clips-intel/README.upstream.md) и [получите собственный API ID](https://core.telegram.org/api/obtaining_api_id). DoggyGram не связан с Telegram или TikTok официально.
