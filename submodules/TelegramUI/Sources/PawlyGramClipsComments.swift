@@ -1,7 +1,6 @@
 import UIKit
 import AccountContext
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 import SwiftSignalKit
 import AvatarNode
@@ -262,18 +261,12 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         spinner.stopAnimating()
         table.reloadData()
         table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
-        var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: root)
-        message.isSilent = true
-        let account = context.account
         let onCount = updatedCount
         let nextTotal = total + 1
         // The network send must survive dismissal of the sheet. No automatic
         // resubmission on refresh, and only the server's .done counts as sent.
-        let _ = (standaloneSendEnqueueMessages(
-            accountPeerId: account.peerId, postbox: account.postbox, network: account.network,
-            stateManager: account.stateManager, auxiliaryMethods: account.auxiliaryMethods,
-            peerId: root.peerId, threadId: nil, messages: [message]
-        ) |> deliverOnMainQueue).start(next: { [weak self] event in
+        let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, text: text)
+        |> deliverOnMainQueue).start(next: { [weak self] event in
             guard case .done = event else { return }
             onCount?(nextTotal)
             guard let self else { return }

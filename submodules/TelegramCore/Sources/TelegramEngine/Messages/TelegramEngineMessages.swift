@@ -546,6 +546,17 @@ public extension TelegramEngine {
             return _internal_exportMessageLink(postbox: self.account.postbox, network: self.account.network, peerId: peerId, messageId: messageId, isThread: isThread)
         }
         
+        /// Reply to the discussion group root returned by fetchChannelReplyThreadMessage.
+        public func sendSilentChannelComment(replyTo root: EngineMessage.Id, text: String) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: root)
+            message.isSilent = true
+            return standaloneSendEnqueueMessages(
+                accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
+                stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
+                peerId: root.peerId, threadId: nil, messages: [message]
+            )
+        }
+
         public func enqueueOutgoingMessage(
             to peerId: EnginePeer.Id,
             replyTo replyToMessageId: EngineMessageReplySubject?,

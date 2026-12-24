@@ -102,13 +102,19 @@ private final class ClipLinkCard: UIView {
             guard let page = media as? TelegramMediaWebpage, case let .Loaded(content) = page.content,
                   let photo = content.image,
                   let rep = photo.representations.min(by: { abs(Int($0.dimensions.width) - 400) < abs(Int($1.dimensions.width) - 400) }) else { continue }
-            let box = item.context.account.postbox.mediaBox
-            data.set((box.resourceData(rep.resource) |> deliverOnMainQueue).start(next: { [weak self] value in
-                guard let self, self.link == url, value.complete, let image = UIImage(contentsOfFile: value.path) else { return }
+            let resources = item.context.engine.resources
+            let resource = EngineMediaResource(rep.resource)
+            data.set((resources.data(resource: resource)
+            |> map { value -> UIImage? in
+                guard value.isComplete, let bytes = value.read() else { return nil }
+                return UIImage(data: bytes)
+            }
+            |> deliverOnMainQueue).start(next: { [weak self] image in
+                guard let self, self.link == url, let image else { return }
                 self.cover.image = image
                 self.play.isHidden = true
             }))
-            fetch.set(box.fetchedResource(rep.resource, parameters: nil).start())
+            fetch.set(resources.fetchedResource(resource: resource).start())
             return
         }
         if item.message.author?.id == item.context.account.peerId || item.message.id.peerId == item.context.account.peerId {

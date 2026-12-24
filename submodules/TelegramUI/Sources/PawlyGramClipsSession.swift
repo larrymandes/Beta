@@ -3,17 +3,16 @@ import WebKit
 import Display
 import AccountContext
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 
 private struct ClipPost {
-    let id: MessageId
+    let id: EngineMessage.Id
     let url: URL
     var replies: Int
     var liked: Bool
     var others: [UpdateMessageReaction] = []
 
-    init(message: Message, url: URL) {
+    init(message: EngineMessage, url: URL) {
         self.id = message.id
         self.url = url
         self.replies = Int(message.attributes.compactMap { $0 as? ReplyThreadMessageAttribute }.first?.count ?? 0)
@@ -104,11 +103,11 @@ final class PawlyGramClipsFeed {
         details.invalidateAndCancel()
     }
 
-    func messageId(_ clip: PawlyGramClip) -> MessageId? { clip.channelId.flatMap { posts[$0]?.id } }
+    func messageId(_ clip: PawlyGramClip) -> EngineMessage.Id? { clip.channelId.flatMap { posts[$0]?.id } }
     func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? false }
     func comments(_ clip: PawlyGramClip) -> Int? { clip.channelId.flatMap { posts[$0]?.replies } }
 
-    func updateComments(id: MessageId, count: Int) {
+    func updateComments(id: EngineMessage.Id, count: Int) {
         guard posts[id.id]?.id == id else { return }
         posts[id.id]?.replies = max(0, count)
         changed?()
@@ -170,7 +169,7 @@ final class PawlyGramClipsFeed {
             for message in batch.messages.sorted(by: { $0.id.id > $1.id.id }) where message.id.peerId == peerId && !existing.contains(message.id.id) {
                 guard let url = PawlyGramClip.firstPost(in: message.text) else { continue }
                 if self.writes[message.id.id] == nil {
-                    self.posts[message.id.id] = ClipPost(message: message, url: url)
+                    self.posts[message.id.id] = ClipPost(message: EngineMessage(message), url: url)
                 }
                 self.order.append(message.id.id)
             }
@@ -275,7 +274,7 @@ final class PawlyGramClipsFeed {
         |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, self.writes[id.id] == nil, case let .result(messages) = value,
                   let message = messages.first, let post = self.posts[id.id] else { return }
-            self.posts[id.id] = ClipPost(message: message, url: post.url)
+            self.posts[id.id] = ClipPost(message: EngineMessage(message), url: post.url)
             self.pump()
         }))
     }
@@ -299,7 +298,7 @@ final class PawlyGramClipsFeed {
         |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, case let .result(messages) = value else { return }
             guard let message = messages.first else { rollback(); return }
-            var reactions = ClipPost(message: message, url: original.url).others
+            var reactions = ClipPost(message: EngineMessage(message), url: original.url).others
             if desired { reactions.append(.builtin("❤")) }
             self.context.engine.messages.setMessageReactions(ids: [id], reactions: reactions)
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -308,7 +307,7 @@ final class PawlyGramClipsFeed {
                 |> deliverOnMainQueue).start(next: { [weak self] value in
                     guard let self, case let .result(messages) = value else { return }
                     guard let message = messages.first else { rollback(); return }
-                    let actual = ClipPost(message: message, url: original.url)
+                    let actual = ClipPost(message: EngineMessage(message), url: original.url)
                     self.writes.removeValue(forKey: id.id)?.dispose()
                     self.posts[id.id] = actual
                     self.pump()
