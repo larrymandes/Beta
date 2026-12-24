@@ -65,6 +65,7 @@ final class PawlyGramClipsController: ViewController {
     private let caption = UILabel()
     private let empty = UIButton(type: .system)
     private let metadata = UILabel()
+    private let credit = UILabel()
     private var counters: [UILabel] = []
     private var coverTask: URLSessionDataTask?
     private var avatarTask: URLSessionDataTask?
@@ -237,6 +238,11 @@ final class PawlyGramClipsController: ViewController {
         metadata.font = .systemFont(ofSize: 13)
         metadata.textColor = UIColor.white.withAlphaComponent(0.7)
         info.addSubview(metadata)
+        credit.font = .systemFont(ofSize: 13, weight: .medium)
+        credit.textColor = UIColor.white.withAlphaComponent(0.9)
+        credit.isUserInteractionEnabled = true
+        credit.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleCaption)))
+        info.addSubview(credit)
         for label in [nameLabel, audience, caption] {
             label.textColor = .white
             label.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -295,20 +301,24 @@ final class PawlyGramClipsController: ViewController {
         let w = info.bounds.width
         guard w > 140 else { return }
         let titleWidth = w - 46
-        let reserved = tabs.frame.maxY + rail.frame.height + 70
+        credit.numberOfLines = expanded ? 3 : 1
+        let creditHeight: CGFloat = credit.isHidden ? 0 : ceil(credit.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height) + 7
+        let reserved = tabs.frame.maxY + rail.frame.height + 70 + creditHeight
         caption.numberOfLines = expanded ? 0 : 2
         let actual = ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
         let h = min(expanded ? min(300, max(64, infoBottom - reserved - 28)) : 40, actual)
         let y: CGFloat = 0
         let extra: CGFloat = !expanded || metadata.text?.isEmpty != false ? 0 : 24
-        let height = y + h + 46 + extra
+        let height = y + h + 46 + extra + creditHeight
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height, width: w, height: height)
         let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
                         UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
                         UIColor.black.withAlphaComponent(expanded ? 0.96 : 0.82).cgColor]
         shade.locations = expanded ? [0, NSNumber(value: max(0.16, fade - 0.19)), NSNumber(value: fade), 1] : [0, 0.21, 0.59, 1]
-        metadata.frame = CGRect(x: 0, y: y+h+50, width: w, height: 18)
+        credit.frame = CGRect(x: 0, y: y + h + 53, width: w, height: max(0, creditHeight - 7))
+        metadata.frame = CGRect(x: 0, y: y + h + 50 + creditHeight, width: w, height: 18)
+        player.photoFooterHeight = max(0, shade.bounds.height - info.frame.minY) + 33
         metadata.isHidden = extra == 0
         rail.frame.origin.y = max(tabs.frame.maxY+6, info.frame.minY-rail.frame.height-12)
         avatar.frame = CGRect(x: 0, y: y, width: 36, height: 36)
@@ -448,6 +458,9 @@ final class PawlyGramClipsController: ViewController {
             description.addAttributes([.font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor(white: 0.86, alpha: 1)], range: range)
         }
         caption.attributedText = description
+        credit.text = clip.soundCredit.map { "♫  " + $0 }
+        credit.accessibilityLabel = clip.soundCredit.map { tr("Звук TikTok, ", "TikTok sound, ") + $0 }
+        credit.isHidden = clip.soundCredit == nil
         var parts: [String] = []
         if let views = clip.views { parts.append(compact(views) + tr(" просм.", " views")) }
         if let date = clip.posted {

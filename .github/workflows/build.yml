@@ -121,6 +121,7 @@ jobs:
           precondition(items[0].matches(channelLink: short, sharedLink: items[0].link, knownId: items[0].id))
           precondition(!items[0].matches(channelLink: short, sharedLink: other, knownId: nil))
           precondition(!items[0].matches(channelLink: short, sharedLink: short, knownId: "9999999999999999999"))
+          precondition(items[0].soundCredit == nil)
           let slide = #"{"imageURL":{"urlList":["https://p16-common-sign.tiktokcdn-eu.com/test.jpg"]}}"#
           for n in 1...2 {
               let slides = Array(repeating: slide, count: n).joined(separator: ",")
@@ -128,6 +129,11 @@ jobs:
               let parsed = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(photo)}}").first
               precondition(parsed?.photos.count == n && parsed?.link.path.contains("/photo/") == true)
               precondition(PawlyGramClip.postURL(parsed!.link.absoluteString) == parsed!.link)
+              precondition(parsed?.soundCredit == nil)
+              let music = #"{"title":"  Sample   track ","authorName":"Artist","duration":74}"#
+              let credited = String(photo.dropLast()) + ",\"music\":\(music)}"
+              let withCredit = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(credited)}}").first
+              precondition(withCredit?.soundCredit == "Sample track · Artist · 1:14")
           }
           precondition(!PawlyGramClip.isPostPath("/login"))
           precondition(!PawlyGramClip.isPostPath("/@sample/video/1234567890123456789?token=bad"))
