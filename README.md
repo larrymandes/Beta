@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/larrymandes/Beta/main/Telegram/Telegram-iOS/Telegram.icon/Assets/Pawly.png" width="92" alt="Иконка PawlyGram">
+  <img src="https://raw.githubusercontent.com/larrymandes/Beta/main/Telegram/Telegram-iOS/Telegram.icon/Assets/Pawly.png?v=937e1d2c" width="112" alt="Иконка PawlyGram">
 </p>
 <h1 align="center">PawlyGram</h1>
 <p align="center">Неофициальный клиент Telegram для iPhone со встроенной лентой TikTok.</p>
