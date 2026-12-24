@@ -4,7 +4,9 @@ import AsyncDisplayKit
 import SafariServices
 
 final class BetaClipsController: ViewController {
-    private let feed = BetaClipsFeed()
+    private let feed: BetaClipsFeed
+    var shareLink: ((URL) -> Void)?
+    private var consecutiveFailures = 0
     private let player = BetaClipsPlayer(frame: .zero)
     private let shade = CAGradientLayer()
     private let tabs = UISegmentedControl(items: ["For you", "Added"])
@@ -26,7 +28,8 @@ final class BetaClipsController: ViewController {
     private var current: BetaClip? { feed.items.indices.contains(index) ? feed.items[index] : nil }
     var openChats: (() -> Void)?
 
-    init() {
+    init(accountKey: String) {
+        self.feed = BetaClipsFeed(accountKey: accountKey)
         super.init(navigationBarPresentationData: nil)
         statusBar.statusBarStyle = .White
         tabBarItem.title = "Clips"
@@ -44,7 +47,15 @@ final class BetaClipsController: ViewController {
         tabBarItem.image = icon
         tabBarItem.selectedImage = icon
         feed.changed = { [weak self] in self?.received() }
-        player.ended = { [weak self] in self?.move(1, automatic: true) }
+        player.ended = { [weak self] in
+            self?.consecutiveFailures = 0
+            self?.move(1, automatic: true)
+        }
+        player.unavailable = { [weak self] in
+            guard let self else { return }
+            self.consecutiveFailures += 1
+            if self.consecutiveFailures < 3 { self.move(1, automatic: true) }
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
@@ -136,6 +147,9 @@ final class BetaClipsController: ViewController {
         joinButton.accessibilityTraits = [.button, .notEnabled]
         info.addSubview(joinButton)
         empty.tintColor = .white
+        empty.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        empty.layer.cornerRadius = 20
+        empty.layer.cornerCurve = .continuous
         empty.titleLabel?.numberOfLines = 0
         empty.titleLabel?.textAlignment = .center
         empty.addTarget(self, action: #selector(refresh), for: .touchUpInside)
@@ -209,15 +223,21 @@ final class BetaClipsController: ViewController {
 
     private func received() {
         guard showing || mini else { return }
+        if feed.items.isEmpty {
+            index = 0
+            pendingNext = false
+            player.clear()
+            render()
+            return
+        }
         if pendingNext && index + 1 < feed.items.count {
             pendingNext = false
-            move(1)
+            move(1, automatic: true)
         } else if current == nil || info.isHidden {
             render()
         } else if pendingNext && !feed.loading {
             pendingNext = false
-            index = 0
-            render()
+            if consecutiveFailures == 0 { render() }
         }
     }
 
@@ -226,10 +246,16 @@ final class BetaClipsController: ViewController {
         info.isHidden = current == nil
         rail.isHidden = current == nil
         guard let clip = current else {
+            let login = feed.needsLogin && !feed.loading
+            empty.backgroundColor = login ? .systemBlue : .clear
+            if login {
+                empty.setTitle("Sign in to TikTok\nPhone, email or QR code", for: .normal)
+                return
+            }
             empty.setTitle(feed.loading ? "Loading clips…" : "No clips available\nTap to retry", for: .normal)
             return
         }
-        player.show(clip)
+        player.show(clip, session: feed.details)
         nameLabel.text = clip.author
         audience.text = clip.followers.map { "\(compact($0)) subscribers" } ?? "@\(clip.handle)"
         caption.text = clip.caption
@@ -287,18 +313,19 @@ final class BetaClipsController: ViewController {
 
     private func move(_ step: Int, automatic: Bool = false) {
         guard showing || mini, current != nil else { return }
+        if !automatic { consecutiveFailures = 0 }
         player.transform = .identity
         let target = index + step
         guard target >= 0 else { return }
         if target >= feed.items.count {
-            feed.open(refresh: true)
+            feed.open()
             if feed.loading {
                 pendingNext = true
                 return
             }
         }
         pendingNext = false
-        index = target < feed.items.count ? target : 0
+        index = min(target, feed.items.count - 1)
         if !mini && !automatic && !UIAccessibility.isReduceMotionEnabled {
             player.transform = CGAffineTransform(translationX: 0, y: CGFloat(step) * player.bounds.height)
             UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
@@ -310,16 +337,33 @@ final class BetaClipsController: ViewController {
     }
 
     @objc private func refresh() {
-        feed.open(refresh: true)
+        if feed.needsLogin && !feed.loading {
+            let options = UIAlertController(title: "Sign in to TikTok", message: "Sign in on TikTok, then tap Done to load For You.", preferredStyle: .actionSheet)
+            for (title, qr) in [("Phone or email", false), ("QR code", true)] {
+                options.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                    guard let self else { return }
+                    let screen = self.feed.login(qr: qr) { [weak self] in
+                        guard let self else { return }
+                        self.feed.open()
+                        self.received()
+                    }
+                    self.present(screen, animated: true)
+                })
+            }
+            options.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+            options.popoverPresentationController?.sourceView = empty
+            options.popoverPresentationController?.sourceRect = empty.bounds
+            present(options, animated: true)
+            return
+        }
+        consecutiveFailures = 0
+        feed.open()
         received()
     }
 
     @objc private func shareClip() {
         guard let link = current?.link else { return }
-        let sheet = UIActivityViewController(activityItems: [link], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = rail
-        sheet.popoverPresentationController?.sourceRect = rail.bounds
-        present(sheet, animated: true)
+        shareLink?(link)
     }
 
     private func menu() -> UIMenu {
@@ -330,6 +374,11 @@ final class BetaClipsController: ViewController {
             },
             UIAction(title: "Watch in Chats", image: UIImage(systemName: "pip.enter")) { [weak self] _ in self?.watchInChats() },
             UIAction(title: "Refresh", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.refresh() },
+            UIAction(title: "Disconnect TikTok", image: UIImage(systemName: "person.crop.circle.badge.minus"), attributes: .destructive) { [weak self] _ in
+                guard let self else { return }
+                self.feed.disconnect()
+                self.received()
+            },
             UIAction(title: "Open in TikTok", image: UIImage(systemName: "safari")) { [weak self] _ in
                 if let url = self?.current?.link { self?.present(SFSafariViewController(url: url), animated: true) }
             }

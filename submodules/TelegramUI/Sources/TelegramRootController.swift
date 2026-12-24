@@ -239,7 +239,13 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         if showNewsTab {
             controllers.append(newsController)
         }
-        let clipsController = BetaClipsController()
+        let clipsController = BetaClipsController(accountKey: String(describing: self.context.account.id))
+        clipsController.shareLink = { [weak self, weak clipsController] url in
+            guard let self, let clipsController else { return }
+            let params = ShareControllerParams(subject: .url(url.absoluteString))
+            let screen = self.context.sharedContext.makeShareScreen(context: self.context, params: params)
+            clipsController.present(screen, in: .window(.root))
+        }
         clipsController.openChats = { [weak self] in
             self?.openChatsController(activateSearch: false)
         }

@@ -86,11 +86,11 @@ jobs:
         run: |
           set -euo pipefail
           src=submodules/TelegramUI/Sources
-          xcrun swiftc -frontend -parse "$src"/BetaClips*.swift "$src/TelegramRootController.swift"
-          xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/BetaClipsFeed.swift" "$src/BetaClipsPlayer.swift"
+          xcrun swiftc -frontend -parse "$src"/BetaClip*.swift "$src/TelegramRootController.swift"
+          xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/BetaClipsFeed.swift" "$src/BetaClipsPlayer.swift" "$src/BetaClipsSession.swift" "$src/BetaClipResource.swift"
           cp "$src/BetaClipsFeed.swift" "$RUNNER_TEMP/main.swift"
           cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
-          let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{},"stats":{"diggCount":3},"authorStats":{"followerCount":25}}"#
+          let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{"playAddr":"https://v16-webapp.tiktokcdn-eu.com/test.mp4"},"stats":{"diggCount":3},"authorStats":{"followerCount":25}}"#
           func parseFixture(_ key: String, _ body: String) -> [BetaClip] {
               let html = "<script id='__UNIVERSAL_DATA_FOR_REHYDRATION__' type='application/json'>{\"__DEFAULT_SCOPE__\":{\"\(key)\":\(body)}}</script>"
               return BetaClip.parse(Data(html.utf8))
@@ -98,6 +98,14 @@ jobs:
           let items = parseFixture("webapp.foryou.video", "{\"itemList\":[\(post),{}]}")
           precondition(items.count == 1 && items[0].followers == 25 && items[0].counts[0] == 3)
           precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(post)}}").first?.author == "Author")
+          precondition(items[0].link.absoluteString == "https://www.tiktok.com/@sample/video/1234567890123456789")
+          precondition(BetaClip.isPostPath(items[0].link.path))
+          precondition(!BetaClip.isPostPath("/login"))
+          precondition(!BetaClip.isPostPath("/@sample/video/1234567890123456789?token=bad"))
+          for bad in ["http://v16.tiktok.com", "https://tiktok.com.invalid", "https://evil.example"] {
+              let invalid = post.replacingOccurrences(of: "https://v16-webapp.tiktokcdn-eu.com", with: bad)
+              precondition(parseFixture("webapp.foryou.video", "{\"itemList\":[\(invalid)]}").isEmpty)
+          }
           precondition(BetaClip.parse(Data("no data".utf8)).isEmpty)
           SWIFT
           xcrun swift "$RUNNER_TEMP/main.swift"

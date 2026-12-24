@@ -2,6 +2,16 @@ import Foundation
 
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct BetaClip {
+    let media: URL
+
+    private static func mediaURL(_ value: Any?) -> URL? {
+        guard let raw = value as? String, let url = URL(string: raw),
+              url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
+              let host = url.host?.lowercased(),
+              [".tiktok.com", ".tiktokcdn.com", ".tiktokcdn-eu.com", ".tiktokcdn-us.com"].contains(where: { host.hasSuffix($0) }) else { return nil }
+        return url
+    }
+
     let id: String
     let handle: String
     let author: String
@@ -9,6 +19,10 @@ struct BetaClip {
     let avatar: URL?
     let followers: Int?
     let counts: [Int?]
+
+    static func isPostPath(_ path: String) -> Bool {
+        return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/video/[0-9]{12,24}$"#, options: .regularExpression) != nil
+    }
 
     var link: URL {
         return URL(string: "https://www.tiktok.com/@\(handle)/video/\(id)")!
@@ -20,7 +34,9 @@ struct BetaClip {
               handle.range(of: "^[a-zA-Z0-9_.]{1,64}$", options: .regularExpression) != nil,
               post["isAd"] as? Bool != true, post["isProhibited"] as? Bool != true,
               post["privateItem"] as? Bool != true, account["isEmbedBanned"] as? Bool != true,
-              post["imagePost"] == nil, post["video"] != nil else { return nil }
+              post["imagePost"] == nil, let video = post["video"] as? [String: Any],
+              let media = Self.mediaURL(video["playAddr"]) else { return nil }
+        self.media = media
         self.id = id
         self.handle = handle
         self.author = account["nickname"] as? String ?? handle
@@ -51,91 +67,5 @@ struct BetaClip {
             return [clip]
         }
         return []
-    }
-}
-
-final class BetaClipsFeed {
-    // Public permalink fallbacks from the initial selection. No private API, account or stored media URLs.
-    private let initial = [
-        "@misha_litenergy/video/7716567640017292577",
-        "@velasha.aa/video/7707242399264771336",
-        "@aimade_ru/video/7722393586884545805",
-        "@erik.vaganyan/video/7720595040300666114",
-        "@esli_chitaesh/video/7710575500128767254",
-        "@alysonkern/video/7700012004093791501",
-        "@beanieclaps/video/7719657909940014366",
-        "@w_cody_tvc_2612/video/7720965053989637398",
-        "@mimizalzalii/video/7715905886224534806"
-    ]
-    private let session: URLSession
-    private var queue: [String] = []
-    private var task: URLSessionDataTask?
-    private var generation = 0
-    private var seen = Set<String>()
-    private var nextIndex = 0
-    private var lastRefresh = Date.distantPast
-    private(set) var items: [BetaClip] = []
-    var changed: (() -> Void)?
-    var loading: Bool { return task != nil || !queue.isEmpty }
-
-    init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpAdditionalHeaders = ["Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.5"]
-        config.timeoutIntervalForRequest = 12
-        config.timeoutIntervalForResource = 20
-        self.session = URLSession(configuration: config)
-        enqueueNext()
-        pump()
-    }
-
-    deinit { session.invalidateAndCancel() }
-
-    private func enqueueNext() {
-        guard nextIndex < initial.count else { return }
-        queue.append(initial[nextIndex])
-        nextIndex += 1
-    }
-
-    func open(refresh: Bool = false) {
-        if (refresh || lastRefresh == .distantPast) && Date().timeIntervalSince(lastRefresh) >= 20 {
-            lastRefresh = Date()
-            queue.insert("foryou", at: 0)
-        }
-        while nextIndex < initial.count && queue.count < 3 { enqueueNext() }
-        pump()
-    }
-
-    func stop() {
-        generation += 1
-        task?.cancel()
-        task = nil
-        queue.removeAll()
-        nextIndex = 0
-        lastRefresh = .distantPast
-    }
-
-    private func pump() {
-        guard task == nil else { return }
-        while let path = queue.first {
-            queue.removeFirst()
-            if let id = path.split(separator: "/").last, seen.contains(String(id)) { continue }
-            let url = URL(string: "https://www.tiktok.com/\(path)?lang=ru-RU&region=US")!
-            let activeGeneration = generation
-            let request = session.dataTask(with: url) { [weak self] data, response, _ in
-                let clips = (response as? HTTPURLResponse)?.statusCode == 200 ? data.map(BetaClip.parse) ?? [] : []
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.task?.originalRequest?.url == url, self.generation == activeGeneration else { return }
-                    self.task = nil
-                    for clip in clips where self.seen.insert(clip.id).inserted {
-                        self.items.append(clip)
-                    }
-                    self.pump()
-                    self.changed?()
-                }
-            }
-            task = request
-            request.resume()
-            break
-        }
     }
 }
