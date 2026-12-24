@@ -11,8 +11,8 @@
       "blur-material" : 1,
       "layers" : [
         {
-          "image-name" : "Doggy.png",
-          "name" : "Doggy",
+          "image-name" : "Pawly.png",
+          "name" : "Pawly",
           "glass" : false,
           "position" : {
             "scale" : 5.0,

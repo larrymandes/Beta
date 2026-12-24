@@ -2,14 +2,14 @@ import UIKit
 import WebKit
 
 // One WebKit store per Telegram account. Only TikTok handles the sign-in form.
-final class BetaClipsFeed: NSObject, WKNavigationDelegate {
+final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
     let store: WKWebsiteDataStore
     let details = URLSession(configuration: .ephemeral)
     private var request: URLSessionDataTask?
     weak var host: UIView?
     private var page: WKWebView?
     private(set) var likedOnly = false
-    private var savedItems: [BetaClip] = []
+    private var savedItems: [PawlyGramClip] = []
     private var savedPaths: [String] = []
     private var queuedPaths: [String] = []
     private var showingVerification = false
@@ -25,15 +25,15 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
     private var deadline: DispatchWorkItem?
     private var lastRequest = Date.distantPast
     private var seen = Set<String>()
-    private(set) var items: [BetaClip] = []
+    private(set) var items: [PawlyGramClip] = []
     private(set) var loading = false
     private(set) var needsLogin = false
     var changed: (() -> Void)?
 
     init(accountKey: String) {
-        resumeKey = "DoggyGram.Clips.resume." + accountKey
+        resumeKey = "PawlyGram.Clips.resume." + accountKey
         if #available(iOS 17.0, *) {
-            let key = "DoggyGram.Clips.store." + accountKey
+            let key = "PawlyGram.Clips.store." + accountKey
             let identifier = UserDefaults.standard.string(forKey: key).flatMap { UUID(uuidString: $0) } ?? UUID()
             UserDefaults.standard.set(identifier.uuidString, forKey: key)
             store = WKWebsiteDataStore(forIdentifier: identifier)
@@ -51,7 +51,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         config.mediaTypesRequiringUserActionForPlayback = .all
         if desktop { config.defaultWebpagePreferences.preferredContentMode = .desktop }
         config.userContentController.addUserScript(WKUserScript(
-            source: BetaClipsDiscovery.observe, injectionTime: .atDocumentStart, forMainFrameOnly: true
+            source: PawlyGramClipsDiscovery.observe, injectionTime: .atDocumentStart, forMainFrameOnly: true
         ))
         return WKWebView(frame: .zero, configuration: config)
     }
@@ -104,7 +104,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                 }
             }
             guard Self.isFeed(browser.url) else { close([]); return }
-            browser.evaluateJavaScript(BetaClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak controller] result in
+            browser.evaluateJavaScript(PawlyGramClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak controller] result in
                 guard let self, self.showingVerification else { return }
                 let data = (try? result.get()) as? [String: Any]
                 if data?["gate"] as? Bool == true {
@@ -186,11 +186,11 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         var detail = URLRequest(url: url, timeoutInterval: 12)
         detail.setValue("ru-RU,ru;q=0.9", forHTTPHeaderField: "Accept-Language")
         request = details.dataTask(with: detail) { [weak self] data, response, _ in
-            let clip = data.flatMap { BetaClip.parse($0).first }
+            let clip = data.flatMap { PawlyGramClip.parse($0).first }
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
-                if let clip, let finalURL = response?.url, BetaClip.postURL(finalURL.absoluteString) != nil,
-                   !BetaClip.isPostPath(url.path) || url.lastPathComponent == clip.id {
+                if let clip, let finalURL = response?.url, PawlyGramClip.postURL(finalURL.absoluteString) != nil,
+                   !PawlyGramClip.isPostPath(url.path) || url.lastPathComponent == clip.id {
                     self.items.removeAll { $0.id == clip.id }
                     self.items.insert(clip, at: 0)
                     self.seen.insert(clip.id)
@@ -319,7 +319,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             finish()
             return
         }
-        webView.evaluateJavaScript(BetaClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak webView] result in
+        webView.evaluateJavaScript(PawlyGramClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak webView] result in
             guard let self, let webView, self.page === webView, self.scan == scanID else { return }
             let data = (try? result.get()) as? [String: Any]
             if data?["gate"] as? Bool == true {
@@ -417,7 +417,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         let paths = data?["paths"] as? [String] ?? []
         var ids = seen
         return paths.prefix(500).filter { path in
-            guard BetaClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
+            guard PawlyGramClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
             return ids.insert(String(id)).inserted
         }
     }
@@ -439,7 +439,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         detail.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
         request = details.dataTask(with: detail) { [weak self] data, response, _ in
             let status = (response as? HTTPURLResponse)?.statusCode
-            let clip = status == 200 ? data.flatMap { BetaClip.parse($0).first } : nil
+            let clip = status == 200 ? data.flatMap { PawlyGramClip.parse($0).first } : nil
             DispatchQueue.main.async {
                 guard let self, self.generation == token else { return }
                 if let clip, path.hasSuffix("/" + clip.id), self.seen.insert(clip.id).inserted {

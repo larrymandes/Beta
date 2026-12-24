@@ -3,15 +3,15 @@ import AVFoundation
 
 // The prefetched player buffers while paused. Keep at most one spare and never play two.
 private final class ClipPlayback {
-    let clip: BetaClip
-    let resource: BetaClipResource
+    let clip: PawlyGramClip
+    let resource: PawlyGramClipResource
     let av: AVQueuePlayer
     private let loop: AVPlayerLooper
     private var ready: NSKeyValueObservation?
 
-    init(clip: BetaClip, session: URLSession, preload: Bool) {
+    init(clip: PawlyGramClip, session: URLSession, preload: Bool) {
         self.clip = clip
-        resource = BetaClipResource(session: session, source: clip.media)
+        resource = PawlyGramClipResource(session: session, source: clip.media)
         av = AVQueuePlayer()
         let item = resource.makeItem()
         item.preferredForwardBufferDuration = 3
@@ -43,7 +43,7 @@ private final class ClipPlayback {
     }
 }
 
-final class BetaClipsPlayer: UIView {
+final class PawlyGramClipsPlayer: UIView {
     private var active: ClipPlayback?
     private var prefetched: ClipPlayback?
     private let surface = AVPlayerLayer()
@@ -121,12 +121,12 @@ final class BetaClipsPlayer: UIView {
         state.text = nil
     }
 
-    func prepare(_ clip: BetaClip?, session: URLSession) {
+    func prepare(_ clip: PawlyGramClip?, session: URLSession) {
         guard let clip, active?.clip.id != clip.id else { prefetched = nil; return }
         if prefetched?.clip.id != clip.id { prefetched = ClipPlayback(clip: clip, session: session, preload: true) }
     }
 
-    func show(_ clip: BetaClip, session: URLSession) {
+    func show(_ clip: PawlyGramClip, session: URLSession) {
         if active?.clip.id == clip.id && !failed { return }
         let cached = prefetched?.clip.id == clip.id && prefetched?.av.status != .failed ? prefetched : nil
         // Keep the feed spinner visible until the first clip starts playing.

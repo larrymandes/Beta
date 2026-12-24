@@ -86,7 +86,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var chatListController: ChatListController?
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
-    private var clipsController: BetaClipsController?
+    private var clipsController: PawlyGramClipsController?
     static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
 
     func showTikTokPost(_ url: URL) -> Bool {
@@ -250,7 +250,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         if showNewsTab {
             controllers.append(newsController)
         }
-        let clipsController = BetaClipsController(accountKey: String(describing: self.context.account.id))
+        let clipsController = PawlyGramClipsController(accountKey: String(describing: self.context.account.id))
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
             return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in

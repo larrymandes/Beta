@@ -9,7 +9,7 @@ struct ClipReply {
 
 // Reuse the TikTok website's signed-in UI. Only explicit taps may post or change
 // a relationship. Never retry a write when the result is ambiguous.
-final class BetaClipsSocial {
+final class PawlyGramClipsSocial {
     weak var host: UIView?
     private let store: WKWebsiteDataStore
     private var browser: WKWebView?
@@ -173,7 +173,7 @@ final class BetaClipsSocial {
     return {rows:rows().reverse().sort((a,b)=>Number(b.own)-Number(a.own))};
     """#
 
-    func perform(_ op: String, clip: BetaClip, desired: Bool = false, body: String = "", completion: @escaping ([String: Any]) -> Void) {
+    func perform(_ op: String, clip: PawlyGramClip, desired: Bool = false, body: String = "", completion: @escaping ([String: Any]) -> Void) {
         guard !busy else { completion(["error": "Дождитесь ответа TikTok"]); return }
         busy = true
         let id = token
@@ -227,9 +227,9 @@ final class BetaClipsSocial {
     }
 }
 
-final class BetaClipComments: UIViewController, UITableViewDataSource, UITextFieldDelegate {
-    private let social: BetaClipsSocial
-    private let clip: BetaClip
+final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITextFieldDelegate {
+    private let social: PawlyGramClipsSocial
+    private let clip: PawlyGramClip
     private let table = UITableView(frame: .zero, style: .plain)
     private let entry = UITextField()
     private let send = UIButton(type: .system)
@@ -237,7 +237,7 @@ final class BetaClipComments: UIViewController, UITableViewDataSource, UITextFie
     private var replies: [ClipReply] = []
     private var posting = false
 
-    init(social: BetaClipsSocial, clip: BetaClip) {
+    init(social: PawlyGramClipsSocial, clip: PawlyGramClip) {
         self.social = social
         self.clip = clip
         super.init(nibName: nil, bundle: nil)

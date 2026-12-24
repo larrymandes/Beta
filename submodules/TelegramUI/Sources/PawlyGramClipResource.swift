@@ -3,7 +3,7 @@ import AVFoundation
 
 // The public post and its video use the same ephemeral URLSession, never the login store.
 // Keep requests bounded, including when AVFoundation requests the rest of a long file.
-final class BetaClipResource: NSObject, AVAssetResourceLoaderDelegate {
+final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
     private let session: URLSession
     private let source: URL
     private var tasks: [ObjectIdentifier: URLSessionDataTask] = [:]
@@ -16,7 +16,7 @@ final class BetaClipResource: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     func makeItem() -> AVPlayerItem {
-        let asset = AVURLAsset(url: URL(string: "doggygram-media://clip/stream.mp4")!)
+        let asset = AVURLAsset(url: URL(string: "pawlygram-media://clip/stream.mp4")!)
         asset.resourceLoader.setDelegate(self, queue: .main)
         return AVPlayerItem(asset: asset)
     }

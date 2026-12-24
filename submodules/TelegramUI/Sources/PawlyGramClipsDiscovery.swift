@@ -2,7 +2,7 @@ import Foundation
 
 // Only public post paths leave the page. Do not copy request headers, cookies,
 // signed media URLs or account data into the native feed.
-enum BetaClipsDiscovery {
+enum PawlyGramClipsDiscovery {
     static let observe = #"""
     (() => {
       if (location.protocol !== 'https:' ||
@@ -32,7 +32,7 @@ enum BetaClipsDiscovery {
             && /^\/api\/(?:recommend|foryou)\/item_list\/?$/.test(u.pathname);
         } catch { return false; }
       };
-      Object.defineProperty(window,'__doggygramPostPaths',{value:(discard = false)=>{
+      Object.defineProperty(window,'__pawlygramPostPaths',{value:(discard = false)=>{
         if (discard) paths.clear();
         return Array.from(paths);
       }});
@@ -66,7 +66,7 @@ enum BetaClipsDiscovery {
         !!(profile && profile.origin === location.origin && /^\/@[a-zA-Z0-9_.]{1,64}\/?$/.test(profile.pathname)));
       const onFeed = /^\/(?:foryou|for-you)?\/?$/.test(location.pathname);
       const gate = Array.from(document.querySelectorAll('#captcha_container, #captcha-verify-container, [id*="captcha-verify"], iframe[src*="captcha"], iframe[src*="verifycenter"]')).some(x => x.getBoundingClientRect().height > 0);
-      const posts = window.__doggygramPostPaths?.(guest || !onFeed || (gate && !signedIn)) || [];
+      const posts = window.__pawlygramPostPaths?.(guest || !onFeed || (gate && !signedIn)) || [];
       const paths = signedIn && onFeed && !gate ? posts : [];
       return {paths:paths.slice(0,40),gate,signedIn,guest};
     })()

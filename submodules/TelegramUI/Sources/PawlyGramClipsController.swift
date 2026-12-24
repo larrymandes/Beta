@@ -15,8 +15,8 @@ private final class ClipGestures: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-final class BetaClipsController: ViewController {
-    private let feed: BetaClipsFeed
+final class PawlyGramClipsController: ViewController {
+    private let feed: PawlyGramClipsFeed
     var takeAudio: ((@escaping (Bool) -> Void) -> Disposable?)?
     private var audioLease: Disposable?
     private var audioGeneration = 0
@@ -39,8 +39,8 @@ final class BetaClipsController: ViewController {
     private var boosting = false
     private var postedLink: URL?
     private var toast: UILabel?
-    private lazy var social = BetaClipsSocial(store: feed.store)
-    private let player = BetaClipsPlayer(frame: .zero)
+    private lazy var social = PawlyGramClipsSocial(store: feed.store)
+    private let player = PawlyGramClipsPlayer(frame: .zero)
     private let shade = CAGradientLayer()
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
     private let rail = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
@@ -60,11 +60,11 @@ final class BetaClipsController: ViewController {
     private var showing = false
     private var mini = false
     private var pendingNext = false
-    private var current: BetaClip? { feed.items.indices.contains(index) ? feed.items[index] : nil }
+    private var current: PawlyGramClip? { feed.items.indices.contains(index) ? feed.items[index] : nil }
     var openChats: (() -> Void)?
 
     init(accountKey: String) {
-        self.feed = BetaClipsFeed(accountKey: accountKey)
+        self.feed = PawlyGramClipsFeed(accountKey: accountKey)
         super.init(navigationBarPresentationData: nil)
         statusBar.statusBarStyle = .White
         tabBarItem.title = "Клипы"
@@ -655,7 +655,7 @@ final class BetaClipsController: ViewController {
 
     @objc private func comments() {
         guard let clip = current, !social.busy else { return }
-        let nav = UINavigationController(rootViewController: BetaClipComments(social: social, clip: clip))
+        let nav = UINavigationController(rootViewController: PawlyGramClipComments(social: social, clip: clip))
         nav.modalPresentationStyle = .pageSheet
         nav.sheetPresentationController?.detents = [.medium(), .large()]
         nav.sheetPresentationController?.prefersGrabberVisible = true

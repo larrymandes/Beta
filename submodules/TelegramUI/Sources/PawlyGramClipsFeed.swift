@@ -1,7 +1,7 @@
 import Foundation
 
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
-struct BetaClip {
+struct PawlyGramClip {
     let media: URL
 
     private static func mediaURL(_ value: Any?) -> URL? {
@@ -69,17 +69,17 @@ struct BetaClip {
         self.counts = ["diggCount", "commentCount", "shareCount"].map { stats?[$0] as? Int }
     }
 
-    static func parse(_ data: Data) -> [BetaClip] {
+    static func parse(_ data: Data) -> [PawlyGramClip] {
         guard let html = String(data: data, encoding: .utf8),
               let start = html.range(of: #"<script[^>]+id=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>"#, options: .regularExpression),
               let end = html.range(of: "</script>", range: start.upperBound..<html.endIndex),
               let page = try? JSONSerialization.jsonObject(with: Data(html[start.upperBound..<end.lowerBound].utf8)) as? [String: Any],
               let scope = page["__DEFAULT_SCOPE__"] as? [String: Any] else { return [] }
         if let feed = scope["webapp.foryou.video"] as? [String: Any], let posts = feed["itemList"] as? [[String: Any]] {
-            return posts.compactMap { BetaClip($0) }
+            return posts.compactMap { PawlyGramClip($0) }
         }
         if let detail = scope["webapp.video-detail"] as? [String: Any], let info = detail["itemInfo"] as? [String: Any],
-           let post = info["itemStruct"] as? [String: Any], let clip = BetaClip(post) {
+           let post = info["itemStruct"] as? [String: Any], let clip = PawlyGramClip(post) {
             return [clip]
         }
         return []

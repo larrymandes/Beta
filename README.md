@@ -1,19 +1,19 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/larrymandes/Beta/clips-intel/Telegram/Telegram-iOS/Telegram.icon/Assets/Doggy.png" width="92" alt="Иконка DoggyGram">
+  <img src="https://raw.githubusercontent.com/larrymandes/Beta/main/Telegram/Telegram-iOS/Telegram.icon/Assets/Pawly.png" width="92" alt="Иконка PawlyGram">
 </p>
-<h1 align="center">DoggyGram</h1>
+<h1 align="center">PawlyGram</h1>
 <p align="center">Неофициальный клиент Telegram для iPhone со встроенной лентой TikTok.</p>
 <p align="center">
   <a href="https://github.com/larrymandes/Beta/releases"><strong>Скачать IPA</strong></a> ·
-  <a href="https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Aclips-intel">Сборки</a> ·
-  <a href="https://github.com/larrymandes/Beta/tree/clips-intel">Исходный код</a>
+  <a href="https://github.com/larrymandes/Beta/actions/workflows/build.yml?query=branch%3Amain">Сборки</a> ·
+  <a href="https://github.com/larrymandes/Beta/tree/main">Исходный код</a>
 </p>
 
 Вкладка **Клипы** открывает рекомендации TikTok рядом с чатами. Можно смотреть ролик, отправить ссылку другу и продолжить просмотр в маленьком окне поверх переписки.
 
 ## Установка и первый вход
 
-1. Откройте [Releases](https://github.com/larrymandes/Beta/releases) и скачайте **DoggyGram.ipa** из раздела **Assets**. Архивы Source code содержат исходники.
+1. Откройте [Releases](https://github.com/larrymandes/Beta/releases) и скачайте **PawlyGram.ipa** из раздела **Assets**. Архивы Source code содержат исходники.
 2. [Проверьте происхождение файла](#проверка-ipa) до подписания. Сборка для iPhone с iOS 15 и новее поставляется без подписи Apple. Подпишите и установите IPA своим инструментом для sideload.
 3. Войдите в Telegram, откройте **Клипы** и нажмите **Войти в TikTok**. Выберите QR-код либо телефон и почту. Завершите вход на странице TikTok и нажмите галочку.
 4. Если TikTok запросит проверку, нажмите **Пройти проверку TikTok**, выполните её и вернитесь к роликам.
@@ -40,39 +40,39 @@
 
 ### Просмотр поверх чатов
 
-Выберите **… → Смотреть поверх чатов**. Перетащите окно за верхнюю полоску к нужному краю экрана. Нажмите на видео для паузы или смахните по нему вертикально для смены ролика. Стрелки вернут полноэкранный режим, крестик закроет плеер. Окно работает внутри DoggyGram.
+Выберите **… → Смотреть поверх чатов**. Перетащите окно за верхнюю полоску к нужному краю экрана. Нажмите на видео для паузы или смахните по нему вертикально для смены ролика. Стрелки вернут полноэкранный режим, крестик закроет плеер. Окно работает внутри PawlyGram.
 
 ### Ссылки из переписки
 
-DoggyGram открывает поддерживаемые ссылки на видео TikTok прямо в «Клипах», включая короткие ссылки `vm.tiktok.com` и `vt.tiktok.com`. Если Telegram сформировал предпросмотр, в нём появляется кнопка **▶ Смотреть в Клипах**. После ролика можно листать рекомендации.
+PawlyGram открывает поддерживаемые ссылки на видео TikTok прямо в «Клипах», включая короткие ссылки `vm.tiktok.com` и `vt.tiktok.com`. Если Telegram сформировал предпросмотр, в нём появляется кнопка **▶ Смотреть в Клипах**. После ролика можно листать рекомендации.
 
 ## Проверка IPA
 
-Для каждой новой сборки GitHub Actions публикует IPA, файл `DoggyGram.ipa.sha256`, ссылку на запуск и подтверждение происхождения файла. В описании релиза есть готовая команда с точным коммитом. Выполните её в папке с оригинальным IPA с помощью [GitHub CLI](https://cli.github.com/).
+Для каждой новой сборки GitHub Actions публикует IPA, файл `PawlyGram.ipa.sha256`, ссылку на запуск и подтверждение происхождения файла. В описании релиза есть готовая команда с точным коммитом. Выполните её в папке с оригинальным IPA с помощью [GitHub CLI](https://cli.github.com/).
 
 Для проверки репозитория, ветки и сборочного процесса без привязки к конкретному релизу используйте
 
 ```sh
-gh attestation verify DoggyGram.ipa --repo larrymandes/Beta --signer-workflow larrymandes/Beta/.github/workflows/build.yml --source-ref refs/heads/clips-intel --deny-self-hosted-runners
+gh attestation verify PawlyGram.ipa --repo larrymandes/Beta --signer-workflow larrymandes/Beta/.github/workflows/build.yml --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-При желании сравните SHA-256 с указанным в релизе. В PowerShell выполните `Get-FileHash .\DoggyGram.ipa -Algorithm SHA256`, в macOS — `shasum -a 256 DoggyGram.ipa`. При переподписи файл меняется. Если исходный файл не проходит проверку, отложите установку.
+При желании сравните SHA-256 с указанным в релизе. В PowerShell выполните `Get-FileHash .\PawlyGram.ipa -Algorithm SHA256`, в macOS — `shasum -a 256 PawlyGram.ipa`. При переподписи файл меняется. Если исходный файл не проходит проверку, отложите установку.
 
 ## Сессия и ограничения
 
 - Telegram и TikTok используют отдельные учётные записи. Для ленты iPhone обращается напрямую к TikTok. Вход и проверки проходят в WebKit, видео воспроизводит системный плеер.
 - На iOS 17 и новее каждый аккаунт Telegram получает отдельное постоянное хранилище WebKit для TikTok. На iOS 15–16 после перезапуска приложения может потребоваться новый вход. Пункт **Выйти из TikTok** очищает данные этой сессии на устройстве.
 - Клиент запрашивает русский интерфейс и указывает регион US. Состав ленты, доступность роликов, комментариев и действий определяет TikTok. Изменения веб-интерфейса сервиса могут временно нарушить работу этих функций.
-- У сборки идентификатор `com.larrymandes.doggygram`. В ней отключены расширения приложения, Siri и iCloud. Доступность push-уведомлений зависит от подписи и профиля.
+- У сборки идентификатор `com.larrymandes.pawlygram`. При установке с новым идентификатором потребуется заново войти в Telegram и TikTok. В сборке отключены расширения приложения, Siri и iCloud. Доступность push-уведомлений зависит от подписи и профиля.
 
 ## Исходники и сборка
 
-Разработка ведётся в [ветке `clips-intel`](https://github.com/larrymandes/Beta/tree/clips-intel). Ветка `beta` содержит старый код. Для работы с актуальной версией клонируйте нужную ветку явно.
+Разработка ведётся в [ветке `main`](https://github.com/larrymandes/Beta/tree/main). Изменения по версиям доступны в [истории коммитов](https://github.com/larrymandes/Beta/commits/main/).
 
 ```sh
-git clone --branch clips-intel --recurse-submodules https://github.com/larrymandes/Beta.git
+git clone --recurse-submodules https://github.com/larrymandes/Beta.git
 ```
 
-[Workflow сборки](https://github.com/larrymandes/Beta/blob/clips-intel/.github/workflows/build.yml) проверяет Swift и разбор метаданных, собирает приложение через Bazel на macOS и проверяет целостность IPA. После успешной сборки отдельное задание сравнивает SHA-256 с результатом на macOS, создаёт [подтверждение GitHub](https://github.com/actions/attest) и публикует релиз для того же коммита.
+[Workflow сборки](https://github.com/larrymandes/Beta/blob/main/.github/workflows/build.yml) проверяет Swift и разбор метаданных, собирает приложение через Bazel на macOS и проверяет целостность IPA. После успешной сборки отдельное задание сравнивает SHA-256 с результатом на macOS, создаёт [подтверждение GitHub](https://github.com/actions/attest) и публикует релиз для того же коммита.
 
-Проект основан на [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS). При создании собственного клиента ознакомьтесь с [исходным руководством Telegram](https://github.com/larrymandes/Beta/blob/clips-intel/README.upstream.md) и [получите собственный API ID](https://core.telegram.org/api/obtaining_api_id). DoggyGram не связан с Telegram или TikTok официально.
+Проект основан на [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS). При создании собственного клиента ознакомьтесь с [исходным руководством Telegram](https://github.com/larrymandes/Beta/blob/main/README.upstream.md) и [получите собственный API ID](https://core.telegram.org/api/obtaining_api_id). PawlyGram не связан с Telegram или TikTok официально.

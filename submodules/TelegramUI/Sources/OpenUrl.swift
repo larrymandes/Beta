@@ -380,7 +380,7 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
 }
 
 private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
-    if !forceExternal, let clip = BetaClip.postURL(url),
+    if !forceExternal, let clip = PawlyGramClip.postURL(url),
        let root = TelegramRootController.clipRoots.object(forKey: context.account),
        root.showTikTokPost(clip) {
         dismissInput()
