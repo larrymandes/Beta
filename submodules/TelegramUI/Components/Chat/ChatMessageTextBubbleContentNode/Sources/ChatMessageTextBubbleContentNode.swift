@@ -56,44 +56,79 @@ private final class CachedChatMessageText {
 }
 
 private let clipLinkPattern = try? NSRegularExpression(
-    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/video/[0-9]{12,24}|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
+    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
 )
 
-private func localClipLink(_ text: String) -> String? {
-    guard text.contains("tiktok.com/"), let match = clipLinkPattern?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          let range = Range(match.range, in: text) else { return nil }
-    return String(text[range])
+public func pawlyClipPreview(_ message: EngineMessage) -> String? {
+    guard message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+          message.media.allSatisfy({ $0 is TelegramMediaWebpage }),
+          message.text.contains("tiktok.com/"),
+          !message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) else { return nil }
+    for attribute in message.attributes {
+        if let text = attribute as? TextEntitiesMessageAttribute {
+            for entity in text.entities {
+                switch entity.type {
+                case .TextUrl, .Spoiler, .Code, .Pre: return nil
+                default: break
+                }
+            }
+        }
+    }
+    guard let match = clipLinkPattern?.firstMatch(in: message.text, range: NSRange(location: 0, length: (message.text as NSString).length)) else { return nil }
+    return (message.text as NSString).substring(with: match.range)
 }
 
 private final class ClipLinkCard: UIView {
     let cover = UIImageView()
-    private let title = UILabel()
-    private let action = UILabel()
-    private let play = UIImageView(image: UIImage(systemName: "play.circle.fill"))
-    var link = "" { didSet { updateCover() } }
+    private let play = UIImageView(image: UIImage(systemName: "play.fill"))
+    private let fetch = MetaDisposable()
+    private let data = MetaDisposable()
+    private(set) var link = ""
+
+    deinit {
+        fetch.dispose()
+        data.dispose()
+    }
+
+    func configure(_ url: String, item: ChatMessageBubbleContentItem) {
+        if link != url {
+            fetch.set(nil)
+            data.set(nil)
+            link = url
+            updateCover()
+        }
+        guard cover.image == nil else { return }
+        for media in item.message.media {
+            guard let page = media as? TelegramMediaWebpage, case let .Loaded(content) = page.content,
+                  let photo = content.image,
+                  let rep = photo.representations.min(by: { abs(Int($0.dimensions.width) - 400) < abs(Int($1.dimensions.width) - 400) }) else { continue }
+            let box = item.context.account.postbox.mediaBox
+            data.set((box.resourceData(rep.resource) |> deliverOnMainQueue).start(next: { [weak self] value in
+                guard let self, self.link == url, value.complete, let image = UIImage(contentsOfFile: value.path) else { return }
+                self.cover.image = image
+                self.play.isHidden = true
+            }))
+            fetch.set(box.fetchedResource(rep.resource, parameters: nil).start())
+            return
+        }
+        if item.message.author?.id == item.context.account.peerId || item.message.id.peerId == item.context.account.peerId {
+            PawlyGramClipCovers.request?(url)
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = UIColor(red: 0.09, green: 0.13, blue: 0.19, alpha: 1)
-        layer.cornerRadius = 12
+        layer.cornerRadius = 24
+        layer.cornerCurve = .continuous
         clipsToBounds = true
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
-        cover.alpha = 0.54
         addSubview(cover)
         play.tintColor = .white
         play.contentMode = .scaleAspectFit
         addSubview(play)
-        title.textColor = .white
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        action.text = "Смотреть в Клипах"
-        action.textColor = .white
-        action.font = .systemFont(ofSize: 13)
-        action.adjustsFontSizeToFitWidth = true
-        action.minimumScaleFactor = 0.75
-        addSubview(title)
-        addSubview(action)
         NotificationCenter.default.addObserver(self, selector: #selector(coverChanged(_:)), name: PawlyGramClipCovers.changed, object: nil)
     }
 
@@ -105,15 +140,13 @@ private final class ClipLinkCard: UIView {
 
     private func updateCover() {
         cover.image = PawlyGramClipCovers.image(for: link)
-        title.text = URL(string: link)?.pathComponents.first(where: { $0.hasPrefix("@") }) ?? "TikTok"
+        play.isHidden = cover.image != nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         cover.frame = bounds
-        play.frame = CGRect(x: 10, y: bounds.midY - 19, width: 38, height: 38)
-        title.frame = CGRect(x: 56, y: bounds.midY - 20, width: max(0, bounds.width - 64), height: 20)
-        action.frame = title.frame.offsetBy(dx: 0, dy: 21)
+        play.frame = CGRect(x: bounds.midX - 16, y: bounds.midY - 16, width: 32, height: 32)
     }
 }
 
@@ -747,8 +780,32 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 let hadLiveDraft = previousItem?.message.attributes.contains(where: { ($0 as? TypingDraftMessageAttribute)?.isStopped == false }) ?? false
                 
                 let textInsets = UIEdgeInsets(top: 2.0, left: 2.0, bottom: 5.0, right: 2.0)
+                let previewLink = pawlyClipPreview(EngineMessage(item.message))
+                var displayedText = attributedText
+                var imageOnly = false
+                if let previewLink {
+                    let display = NSMutableAttributedString(attributedString: attributedText)
+                    let match = (display.string as NSString).range(of: previewLink)
+                    if match.location != NSNotFound {
+                        var end = NSMaxRange(match)
+                        let string = display.string as NSString
+                        if end < string.length && [35, 63].contains(Int(string.character(at: end))) {
+                            while end < string.length && string.character(at: end) > 32 { end += 1 }
+                        }
+                        display.deleteCharacters(in: NSRange(location: match.location, length: end - match.location))
+                        let trimmed = display.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                        imageOnly = trimmed.isEmpty
+                        if imageOnly {
+                            displayedText = NSAttributedString(string: " ", font: UIFont.systemFont(ofSize: 1), textColor: UIColor.clear)
+                        } else {
+                            displayedText = display.attributedSubstring(from: (display.string as NSString).range(of: trimmed))
+                        }
+                    }
+                }
+                let cardWidth = min(174.0, textConstrainedSize.width)
+                let previewHeight: CGFloat = previewLink == nil ? 0 : ceil(cardWidth * 4 / 3) + (imageOnly ? 4 : 9)
                 let (textLayout, textApply) = textLayout(InteractiveTextNodeLayoutArguments(
-                    attributedString: attributedText,
+                    attributedString: displayedText,
                     backgroundColor: nil,
                     maximumNumberOfLines: maximumNumberOfLines,
                     truncationType: .end,
@@ -774,18 +831,6 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     clippedGlyphCountLayout = textLayout.layoutForCharacterCount(characterCount: maxGlyphCount)
                 }
             
-                let previewLink: String?
-                if !hasDraft && item.message.media.isEmpty && item.message.id.peerId.namespace != Namespaces.Peer.SecretChat &&
-                    !textLayout.segments.contains(where: { !$0.spoilers.isEmpty }) &&
-                    item.message.textEntitiesAttribute?.entities.contains(where: { entity in
-                        if case .TextUrl = entity.type { return true }
-                        return false
-                    }) != true {
-                    previewLink = localClipLink(item.message.text)
-                } else {
-                    previewLink = nil
-                }
-                let previewHeight: CGFloat = previewLink == nil ? 0 : 100
                 var statusSuggestedWidthAndContinue: (CGFloat, (CGFloat) -> (CGSize, (ListViewItemUpdateAnimation) -> ChatMessageDateAndStatusNode))?
                 if let statusType = statusType {
                     var isReplyThread = false
@@ -855,7 +900,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     suggestedBoundingWidth = max(suggestedBoundingWidth, statusSuggestedWidthAndContinue.0)
                 }
                 let sideInsets = layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
-                if previewLink != nil { suggestedBoundingWidth = max(suggestedBoundingWidth, min(235, textConstrainedSize.width)) }
+                if previewLink != nil { suggestedBoundingWidth = max(suggestedBoundingWidth, cardWidth) }
                 suggestedBoundingWidth += sideInsets
                 
                 return (suggestedBoundingWidth, { [weak self] boundingWidth in
@@ -878,8 +923,8 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                             strongSelf.item = item
                             if let previewLink {
                                 let card = strongSelf.clipCard ?? ClipLinkCard(frame: .zero)
-                                card.link = previewLink
-                                card.frame = CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + 5, width: max(0, boundingSize.width - sideInsets), height: previewHeight - 10)
+                                card.configure(previewLink, item: item)
+                                card.frame = CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + (imageOnly ? 0 : 5), width: min(cardWidth, max(0, boundingSize.width - sideInsets)), height: previewHeight - (imageOnly ? 4 : 9))
                                 if card.superview == nil { strongSelf.view.addSubview(card) }
                                 strongSelf.clipCard = card
                             } else {

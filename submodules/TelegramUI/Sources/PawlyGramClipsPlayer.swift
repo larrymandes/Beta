@@ -1,7 +1,7 @@
 import UIKit
 import AVFoundation
 
-// The prefetched player buffers while paused. Keep at most one spare and never play two.
+// The prefetched player buffers while paused. Only the current slot can be audible.
 private final class ClipPlayback {
     let clip: PawlyGramClip
     let resource: PawlyGramClipResource
@@ -38,7 +38,16 @@ private final class ClipPlayback {
 
 final class PawlyGramClipsPlayer: UIView {
     private var active: ClipPlayback?
-    private var prefetched: ClipPlayback?
+    private var spares: [String: ClipPlayback] = [:]
+    private let image = UIImageView()
+    private let dots = UIPageControl()
+    private let cache = NSCache<NSURL, UIImage>()
+    private var requests: [URL: URLSessionDataTask] = [:]
+    private var gallery: PawlyGramClip?
+    private var slide = 0
+    var russian = false
+    var hasSlides: Bool { (gallery?.photos.count ?? 0) > 1 }
+    private var currentPhoto: URL? { gallery?.photos[slide] }
     private var surface: AVPlayerLayer? { active?.surface }
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
@@ -60,6 +69,13 @@ final class PawlyGramClipsPlayer: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
+        cache.totalCostLimit = 32 * 1024 * 1024
+        image.contentMode = .scaleAspectFit
+        addSubview(image)
+        dots.hidesForSinglePage = true
+        dots.isUserInteractionEnabled = false
+        addSubview(dots)
+        NotificationCenter.default.addObserver(self, selector: #selector(trim), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         state.textColor = .white
         state.numberOfLines = 0
         state.textAlignment = .center
@@ -85,6 +101,8 @@ final class PawlyGramClipsPlayer: UIView {
         CATransaction.setDisableActions(true)
         surface?.frame = bounds
         CATransaction.commit()
+        image.frame = bounds
+        dots.frame = CGRect(x: 0, y: max(0, bounds.height - (bounds.width < 200 ? 34 : 234)), width: bounds.width, height: 28)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 10, dy: 8)
         let side: CGFloat = bounds.width < 200 ? 46 : 78
@@ -94,14 +112,31 @@ final class PawlyGramClipsPlayer: UIView {
         playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27)
     }
 
-    func clear(loading: Bool = false) {
+    @objc private func trim() {
+        spares.removeAll()
+        cache.removeAllObjects()
+        let urls = requests.keys.filter { $0 != currentPhoto }
+        for url in urls { requests.removeValue(forKey: url)?.cancel() }
+    }
+
+    func clear(loading: Bool = false, reuse: Bool = false) {
+        image.image = nil
+        gallery = nil
+        slide = 0
+        dots.numberOfPages = 0
         timeout?.cancel()
         displayObservation = nil
         observation = nil
         status = nil
         active?.av.pause()
         surface?.removeFromSuperlayer()
-        surface?.player = nil
+        if reuse, let active, !failed {
+            active.av.isMuted = true
+            spares[active.clip.id] = active
+        } else {
+            surface?.player = nil
+        }
+        if !reuse { trim() }
         active = nil
         prefetched = nil
         paused = false
@@ -115,17 +150,79 @@ final class PawlyGramClipsPlayer: UIView {
         state.text = nil
     }
 
-    func prepare(_ clip: PawlyGramClip?, session: URLSession) {
-        guard let clip, active?.clip.id != clip.id else { prefetched = nil; return }
-        if prefetched?.clip.id != clip.id { prefetched = ClipPlayback(clip: clip, session: session, preload: true) }
+    func prepare(_ neighbors: [PawlyGramClip], session: URLSession) {
+        let keep = Set(neighbors.map { $0.id })
+        spares = spares.filter { keep.contains($0.key) }
+        for clip in neighbors where clip.id != active?.clip.id {
+            if let url = clip.photos.first {
+                fetch(url, session: session)
+            } else if spares[clip.id] == nil && spares.count < 5 {
+                spares[clip.id] = ClipPlayback(clip: clip, session: session, preload: true)
+            }
+        }
+    }
+
+    private func fetch(_ url: URL, session: URLSession) {
+        if let photo = cache.object(forKey: url as NSURL) {
+            if currentPhoto == url {
+                image.image = photo
+                loader.stopAnimating()
+            }
+            return
+        }
+        guard requests[url] == nil else { return }
+        let task = session.dataTask(with: URLRequest(url: url, timeoutInterval: 15)) { [weak self] data, _, error in
+            if (error as? URLError)?.code == .cancelled { return }
+            let photo = data.flatMap { $0.count <= 20000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 1280, height: 1920))
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.requests[url] = nil
+                if let photo { self.cache.setObject(photo, forKey: url as NSURL, cost: Int(photo.size.width * photo.size.height * 4)) }
+                if self.currentPhoto == url {
+                    self.loader.stopAnimating()
+                    self.image.image = photo
+                    if photo == nil { self.fail() }
+                }
+            }
+        }
+        requests[url] = task
+        task.resume()
+    }
+
+    func advancePhoto(_ step: Int, session: URLSession) {
+        guard let gallery, gallery.photos.indices.contains(slide + step) else { return }
+        slide += step
+        dots.currentPage = slide
+        failed = false
+        state.text = nil
+        image.image = nil
+        loader.startAnimating()
+        for i in [slide, slide + 1, slide - 1] where gallery.photos.indices.contains(i) {
+            fetch(gallery.photos[i], session: session)
+        }
     }
 
     func show(_ clip: PawlyGramClip, session: URLSession) {
+        if gallery?.id == clip.id {
+            if failed { advancePhoto(0, session: session) }
+            return
+        }
         if active?.clip.id == clip.id && !failed { return }
-        let cached = prefetched?.clip.id == clip.id && prefetched?.av.status != .failed ? prefetched : nil
-        // Keep the feed spinner visible until the first clip starts playing.
-        clear(loading: active == nil && loader.isAnimating)
-        let slot = cached ?? ClipPlayback(clip: clip, session: session, preload: false)
+        let cached = spares.removeValue(forKey: clip.id)
+        clear(loading: active == nil && loader.isAnimating, reuse: true)
+        if !clip.photos.isEmpty {
+            audioNeeded?(false)
+            gallery = clip
+            dots.numberOfPages = clip.photos.count
+            advancePhoto(0, session: session)
+            return
+        }
+        let slot: ClipPlayback
+        if let cached, cached.av.status != .failed, cached.clip.media == clip.media {
+            slot = cached
+        } else {
+            slot = ClipPlayback(clip: clip, session: session, preload: false)
+        }
         active = slot
         slot.surface.frame = bounds
         layer.insertSublayer(slot.surface, at: 0)
@@ -182,7 +279,7 @@ final class PawlyGramClipsPlayer: UIView {
         audioNeeded?(false)
         active?.av.pause()
         loader.stopAnimating()
-        state.text = "Ролик недоступен\nНажмите для повтора"
+        state.text = russian ? "Публикация недоступна\nНажмите для повтора" : "Post unavailable\nTap to retry"
     }
 
     func boost(_ enabled: Bool) -> Bool {
@@ -192,8 +289,8 @@ final class PawlyGramClipsPlayer: UIView {
     }
 
     func toggle() {
-        guard let active else { return }
         if failed { playbackFailed?(); return }
+        guard let active else { return }
         paused.toggle()
         audioNeeded?(!paused)
         badge.isHidden = !paused

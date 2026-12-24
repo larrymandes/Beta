@@ -3,6 +3,9 @@ import Foundation
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
     let media: URL
+    let photos: [URL]
+    var channelId: Int32?
+    var source: URL?
 
     private static func mediaURL(_ value: Any?) -> URL? {
         guard let raw = value as? String, let url = URL(string: raw),
@@ -24,7 +27,15 @@ struct PawlyGramClip {
     let counts: [Int?]
 
     static func isPostPath(_ path: String) -> Bool {
-        return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/video/[0-9]{12,24}$"#, options: .regularExpression) != nil
+        return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}$"#, options: .regularExpression) != nil
+    }
+
+    static func firstPost(in text: String) -> URL? {
+        for token in text.split(whereSeparator: { $0.isWhitespace }) {
+            let value = String(token).trimmingCharacters(in: CharacterSet(charactersIn: ".,;()[]<>!"))
+            if let url = postURL(value) { return url }
+        }
+        return nil
     }
 
     static func postURL(_ text: String) -> URL? {
@@ -44,7 +55,7 @@ struct PawlyGramClip {
     }
 
     var link: URL {
-        return URL(string: "https://www.tiktok.com/@\(handle)/video/\(id)")!
+        return URL(string: "https://www.tiktok.com/@\(handle)/\(photos.isEmpty ? "video" : "photo")/\(id)")!
     }
 
     init?(_ post: [String: Any]) {
@@ -52,11 +63,23 @@ struct PawlyGramClip {
               let account = post["author"] as? [String: Any], let handle = account["uniqueId"] as? String,
               handle.range(of: "^[a-zA-Z0-9_.]{1,64}$", options: .regularExpression) != nil,
               post["isAd"] as? Bool != true, post["isProhibited"] as? Bool != true,
-              post["privateItem"] as? Bool != true, account["isEmbedBanned"] as? Bool != true,
-              post["imagePost"] == nil, let video = post["video"] as? [String: Any],
-              let media = Self.mediaURL(video["playAddr"]) else { return nil }
-        self.media = media
-        self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
+              post["privateItem"] as? Bool != true, account["isEmbedBanned"] as? Bool != true else { return nil }
+        if let gallery = post["imagePost"] as? [String: Any] {
+            guard let images = gallery["images"] as? [[String: Any]], !images.isEmpty, images.count <= 100 else { return nil }
+            let slides: [URL] = images.compactMap { image in
+                guard let imageURL = image["imageURL"] as? [String: Any], let list = imageURL["urlList"] as? [String] else { return nil }
+                return list.compactMap { Self.mediaURL($0) }.first
+            }
+            guard slides.count == images.count, let first = slides.first else { return nil }
+            self.photos = slides
+            self.media = first
+            self.cover = first
+        } else {
+            guard let video = post["video"] as? [String: Any], let media = Self.mediaURL(video["playAddr"]) else { return nil }
+            self.photos = []
+            self.media = media
+            self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
+        }
         self.id = id
         self.handle = handle
         self.author = account["nickname"] as? String ?? handle
@@ -74,7 +97,7 @@ struct PawlyGramClip {
         self.views = stats?["playCount"] as? Int ?? (statsV2?["playCount"] as? String).flatMap { Int($0) }
         let timestamp = (post["createTime"] as? NSNumber)?.doubleValue ?? (post["createTime"] as? String).flatMap { Double($0) }
         self.posted = timestamp.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
-        self.counts = ["diggCount", "commentCount", "shareCount"].map { stats?[$0] as? Int }
+        self.counts = ["diggCount", "commentCount", "shareCount"].map { stats?[$0] as? Int ?? (statsV2?[$0] as? String).flatMap { Int($0) } }
     }
 
     static func parse(_ data: Data) -> [PawlyGramClip] {

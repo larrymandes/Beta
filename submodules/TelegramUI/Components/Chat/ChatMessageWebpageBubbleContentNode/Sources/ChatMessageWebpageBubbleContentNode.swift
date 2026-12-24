@@ -26,7 +26,7 @@ private func isClipPreview(_ text: String) -> Bool {
         return url.path.range(of: #"^/[a-zA-Z0-9_-]{4,64}/?$"#, options: .regularExpression) != nil
     }
     return ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(host) &&
-        url.path.range(of: #"^/(?:@[a-zA-Z0-9_.]{1,64}/video/[0-9]{12,24}|t/[a-zA-Z0-9_-]{4,64}/?)$"#, options: .regularExpression) != nil
+        url.path.range(of: #"^/(?:@[a-zA-Z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}|t/[a-zA-Z0-9_-]{4,64}/?)$"#, options: .regularExpression) != nil
 }
 
 private let titleFont: UIFont = Font.semibold(15.0)
@@ -591,7 +591,7 @@ public final class ChatMessageWebpageBubbleContentNode: ChatMessageBubbleContent
                     }
                 }
                 if isClipPreview(webpage.url) {
-                    actionTitle = "▶  Смотреть в Клипах"
+                    actionTitle = nil
                     actionIcon = nil
                 }
             } else if let adAttribute = item.message.adAttribute {

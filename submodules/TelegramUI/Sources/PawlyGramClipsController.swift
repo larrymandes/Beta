@@ -1,8 +1,10 @@
 import UIKit
-import AvatarNode
+import AccountContext
+import TelegramCore
 import Display
 import AsyncDisplayKit
 import SafariServices
+import WebKit
 import SwiftSignalKit
 
 private final class ClipsOverlayWindow: UIWindow {
@@ -38,19 +40,18 @@ final class PawlyGramClipsController: ViewController {
     private var expanded = false
     private var likeButton: UIButton?
     private var lastRendered: String?
+    private var lastPostId: Int32?
     private var infoBottom: CGFloat = 0
-    private var savedIndex = 0
-    private var liked: [String: Bool] = [:]
-    private var followed: [String: Bool] = [:]
-    private var countDelta: [String: Int] = [:]
+    private var russian = false
+    private var horizontal = false
+    private var buttons: [UIButton] = []
+    private let edgeLoader = UIActivityIndicatorView(style: .medium)
+    var openComments: ((EngineMessage.Id) -> Void)?
+    let thread = MetaDisposable()
     private let speedTag = UILabel()
     private var boosting = false
     private var postedLink: URL?
     private var toast: UILabel?
-    private lazy var writes = PawlyGramClipsSocial(store: feed.store)
-    private var pendingWrites: [() -> Void] = []
-    private var pendingKeys = Set<String>()
-    private lazy var social = PawlyGramClipsSocial(store: feed.store)
     private let player = PawlyGramClipsPlayer(frame: .zero)
     private let shade = CAGradientLayer()
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
@@ -60,16 +61,8 @@ final class PawlyGramClipsController: ViewController {
     private let nameLabel = UILabel()
     private let audience = UILabel()
     private let caption = UILabel()
-    private let joinButton = UIButton(type: .system)
     private let empty = UIButton(type: .system)
-    private let feedHost = UIView()
-    private let openFeed = UIButton(type: .system)
     private let metadata = UILabel()
-    private let repostBadge = UIButton(type: .custom)
-    let repostAvatar = AvatarNode(font: .systemFont(ofSize: 10, weight: .medium))
-    var repostName = "Вы" { didSet { repostBadge.configuration?.title = repostName + " · Репост" } }
-    var peerDisposable: Disposable?
-    private var reposted = Set<String>()
     private var counters: [UILabel] = []
     private var coverTask: URLSessionDataTask?
     private var avatarTask: URLSessionDataTask?
@@ -80,11 +73,25 @@ final class PawlyGramClipsController: ViewController {
     private var current: PawlyGramClip? { feed.items.indices.contains(index) ? feed.items[index] : nil }
     var openChats: (() -> Void)?
 
-    init(accountKey: String) {
-        self.feed = PawlyGramClipsFeed(accountKey: accountKey)
+    private func tr(_ ru: String, _ en: String) -> String { russian ? ru : en }
+
+    func setLanguage(_ language: String) {
+        russian = language.lowercased().hasPrefix("ru")
+        player.russian = russian
+        tabBarItem.title = tr("Клипы", "Clips")
+        tabs.setTitle(tr("Для вас", "For you"), forSegmentAt: 0)
+        tabs.setTitle(tr("Нравится", "Liked"), forSegmentAt: 1)
+        let labels = russian ? ["Нравится", "Комментарии", "Поделиться", "Ещё"] : ["Like", "Comments", "Share", "More"]
+        for (i, button) in buttons.enumerated() { button.accessibilityLabel = labels[i] }
+        buttons.last?.menu = menu()
+        if showing && !mini { render() }
+    }
+
+    init(context: AccountContext, language: String) {
+        self.feed = PawlyGramClipsFeed(context: context)
         super.init(navigationBarPresentationData: nil)
         statusBar.statusBarStyle = .White
-        tabBarItem.title = "Клипы"
+        setLanguage(language)
         let icon = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
             UIColor.black.setFill()
             UIBezierPath(roundedRect: CGRect(x: 1, y: 7, width: 4, height: 16), cornerRadius: 2).fill()
@@ -100,7 +107,14 @@ final class PawlyGramClipsController: ViewController {
         tabBarItem.selectedImage = icon
         feed.changed = { [weak self] in self?.received() }
         player.audioNeeded = { [weak self] active in self?.setAudio(active) }
-        feed.postError = { [weak self] in self?.notice("Не удалось открыть этот ролик TikTok") }
+        feed.postError = { [weak self] in
+            guard let self else { return }
+            self.notice(self.tr("Не удалось открыть публикацию", "Could not open this post"))
+        }
+        feed.reactionFailed = { [weak self] in
+            guard let self else { return }
+            self.notice(self.tr("Telegram не подтвердил реакцию", "Telegram did not confirm the reaction"))
+        }
         player.playbackFailed = { [weak self] in self?.render() }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -128,7 +142,7 @@ final class PawlyGramClipsController: ViewController {
         audioLease?.dispose()
         avatarTask?.cancel()
         overlay?.isHidden = true
-        peerDisposable?.dispose()
+        thread.dispose()
         player.removeFromSuperview()
         NotificationCenter.default.removeObserver(self)
     }
@@ -137,21 +151,6 @@ final class PawlyGramClipsController: ViewController {
         displayNode = ASDisplayNode()
         let root: UIView = displayNode.view
         root.backgroundColor = .black
-        feedHost.isUserInteractionEnabled = false
-        feedHost.accessibilityElementsHidden = true
-        feedHost.clipsToBounds = true
-        let cover = UIView()
-        cover.backgroundColor = .black
-        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        feedHost.addSubview(cover)
-        root.addSubview(feedHost)
-        feed.host = feedHost
-        social.host = feedHost
-        writes.host = feedHost
-        writes.verificationNeeded = { [weak self] web in
-            guard let self, self.showing, self.presentedViewController == nil else { return }
-            self.present(clipVerification(web) { [weak self] in self?.notice("Повторите действие после проверки") }, animated: true)
-        }
         root.addSubview(player)
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
         shade.locations = [0, 0.21, 0.59, 1]
@@ -187,17 +186,18 @@ final class PawlyGramClipsController: ViewController {
         tabs.layer.masksToBounds = true
         root.addSubview(tabs)
 
-        rail.layer.cornerRadius = 25
+        rail.layer.cornerRadius = 23
         rail.clipsToBounds = true
         root.addSubview(rail)
-        for (number, symbol) in ["heart.fill", "ellipsis.bubble.fill", "arrowshape.turn.up.right.fill", "ellipsis"].enumerated() {
-            let button = UIButton(type: .system)
+        for (number, symbol) in ["heart.fill", "bubble.left.fill", "arrowshape.turn.up.right.fill", "ellipsis"].enumerated() {
+            let button = UIButton(type: .custom)
             button.tintColor = .white
-            let systemIcon = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .bold))
-            let icon = number == 2 ? UIImage(named: "Chat/Message/ShareIcon")?.withRenderingMode(.alwaysTemplate) ?? systemIcon : systemIcon
-            button.setImage(icon, for: .normal)
-            button.accessibilityLabel = ["Лайки", "Комментарии", "Поделиться", "Ещё"][number]
-            button.frame = CGRect(x: 0, y: CGFloat(number * 68), width: 50, height: number == 3 ? 50 : 44)
+            button.frame = CGRect(x: 0, y: CGFloat(number * 62), width: 46, height: number == 3 ? 46 : 62)
+            let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .semibold)))
+            icon.contentMode = .scaleAspectFit
+            let side = CGFloat([22, 21, 23, 22][number])
+            icon.frame = CGRect(x: (46 - side) / 2, y: (number == 3 ? 23 : 21) - side / 2, width: side, height: side)
+            button.addSubview(icon)
             if number == 0 {
                 likeButton = button
                 button.addTarget(self, action: #selector(likeClip), for: .touchUpInside)
@@ -205,54 +205,33 @@ final class PawlyGramClipsController: ViewController {
                 button.addTarget(self, action: #selector(comments), for: .touchUpInside)
             } else if number == 2 {
                 button.addTarget(self, action: #selector(shareClip), for: .touchUpInside)
-                let hold = UILongPressGestureRecognizer(target: self, action: #selector(repost(_:)))
-                hold.minimumPressDuration = 0.55
-                hold.cancelsTouchesInView = true
-                button.addGestureRecognizer(hold)
-                button.accessibilityHint = "Удерживайте для репоста в TikTok"
             } else {
                 button.showsMenuAsPrimaryAction = true
-                button.menu = menu()
             }
+            buttons.append(button)
             rail.contentView.addSubview(button)
             if number < 3 {
-                let count = UILabel(frame: CGRect(x: 0, y: CGFloat(number * 68 + 40), width: 50, height: 18))
+                let count = UILabel(frame: CGRect(x: 2, y: 35, width: 42, height: 18))
                 count.font = .systemFont(ofSize: 12, weight: .medium)
                 count.adjustsFontSizeToFitWidth = true
                 count.minimumScaleFactor = 0.78
                 count.textColor = .white
                 count.textAlignment = .center
-                rail.contentView.addSubview(count)
+                button.addSubview(count)
                 counters.append(count)
+                let divider = UIView(frame: CGRect(x: 11, y: 61.5, width: 24, height: 0.5))
+                divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+                divider.isUserInteractionEnabled = false
+                button.addSubview(divider)
             }
         }
+        setLanguage(russian ? "ru" : "en")
         rail.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         rail.layer.borderWidth = 0.5
-        for row in 1...3 {
-            let divider = UIView(frame: CGRect(x: 12, y: CGFloat(row * 68), width: 26, height: 0.5))
-            divider.backgroundColor = UIColor.white.withAlphaComponent(0.18)
-            rail.contentView.addSubview(divider)
-        }
         root.addSubview(info)
         metadata.font = .systemFont(ofSize: 13)
         metadata.textColor = UIColor.white.withAlphaComponent(0.7)
         info.addSubview(metadata)
-        repostBadge.setTitle(repostName + " · Репост", for: .normal)
-        repostBadge.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-        repostBadge.titleLabel?.lineBreakMode = .byTruncatingTail
-        repostBadge.contentHorizontalAlignment = .left
-        var badgeStyle = UIButton.Configuration.plain()
-        badgeStyle.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 30, bottom: 0, trailing: 6)
-        badgeStyle.baseForegroundColor = .white
-        badgeStyle.title = repostName + " · Репост"
-        repostBadge.configuration = badgeStyle
-        repostBadge.addTarget(self, action: #selector(removeRepost), for: .touchUpInside)
-        repostBadge.accessibilityHint = "Удалить репост из TikTok"
-        repostAvatar.frame = CGRect(x: 0, y: 4, width: 24, height: 24)
-        repostAvatar.isUserInteractionEnabled = false
-        repostBadge.addSubview(repostAvatar.view)
-        repostBadge.isHidden = true
-        info.addSubview(repostBadge)
         for label in [nameLabel, audience, caption] {
             label.textColor = .white
             label.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -273,13 +252,6 @@ final class PawlyGramClipsController: ViewController {
         avatar.backgroundColor = UIColor.white.withAlphaComponent(0.15)
         avatar.contentMode = .scaleAspectFill
         info.addSubview(avatar)
-        joinButton.setTitle("Подписаться", for: .normal)
-        joinButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        joinButton.setTitleColor(.white, for: .normal)
-        joinButton.backgroundColor = UIColor.white.withAlphaComponent(0.2)
-        joinButton.layer.cornerRadius = 18
-        joinButton.addTarget(self, action: #selector(follow), for: .touchUpInside)
-        info.addSubview(joinButton)
         empty.tintColor = .white
         empty.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
         empty.layer.cornerRadius = 20
@@ -288,10 +260,8 @@ final class PawlyGramClipsController: ViewController {
         empty.titleLabel?.textAlignment = .center
         empty.addTarget(self, action: #selector(refresh), for: .touchUpInside)
         root.addSubview(empty)
-        openFeed.setTitle("Пройти проверку TikTok", for: .normal)
-        openFeed.addTarget(self, action: #selector(openCurrentFeed), for: .touchUpInside)
-        openFeed.isHidden = true
-        root.addSubview(openFeed)
+        edgeLoader.color = .white
+        player.addSubview(edgeLoader)
         rail.isHidden = true
         info.isHidden = true
         displayNodeDidLoad()
@@ -301,7 +271,6 @@ final class PawlyGramClipsController: ViewController {
         super.containerLayoutUpdated(layout, transition: transition)
         let size = layout.size
         let rect = CGRect(origin: .zero, size: size)
-        feedHost.frame = rect
         if !mini { player.frame = rect }
         shade.frame = rect
         let top = max(layout.statusBarHeight ?? 0, layout.safeInsets.top) + 10
@@ -309,9 +278,9 @@ final class PawlyGramClipsController: ViewController {
         let left = layout.safeInsets.left + 16
         tabs.frame = CGRect(x: (size.width - 218) / 2, y: top, width: 218, height: 42)
         speedTag.frame = CGRect(x: size.width / 2 - 44, y: top + 50, width: 88, height: 32)
-        rail.frame = CGRect(x: size.width - layout.safeInsets.right - 62, y: max(top + 46, bottom - 360), width: 50, height: 254)
+        rail.frame = CGRect(x: size.width - layout.safeInsets.right - 58, y: max(top + 46, bottom - 360), width: 46, height: 232)
         empty.frame = CGRect(x: 20, y: size.height / 2 - 60, width: size.width - 40, height: 120)
-        openFeed.frame = CGRect(x: 20, y: empty.frame.maxY + 8, width: size.width - 40, height: 48)
+        edgeLoader.center = CGPoint(x: size.width / 2, y: bottom - 124)
         infoBottom = bottom
         info.frame = CGRect(x: left, y: bottom - 84, width: size.width - left - layout.safeInsets.right - 18, height: 84)
         layoutInfo()
@@ -320,23 +289,20 @@ final class PawlyGramClipsController: ViewController {
     private func layoutInfo() {
         let w = info.bounds.width
         guard w > 140 else { return }
-        let buttonWidth = min(112, w * 0.44)
-        let titleWidth = max(0, min(w - 56 - buttonWidth, max(nameLabel.intrinsicContentSize.width, audience.intrinsicContentSize.width)))
+        let titleWidth = w - 46
         caption.numberOfLines = expanded ? 0 : 2
         let actual = ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
         let h = min(expanded ? min(300, infoBottom * 0.45) : 40, actual)
-        let y: CGFloat = repostBadge.isHidden ? 0 : 34
+        let y: CGFloat = 0
         let extra: CGFloat = !expanded || metadata.text?.isEmpty != false ? 0 : 24
         let height = y + h + 46 + extra
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height, width: w, height: height)
-        repostBadge.frame = CGRect(x: 0, y: 0, width: w-55, height: 32)
         metadata.frame = CGRect(x: 0, y: y+h+50, width: w, height: 18)
         metadata.isHidden = extra == 0
         rail.frame.origin.y = max(tabs.frame.maxY+6, info.frame.minY-rail.frame.height-12)
         avatar.frame = CGRect(x: 0, y: y, width: 36, height: 36)
         nameLabel.frame = CGRect(x: 44, y: y, width: titleWidth, height: 19)
         audience.frame = CGRect(x: 44, y: y + 19, width: titleWidth, height: 16)
-        joinButton.frame = CGRect(x: 54 + titleWidth, y: y, width: buttonWidth, height: 36)
         captionScroll.frame = CGRect(x: 0, y: y + 46, width: w, height: h)
         caption.frame = CGRect(x: 0, y: 0, width: w, height: actual)
         captionScroll.contentSize = caption.bounds.size
@@ -350,8 +316,11 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func preload() {
-        let nextIndex = index + 1
-        player.prepare(feed.items.indices.contains(nextIndex) ? feed.items[nextIndex] : nil, session: feed.details)
+        let neighbors = [1, 2, -1, -2, -3].compactMap { offset -> PawlyGramClip? in
+            let i = index + offset
+            return feed.items.indices.contains(i) ? feed.items[i] : nil
+        }
+        player.prepare(neighbors, session: feed.details)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -363,9 +332,9 @@ final class PawlyGramClipsController: ViewController {
             openPost(url)
             return
         }
-        feed.open()
+        feed.open(at: index)
         render()
-        received()
+        if let current { feed.refreshPost(current) }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -376,10 +345,9 @@ final class PawlyGramClipsController: ViewController {
 
     private func suspend() {
         avatarTask?.cancel()
-        feed.stop()
-        social.cancel()
         stopBoost()
         pendingNext = false
+        edgeLoader.stopAnimating()
         player.clear()
         setAudio(false)
     }
@@ -397,48 +365,52 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func received() {
-        guard showing || mini else { return }
-        openFeed.isHidden = !feed.requiresVerification || feed.loading
-        if feed.requiresVerification && pendingNext { pendingNext = false }
+        guard (showing || mini) && UIApplication.shared.applicationState != .background else { return }
         if feed.items.isEmpty {
             index = 0
             pendingNext = false
+            edgeLoader.stopAnimating()
             setAudio(false)
             render()
             return
         }
-        preload()
+        index = min(index, feed.items.count - 1)
         if pendingNext && index + 1 < feed.items.count {
-            pendingNext = false
             move(1, automatic: true)
-        } else if current == nil || info.isHidden {
-            render()
-        } else if pendingNext && !feed.loading {
+            return
+        }
+        if pendingNext && !feed.loading {
             pendingNext = false
+            edgeLoader.stopAnimating()
+            endNotice()
+        }
+        if current?.id != lastRendered || current?.channelId != lastPostId || info.isHidden {
             render()
+        } else {
+            preload()
+            updateButtons()
         }
     }
 
+    private func endNotice() {
+        notice(feed.failed ? tr("Часть публикаций недоступна. Обновите ленту", "Some posts are unavailable. Refresh to retry") : tr("Это все публикации", "You're all caught up"))
+    }
+
     private func render() {
-        openFeed.isHidden = !feed.requiresVerification || feed.loading
         empty.isHidden = current != nil || feed.loading
         info.isHidden = current == nil
         rail.isHidden = current == nil
         guard let clip = current else {
             player.clear(loading: feed.loading)
             guard !feed.loading else { return }
-            let login = feed.needsLogin
-            empty.backgroundColor = login ? .systemBlue : .clear
-            if login {
-                empty.setTitle("Войти в TikTok\nТелефон, почта или QR-код", for: .normal)
-                return
-            }
-            empty.setTitle("\(feed.issue)\nНажмите, чтобы повторить", for: .normal)
+            let message = feed.failed ? tr("Не удалось загрузить публикации", "Could not load posts") :
+                feed.likedOnly ? tr("Пока нет лайков", "No liked posts yet") : tr("Пока нет публикаций", "No posts yet")
+            empty.setTitle(message + tr("\nНажмите для обновления", "\nTap to refresh"), for: .normal)
             return
         }
+        lastPostId = clip.channelId
         if lastRendered != clip.id {
             stopBoost()
-            social.cancel()
             expanded = false
             lastRendered = clip.id
             let key = clip.link.absoluteString
@@ -447,7 +419,10 @@ final class PawlyGramClipsController: ViewController {
                 coverTask = feed.details.dataTask(with: cover) { data, _, _ in
                     guard let data, data.count < 5_000_000, let image = UIImage(data: data) else { return }
                     if let thumbnail = image.preparingThumbnail(of: CGSize(width: 360, height: 480)) {
-                        DispatchQueue.main.async { PawlyGramClipCovers.save(thumbnail, for: key) }
+                        DispatchQueue.main.async {
+                            PawlyGramClipCovers.save(thumbnail, for: key)
+                            if let source = clip.source { PawlyGramClipCovers.save(thumbnail, for: source.absoluteString) }
+                        }
                     }
                 }
                 coverTask?.resume()
@@ -456,20 +431,19 @@ final class PawlyGramClipsController: ViewController {
         player.show(clip, session: feed.details)
         preload()
         nameLabel.text = clip.author
-        audience.text = clip.followers.map { "\(compact($0)) подп." } ?? "@\(clip.handle)"
+        audience.text = clip.followers.map { compact($0) + tr(" подп.", " followers") } ?? "@\(clip.handle)"
         caption.text = clip.caption
         var parts: [String] = []
-        if let views = clip.views { parts.append(compact(views) + " просм.") }
+        if let views = clip.views { parts.append(compact(views) + tr(" просм.", " views")) }
         if let date = clip.posted {
             let fmt = DateFormatter()
-            fmt.locale = Locale(identifier: "ru_RU")
+            fmt.locale = Locale(identifier: tr("ru_RU", "en_US"))
             fmt.dateFormat = Calendar.current.isDateInToday(date) ? "'Сегодня в' HH:mm" : "d MMM yyyy 'в' HH:mm"
+            if !russian { fmt.dateFormat = "MMM d, yyyy HH:mm" }
             parts.append(fmt.string(from: date))
         }
         metadata.text = parts.joined(separator: "  ·  ")
-        repostBadge.isHidden = !reposted.contains(clip.id)
         layoutInfo()
-        for (label, value) in zip(counters, clip.counts) { label.text = value.map { compact($0) } ?? "–" }
         updateButtons()
         avatarTask?.cancel()
         avatar.image = UIImage(systemName: "person.crop.circle.fill")
@@ -531,6 +505,17 @@ final class PawlyGramClipsController: ViewController {
             }
             return
         }
+        if gesture.state == .began {
+            let v = gesture.velocity(in: player)
+            horizontal = player.hasSlides && abs(v.x) > abs(v.y)
+        }
+        if horizontal {
+            if gesture.state == .ended {
+                let dx = translation.x + gesture.velocity(in: player).x * 0.1
+                if abs(dx) > 40 { player.advancePhoto(dx < 0 ? 1 : -1, session: feed.details) }
+            }
+            return
+        }
         if gesture.state == .changed {
             player.transform = CGAffineTransform(translationX: 0, y: translation.y * 0.7)
         } else if gesture.state == .ended || gesture.state == .cancelled {
@@ -539,7 +524,7 @@ final class PawlyGramClipsController: ViewController {
                 move(dy < 0 ? 1 : -1)
             } else {
                 UIView.animate(withDuration: 0.22) { self.player.transform = .identity }
-                if dy > 85 && index == 0 && !feed.requiresVerification { refresh() }
+                if dy > 85 && index == 0 { refresh() }
             }
         }
     }
@@ -549,18 +534,19 @@ final class PawlyGramClipsController: ViewController {
         player.transform = .identity
         let target = index + step
         guard target >= 0 else { return }
+        pendingNext = false
+        edgeLoader.stopAnimating()
         if target >= feed.items.count {
-            if feed.requiresVerification {
-                openFeed.isHidden = false
-                return
-            }
-            feed.open()
+            feed.open(at: index)
             if feed.loading {
                 pendingNext = true
-                return
+                edgeLoader.center = CGPoint(x: player.bounds.midX, y: mini ? player.bounds.midY : infoBottom - 124)
+                edgeLoader.startAnimating()
+            } else {
+                endNotice()
             }
+            return
         }
-        pendingNext = false
         index = min(target, feed.items.count - 1)
         if !mini && !automatic && !UIAccessibility.isReduceMotionEnabled {
             player.transform = CGAffineTransform(translationX: 0, y: CGFloat(step) * player.bounds.height)
@@ -569,44 +555,14 @@ final class PawlyGramClipsController: ViewController {
             }
         }
         render()
-        if feed.items.count - index < 3 { feed.open() }
-    }
-
-    @objc private func openCurrentFeed() {
-        guard !feed.loading else { return }
-        let screen = feed.login(qr: nil) { [weak self] in
-            self?.feed.open()
-            self?.received()
-        }
-        present(screen, animated: true)
+        feed.open(at: index)
     }
 
     @objc private func refresh() {
-        if feed.requiresVerification {
-            openCurrentFeed()
-            return
-        }
-        if feed.needsLogin && !feed.loading {
-            let options = UIAlertController(title: "Войти в TikTok", message: "Войдите в TikTok и нажмите галочку, чтобы открыть рекомендации.", preferredStyle: .actionSheet)
-            for (title, qr) in [("Телефон или почта", false), ("QR-код", true)] {
-                options.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
-                    guard let self else { return }
-                    let screen = self.feed.login(qr: qr) { [weak self] in
-                        guard let self else { return }
-                        self.feed.open()
-                        self.received()
-                    }
-                    self.present(screen, animated: true)
-                })
-            }
-            options.addAction(UIAlertAction(title: "Отмена", style: .cancel))
-            options.popoverPresentationController?.sourceView = empty
-            options.popoverPresentationController?.sourceRect = empty.bounds
-            present(options, animated: true)
-            return
-        }
-        feed.open()
-        received()
+        index = 0
+        suspend()
+        feed.reset(liked: tabs.selectedSegmentIndex == 1, reload: true)
+        render()
     }
 
     @objc private func boostSpeed(_ gesture: UILongPressGestureRecognizer) {
@@ -639,39 +595,32 @@ final class PawlyGramClipsController: ViewController {
         info.isHidden = true
         rail.isHidden = true
         empty.isHidden = true
-        openFeed.isHidden = true
         player.clear(loading: true)
-        feed.openPost(url)
+        feed.reset(liked: false, link: url)
+        render()
     }
 
     @objc private func changeTab() {
-        let likedOnly = tabs.selectedSegmentIndex == 1
-        guard likedOnly != feed.likedOnly else { return }
-        if likedOnly { savedIndex = index }
+        index = 0
         suspend()
-        feed.selectLiked(likedOnly)
-        index = likedOnly ? 0 : min(savedIndex, max(0, feed.items.count - 1))
-        feed.open()
+        feed.reset(liked: tabs.selectedSegmentIndex == 1)
         render()
     }
 
     private func updateButtons() {
-        guard let clip = current else { return }
-        if let flags = feed.reactions[clip.id] {
-            if liked[clip.id] == nil { liked[clip.id] = flags["liked"] }
-            if followed[clip.handle] == nil { followed[clip.handle] = flags["following"] }
+        guard let clip = current, buttons.count == 4 else { return }
+        let liked = feed.liked(clip)
+        likeButton?.tintColor = liked ? .systemPink : .white
+        likeButton?.isSelected = liked
+        for button in buttons.prefix(2) {
+            button.isEnabled = clip.channelId != nil
+            button.alpha = button.isEnabled ? 1 : 0.45
         }
-        if feed.likedOnly && !pendingKeys.contains("like"+clip.id) { liked[clip.id] = true }
-        let selected = liked[clip.id] ?? false
-        likeButton?.tintColor = selected ? .systemPink : .white
-        likeButton?.accessibilityLabel = selected ? "Убрать лайк" : "Поставить лайк"
-        if let likes = clip.counts[0] { counters.first?.text = compact(max(0, likes + (countDelta[clip.id] ?? 0))) }
-        joinButton.setTitle(followed[clip.handle] == true ? "Отписаться" : "Подписаться", for: .normal)
-        joinButton.titleLabel?.adjustsFontSizeToFitWidth = true
-        likeButton?.isUserInteractionEnabled = !pendingKeys.contains("like"+clip.id)
-        joinButton.isUserInteractionEnabled = !pendingKeys.contains("follow"+clip.handle)
-        repostBadge.isHidden = !reposted.contains(clip.id)
-        layoutInfo()
+        let values = [clip.counts[0], feed.comments(clip), clip.counts[2]]
+        for (i, value) in values.enumerated() {
+            counters[i].text = value.map { compact($0) } ?? "–"
+            buttons[i].accessibilityValue = counters[i].text
+        }
     }
 
     private func notice(_ text: String) {
@@ -693,90 +642,14 @@ final class PawlyGramClipsController: ViewController {
         DispatchQueue.main.asyncAfter(deadline: .now()+3) { [weak label] in label?.removeFromSuperview() }
     }
 
-    @objc private func likeClip() { interact("like") }
-    @objc private func follow() { interact("follow") }
-
-    private func interact(_ action: String, clip explicit: PawlyGramClip? = nil, target: Bool? = nil) {
-        guard let clip = explicit ?? current else { return }
-        if pendingWrites.count >= 5 { notice("Дождитесь ответа TikTok"); return }
-        let key = action + (action == "follow" ? clip.handle : clip.id)
-        guard pendingKeys.insert(key).inserted else { return }
-        let previous = action == "like" ? liked[clip.id] == true : action == "follow" ? followed[clip.handle] == true : reposted.contains(clip.id)
-        let desired = target ?? !previous
-        let delta = countDelta[clip.id] ?? 0
-        if action == "like" {
-            liked[clip.id] = desired
-            if previous != desired { countDelta[clip.id] = delta + (desired ? 1 : -1) }
-        } else if action == "follow" {
-            followed[clip.handle] = desired
-        } else if desired {
-            reposted.insert(clip.id)
-        } else {
-            reposted.remove(clip.id)
-        }
-        updateButtons()
-        pendingWrites.append { [weak self] in
-            guard let self else { return }
-            self.writes.perform(action, clip: clip, desired: desired) { [weak self] result in
-                guard let self else { return }
-                self.pendingKeys.remove(key)
-                if let error = result["error"] as? String {
-                    if action == "like" {
-                        self.liked[clip.id] = previous
-                        self.countDelta[clip.id] = delta
-                    } else if action == "follow" {
-                        self.followed[clip.handle] = previous
-                    } else if previous {
-                        self.reposted.insert(clip.id)
-                    } else {
-                        self.reposted.remove(clip.id)
-                    }
-                    if self.showing { self.notice(error) }
-                } else if action == "like" {
-                    if result["changed"] as? Bool != true { self.countDelta[clip.id] = delta }
-                    if !desired && self.feed.likedOnly {
-                        let visible = self.current?.id
-                        self.feed.removeLiked(clip.id)
-                        self.index = self.feed.items.firstIndex(where: { $0.id == visible }) ?? min(self.index, max(0, self.feed.items.count - 1))
-                        if self.showing || self.mini {
-                            if self.feed.items.isEmpty { self.setAudio(false); self.feed.open() }
-                            self.render()
-                        }
-                    }
-                } else if action == "repost" && desired && self.liked[clip.id] != true {
-                    self.interact("like", clip: clip, target: true)
-                }
-                self.updateButtons()
-                self.runNextWrite()
-            }
-        }
-        runNextWrite()
-    }
-
-    private func runNextWrite() {
-        guard !writes.busy, !pendingWrites.isEmpty else { return }
-        let task = pendingWrites.removeFirst()
-        task()
+    @objc private func likeClip() {
+        guard let clip = current else { return }
+        feed.toggle(clip)
     }
 
     @objc private func comments() {
-        guard let clip = current, !social.busy else { return }
-        let nav = UINavigationController(rootViewController: PawlyGramClipComments(social: social, clip: clip))
-        nav.modalPresentationStyle = .pageSheet
-        nav.sheetPresentationController?.detents = [.medium(), .large()]
-        nav.sheetPresentationController?.prefersGrabberVisible = true
-        present(nav, animated: true)
-    }
-
-    @objc private func repost(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began, let clip = current, !reposted.contains(clip.id) else { return }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        interact("repost", target: true)
-    }
-
-    @objc private func removeRepost() {
-        guard let clip = current, reposted.contains(clip.id) else { return }
-        interact("repost", target: false)
+        guard let clip = current, let id = feed.messageId(clip) else { return }
+        openComments?(id)
     }
 
     @objc private func shareClip() {
@@ -786,26 +659,20 @@ final class PawlyGramClipsController: ViewController {
 
     private func menu() -> UIMenu {
         return UIMenu(children: [
-            UIAction(title: "Поделиться", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.shareClip() },
-            UIAction(title: "Скопировать ссылку", image: UIImage(systemName: "link")) { [weak self] _ in
+            UIAction(title: tr("Поделиться", "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.shareClip() },
+            UIAction(title: tr("Скопировать ссылку", "Copy Link"), image: UIImage(systemName: "link")) { [weak self] _ in
                 if let url = self?.current?.link { UIPasteboard.general.url = url }
             },
-            UIAction(title: "Смотреть поверх чатов", image: UIImage(systemName: "pip.enter")) { [weak self] _ in self?.watchInChats() },
-            UIAction(title: "Обновить", image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.refresh() },
-            UIAction(title: "Выйти из TikTok", image: UIImage(systemName: "person.crop.circle.badge.minus"), attributes: .destructive) { [weak self] _ in
+            UIAction(title: tr("Смотреть поверх чатов", "Watch over chats"), image: UIImage(systemName: "pip.enter")) { [weak self] _ in self?.watchInChats() },
+            UIAction(title: tr("Обновить", "Refresh"), image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.refresh() },
+            UIAction(title: tr("Аккаунт TikTok", "TikTok account"), image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
                 guard let self else { return }
-                self.social.cancel()
-                self.writes.cancel()
-                self.pendingKeys.removeAll()
-                self.pendingWrites.removeAll()
-                self.reposted.removeAll()
-                self.followed.removeAll()
-                self.liked.removeAll()
-                self.countDelta.removeAll()
-                self.feed.disconnect()
-                self.received()
+                self.present(UINavigationController(rootViewController: ClipAccountController(store: self.feed.store)), animated: true)
             },
-            UIAction(title: "Открыть в TikTok", image: UIImage(systemName: "safari")) { [weak self] _ in
+            UIAction(title: tr("Выйти из TikTok", "Sign out of TikTok"), image: UIImage(systemName: "person.crop.circle.badge.minus"), attributes: .destructive) { [weak self] _ in
+                self?.feed.store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast, completionHandler: {})
+            },
+            UIAction(title: tr("Открыть в TikTok", "Open in TikTok"), image: UIImage(systemName: "safari")) { [weak self] _ in
                 if let url = self?.current?.link { self?.present(SFSafariViewController(url: url), animated: true) }
             }
         ])
@@ -840,7 +707,7 @@ final class PawlyGramClipsController: ViewController {
         overlay?.isHidden = true
         overlay = nil
         player.layer.cornerRadius = 0
-        displayNode.view.insertSubview(player, aboveSubview: feedHost)
+        displayNode.view.insertSubview(player, at: 0)
         player.frame = view.bounds
     }
 

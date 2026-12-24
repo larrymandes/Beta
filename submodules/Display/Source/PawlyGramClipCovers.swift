@@ -1,6 +1,6 @@
 import UIKit
 
-// Only cache covers of explicitly opened clips. Reading an incoming message
+// Cache covers of opened clips and links sent by the local account. Reading an incoming message
 // must never contact the sender's URL or disclose a private chat to TikTok.
 public enum PawlyGramClipCovers {
     private static let images: NSCache<NSString, UIImage> = {
@@ -10,6 +10,7 @@ public enum PawlyGramClipCovers {
         return cache
     }()
 
+    public static var request: ((String) -> Void)?
     public static let changed = Notification.Name("PawlyGramClipCoverAvailable")
 
     public static func image(for key: String) -> UIImage? {

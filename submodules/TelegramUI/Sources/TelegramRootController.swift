@@ -130,6 +130,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
                 
                 let previousTheme = strongSelf.presentationData.theme
                 strongSelf.presentationData = presentationData
+                strongSelf.clipsController?.setLanguage(presentationData.strings.primaryComponent.languageCode)
                 if previousTheme !== presentationData.theme {
                     (strongSelf.rootTabController as? TabBarControllerImpl)?.updateTheme(theme: presentationData.theme)
                     strongSelf.rootTabController?.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
@@ -250,13 +251,15 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         if showNewsTab {
             controllers.append(newsController)
         }
-        let clipsController = PawlyGramClipsController(accountKey: String(describing: self.context.account.id))
-        clipsController.peerDisposable = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId))
-        |> deliverOnMainQueue).start(next: { [weak self, weak clipsController] peer in
-            guard let self, let peer, let clipsController else { return }
-            clipsController.repostName = peer.addressName.map { "@" + $0 } ?? peer.debugDisplayTitle
-            clipsController.repostAvatar.setPeer(context: self.context, theme: self.presentationData.theme, peer: peer, displayDimensions: CGSize(width: 24, height: 24))
-        })
+        let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
+        clipsController.openComments = { [weak self, weak clipsController] id in
+            guard let self, let clipsController else { return }
+            clipsController.thread.set(ChatControllerImpl.openMessageReplies(
+                context: self.context, navigationController: self,
+                present: { [weak clipsController] controller, _ in clipsController?.present(controller, in: .window(.root)) },
+                messageId: id, isChannelPost: true, atMessage: nil, displayModalProgress: true
+            ).start())
+        }
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
             return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in

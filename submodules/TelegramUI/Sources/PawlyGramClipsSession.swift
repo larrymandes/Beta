@@ -1,38 +1,71 @@
 import UIKit
 import WebKit
+import Display
+import AccountContext
+import TelegramCore
+import Postbox
+import SwiftSignalKit
 
-// One WebKit store per Telegram account. Only TikTok handles the sign-in form.
-final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
-    let store: WKWebsiteDataStore
-    let details = URLSession(configuration: .ephemeral)
-    private var request: URLSessionDataTask?
-    weak var host: UIView?
-    private var page: WKWebView?
-    private(set) var likedOnly = false
-    private(set) var reactions: [String: [String: Bool]] = [:]
-    private var savedItems: [PawlyGramClip] = []
-    private var savedPaths: [String] = []
-    private var queuedPaths: [String] = []
-    private var showingVerification = false
-    private(set) var requiresVerification = false
-    private var scan = 0
-    private let resumeKey: String
-    private(set) var issue = "Клипов пока нет"
-    private var canResume: Bool {
-        get { UserDefaults.standard.bool(forKey: resumeKey) }
-        set { UserDefaults.standard.set(newValue, forKey: resumeKey) }
+private struct ClipPost {
+    let id: MessageId
+    let url: URL
+    var replies: Int
+    var liked: Bool
+    var others: [UpdateMessageReaction] = []
+
+    init(message: Message, url: URL) {
+        self.id = message.id
+        self.url = url
+        self.replies = Int(message.attributes.compactMap { $0 as? ReplyThreadMessageAttribute }.first?.count ?? 0)
+        self.liked = false
+        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
+        for reaction in reactions where reaction.isSelected {
+            switch reaction.value {
+            case let .builtin(value):
+                if value.replacingOccurrences(of: "\u{FE0F}", with: "") == "❤" {
+                    liked = true
+                } else {
+                    others.append(.builtin(value))
+                }
+            case let .custom(fileId): others.append(.custom(fileId: fileId, file: nil))
+            case .stars: break
+            }
+        }
     }
-    private var generation = 0
-    private var deadline: DispatchWorkItem?
-    private var lastRequest = Date.distantPast
-    private var seen = Set<String>()
-    private(set) var items: [PawlyGramClip] = []
-    private(set) var loading = false
-    private(set) var needsLogin = false
-    var changed: (() -> Void)?
+}
 
-    init(accountKey: String) {
-        resumeKey = "PawlyGram.Clips.resume." + accountKey
+final class PawlyGramClipsFeed {
+    private let context: AccountContext
+    let details = URLSession(configuration: .ephemeral)
+    private let page = MetaDisposable()
+    private let latest = MetaDisposable()
+    private var writes: [Int32: MetaDisposable] = [:]
+    private var peerId: EnginePeer.Id?
+    private var state: SearchMessagesState?
+    private var posts: [Int32: ClipPost] = [:]
+    private var order: [Int32] = []
+    private var exhausted = false
+    private var failures = 0
+    private var reading = false
+    private var resolved: [URL: (Date, PawlyGramClip)] = [:]
+    private var tasks: [URL: URLSessionDataTask] = [:]
+    private var previewTasks: [URL: URLSessionDataTask] = [:]
+    private var skipped = Set<URL>()
+    private var standalone: URL?
+    private var limit = 7
+    private var generation = 0
+    private(set) var items: [PawlyGramClip] = []
+    private(set) var likedOnly = false
+    private(set) var loading = false
+    private(set) var failed = false
+    var changed: (() -> Void)?
+    var reactionFailed: (() -> Void)?
+    var postError: (() -> Void)?
+    let store: WKWebsiteDataStore
+
+    init(context: AccountContext) {
+        self.context = context
+        let accountKey = String(describing: context.account.id)
         if #available(iOS 17.0, *) {
             let key = "PawlyGram.Clips.store." + accountKey
             let identifier = UserDefaults.standard.string(forKey: key).flatMap { UUID(uuidString: $0) } ?? UUID()
@@ -40,471 +73,260 @@ final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
             store = WKWebsiteDataStore(forIdentifier: identifier)
         } else {
             store = .nonPersistent()
-            UserDefaults.standard.removeObject(forKey: resumeKey)
         }
-        super.init()
+        PawlyGramClipCovers.request = { [weak self] key in
+            guard let self, let url = PawlyGramClip.postURL(key), self.previewTasks[url] == nil,
+                  self.previewTasks.count < 4, PawlyGramClipCovers.image(for: key) == nil else { return }
+            if let clip = self.resolved[url]?.1 { self.loadCover(clip, for: url) }
+            else { self.resolve(url, preview: true) }
+        }
     }
 
-    private func makeBrowser(desktop: Bool) -> WKWebView {
+    private func loadCover(_ clip: PawlyGramClip, for url: URL) {
+        guard let cover = clip.cover else { return }
+        let task = details.dataTask(with: cover) { [weak self] data, _, _ in
+            let thumbnail = data.flatMap { $0.count < 5000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 360, height: 480))
+            DispatchQueue.main.async {
+                self?.previewTasks[url] = nil
+                guard let thumbnail else { return }
+                PawlyGramClipCovers.save(thumbnail, for: url.absoluteString)
+                if clip.link != url { PawlyGramClipCovers.save(thumbnail, for: clip.link.absoluteString) }
+            }
+        }
+        previewTasks[url] = task
+        task.resume()
+    }
+
+    deinit {
+        page.dispose()
+        latest.dispose()
+        for write in writes.values { write.dispose() }
+        details.invalidateAndCancel()
+    }
+
+    func messageId(_ clip: PawlyGramClip) -> MessageId? { clip.channelId.flatMap { posts[$0]?.id } }
+    func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? false }
+    func comments(_ clip: PawlyGramClip) -> Int? { clip.channelId.flatMap { posts[$0]?.replies } }
+
+    func reset(liked: Bool, link: URL? = nil, reload: Bool = false) {
+        generation += 1
+        for task in tasks.values { task.cancel() }
+        tasks.removeAll()
+        page.set(nil)
+        reading = false
+        likedOnly = liked
+        standalone = link
+        skipped.removeAll()
+        failures = 0
+        items.removeAll()
+        limit = 7
+        failed = false
+        if reload {
+            state = nil
+            exhausted = false
+            order.removeAll()
+            resolved.removeAll()
+        }
+        resolved = resolved.filter { Date().timeIntervalSince($0.value.0) < 900 }
+        open()
+    }
+
+    func open(at index: Int = 0) {
+        limit = max(limit, index + 7)
+        pump()
+    }
+
+    private func readPage() {
+        guard !reading, !exhausted else { return }
+        reading = true
+        let token = generation
+        guard let peerId else {
+            page.set((context.engine.peers.resolvePeerByName(name: "pawlygramvideos", referrer: nil)
+            |> deliverOnMainQueue).start(next: { [weak self] value in
+                guard let self, self.generation == token, case let .result(peer) = value else { return }
+                self.reading = false
+                self.peerId = peer?.id
+                if peer == nil { self.exhausted = true; self.failed = true }
+                self.pump()
+            }))
+            return
+        }
+        let location = SearchMessagesLocation.peer(peerId: peerId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+        page.set((context.engine.messages.searchMessages(location: location, query: "", state: state, limit: 32)
+        |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, self.generation == token else { return }
+            self.reading = false
+            let (batch, cursor) = result
+            let stalled = self.state.map { $0 == cursor } ?? false
+            self.state = cursor
+            self.exhausted = batch.completed || stalled || batch.messages.isEmpty || batch.messages.count >= Int(batch.totalCount)
+            let existing = Set(self.order)
+            for message in batch.messages.sorted(by: { $0.id.id > $1.id.id }) where message.id.peerId == peerId && !existing.contains(message.id.id) {
+                guard let url = PawlyGramClip.firstPost(in: message.text) else { continue }
+                if self.writes[message.id.id] == nil {
+                    self.posts[message.id.id] = ClipPost(message: message, url: url)
+                }
+                self.order.append(message.id.id)
+            }
+            self.pump()
+        }))
+    }
+
+    // Only publish a contiguous prefix. A fast response for an older post
+    // must not move the item currently under the user's finger.
+    private func pump() {
+        var queue: [(Int32?, URL)] = []
+        if let standalone { queue.append((nil, standalone)) }
+        for id in order {
+            guard let post = posts[id], !likedOnly || post.liked else { continue }
+            if !skipped.contains(post.url) {
+                if standalone == post.url { queue[0] = (id, post.url) }
+                else { queue.append((id, post.url)) }
+            }
+            if queue.count >= limit + 1 { break }
+        }
+        if queue.count < limit && !exhausted && failures < 5 { readPage() }
+        var result: [PawlyGramClip] = []
+        var blocked = false
+        for (id, url) in queue.prefix(limit) {
+            if var clip = resolved[url]?.1 {
+                if !blocked {
+                    clip.channelId = id
+                    clip.source = url
+                    if standalone != nil, id != nil, result.first?.id == clip.id {
+                        result[0] = clip
+                    } else {
+                        result.append(clip)
+                    }
+                }
+            } else {
+                if failures >= 5 && tasks[url] == nil { break }
+                blocked = true
+                if tasks[url] == nil && tasks.count < 2 { resolve(url) }
+            }
+        }
+        loading = reading || blocked || !tasks.isEmpty
+        items = result
+        changed?()
+    }
+
+    private func resolve(_ url: URL, preview: Bool = false) {
+        if PawlyGramClip.isPostPath(url.path) { fetch(url, canonical: url, preview: preview); return }
+        let token = generation
+        let task = details.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] _, response, _ in
+            DispatchQueue.main.async {
+                guard let self, preview || token == self.generation else { return }
+                guard let raw = response?.url, let link = PawlyGramClip.postURL(raw.absoluteString),
+                      PawlyGramClip.isPostPath(link.path) else { self.finish(url, nil, preview: preview); return }
+                self.fetch(url, canonical: link, preview: preview)
+            }
+        }
+        if preview { previewTasks[url] = task } else { tasks[url] = task }
+        task.resume()
+    }
+
+    private func fetch(_ url: URL, canonical: URL, preview: Bool) {
+        let path = canonical.path.replacingOccurrences(of: "/photo/", with: "/video/")
+        guard let endpoint = URL(string: "https://www.tiktok.com" + path + "?lang=ru-RU&region=US") else { return }
+        var request = URLRequest(url: endpoint, timeoutInterval: 12)
+        request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
+        let token = generation
+        let task = details.dataTask(with: request) { [weak self] data, response, _ in
+            let valid = (response as? HTTPURLResponse)?.statusCode == 200
+            let clip = valid ? data.flatMap { PawlyGramClip.parse($0).first(where: { path.hasSuffix("/" + $0.id) }) } : nil
+            DispatchQueue.main.async {
+                guard let self, preview || token == self.generation else { return }
+                self.finish(url, clip, preview: preview)
+            }
+        }
+        if preview { previewTasks[url] = task } else { tasks[url] = task }
+        task.resume()
+    }
+
+    private func finish(_ url: URL, _ clip: PawlyGramClip?, preview: Bool) {
+        if preview {
+            previewTasks[url] = nil
+            if let clip { loadCover(clip, for: url) }
+            return
+        }
+        tasks[url] = nil
+        if let clip {
+            failures = 0
+            resolved[url] = (Date(), clip)
+            resolved[clip.link] = (Date(), clip)
+        } else {
+            failed = true
+            failures += 1
+            skipped.insert(url)
+            if standalone == url { standalone = nil; postError?() }
+        }
+        pump()
+    }
+
+    func refreshPost(_ clip: PawlyGramClip) {
+        guard let id = messageId(clip), writes[id.id] == nil else { return }
+        latest.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, self.writes[id.id] == nil, case let .result(messages) = value,
+                  let message = messages.first, let post = self.posts[id.id] else { return }
+            self.posts[id.id] = ClipPost(message: message, url: post.url)
+            self.pump()
+        }))
+    }
+
+    func toggle(_ clip: PawlyGramClip) {
+        guard let id = messageId(clip), writes[id.id] == nil, let original = posts[id.id] else { return }
+        let desired = !original.liked
+        posts[id.id]?.liked = desired
+        let write = MetaDisposable()
+        writes[id.id] = write
+        pump()
+        let rollback: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.writes.removeValue(forKey: id.id)?.dispose()
+            self.posts[id.id] = original
+            self.pump()
+            self.reactionFailed?()
+        }
+        // History search may not have inserted this message into Postbox yet.
+        write.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, case let .result(messages) = value else { return }
+            guard let message = messages.first else { rollback(); return }
+            var reactions = ClipPost(message: message, url: original.url).others
+            if desired { reactions.append(.builtin("❤")) }
+            self.context.engine.messages.setMessageReactions(ids: [id], reactions: reactions)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                guard let self, let write = self.writes[id.id] else { return }
+                write.set((self.context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+                |> deliverOnMainQueue).start(next: { [weak self] value in
+                    guard let self, case let .result(messages) = value else { return }
+                    guard let message = messages.first else { rollback(); return }
+                    let actual = ClipPost(message: message, url: original.url)
+                    self.writes.removeValue(forKey: id.id)?.dispose()
+                    self.posts[id.id] = actual
+                    self.pump()
+                    if actual.liked != desired { self.reactionFailed?() }
+                }, error: { _ in rollback() }))
+            }
+        }, error: { _ in rollback() }))
+    }
+}
+
+final class ClipAccountController: UIViewController {
+    init(store: WKWebsiteDataStore) {
+        super.init(nibName: nil, bundle: nil)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
-        config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
-        if desktop { config.defaultWebpagePreferences.preferredContentMode = .desktop }
-        config.userContentController.addUserScript(WKUserScript(
-            source: PawlyGramClipsDiscovery.observe, injectionTime: .atDocumentStart, forMainFrameOnly: true
-        ))
-        return WKWebView(frame: .zero, configuration: config)
+        let web = WKWebView(frame: .zero, configuration: config)
+        view = web
+        title = "TikTok"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
+        web.load(URLRequest(url: URL(string: "https://www.tiktok.com/login")!))
     }
 
-    func login(qr: Bool?, completion: @escaping () -> Void) -> UIViewController {
-        // Keep a pending verification in the same WebKit document. Never move a
-        // controller's root view between hierarchies or reattach a dismissed view.
-        let pending = qr == nil ? page : nil
-        if let pending {
-            page = nil
-            pending.navigationDelegate = nil
-            pending.removeFromSuperview()
-        }
-        stop()
-        showingVerification = true
-        let browser = pending ?? makeBrowser(desktop: qr == nil)
-        let controller = UIViewController()
-        controller.view.backgroundColor = .systemBackground
-        browser.isUserInteractionEnabled = true
-        browser.accessibilityElementsHidden = false
-        browser.translatesAutoresizingMaskIntoConstraints = false
-        controller.view.addSubview(browser)
-        let guide = controller.view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            browser.topAnchor.constraint(equalTo: guide.topAnchor),
-            browser.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
-            browser.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-            browser.trailingAnchor.constraint(equalTo: guide.trailingAnchor)
-        ])
-        controller.title = "www.tiktok.com"
-        let nav = UINavigationController(rootViewController: controller)
-        nav.isModalInPresentation = true
-        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak nav, weak self] _ in
-            nav?.dismiss(animated: true) { self?.showingVerification = false }
-        })
-        controller.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak nav, weak self, weak browser, weak controller] _ in
-            guard let self, let browser, let nav, let controller else { return }
-            controller.navigationItem.rightBarButtonItem?.isEnabled = false
-            controller.navigationItem.leftBarButtonItem?.isEnabled = false
-            let close: ([String]) -> Void = { [weak self, weak nav] paths in
-                guard let self, let nav else { return }
-                self.queuedPaths = self.likedOnly ? [] : paths
-                self.canResume = true
-                self.needsLogin = false
-                self.requiresVerification = false
-                self.lastRequest = .distantPast
-                nav.dismiss(animated: true) { [weak self] in
-                    self?.showingVerification = false
-                    completion()
-                }
-            }
-            guard Self.isFeed(browser.url) else { close([]); return }
-            browser.evaluateJavaScript(PawlyGramClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak controller] result in
-                guard let self, self.showingVerification else { return }
-                let data = (try? result.get()) as? [String: Any]
-                if data?["gate"] as? Bool == true {
-                    controller?.title = "Пройдите проверку"
-                    controller?.navigationItem.rightBarButtonItem?.isEnabled = true
-                    controller?.navigationItem.leftBarButtonItem?.isEnabled = true
-                    return
-                }
-                // A sign-in page can still contain the guest feed. Start a new
-                // For You request after login, reusing only an existing challenge.
-                close(qr == nil && data?["signedIn"] as? Bool == true ? self.freshPaths(data) : [])
-            }
-        })
-        if let qr {
-            let path = qr ? "qrcode" : "phone-or-email/email"
-            browser.load(URLRequest(url: URL(string: "https://www.tiktok.com/login/\(path)?lang=ru-RU")!))
-        } else if pending == nil {
-            loadFeed(browser)
-        }
-        return nav
-    }
+    required init?(coder: NSCoder) { return nil }
 
-    func disconnect() {
-        stop()
-        reactions.removeAll()
-        savedItems.removeAll()
-        savedPaths.removeAll()
-        reset()
-        requiresVerification = false
-        canResume = false
-        loading = true
-        let token = generation
-        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.needsLogin = true
-            self.finish()
-        }
-    }
-
-    deinit { details.invalidateAndCancel() }
-
-    private func reset() {
-        queuedPaths.removeAll()
-        items.removeAll()
-        seen.removeAll()
-        lastRequest = .distantPast
-    }
-
-    func selectLiked(_ selected: Bool) {
-        guard selected != likedOnly else { return }
-        stop()
-        if selected {
-            savedItems = items
-            savedPaths = queuedPaths
-            reset()
-        } else {
-            items = savedItems
-            queuedPaths = savedPaths
-            seen = Set(items.map { $0.id })
-            savedItems = []
-            savedPaths = []
-        }
-        likedOnly = selected
-        lastRequest = .distantPast
-        requiresVerification = false
-    }
-
-    func removeLiked(_ id: String) {
-        guard likedOnly else { return }
-        items.removeAll { $0.id == id }
-    }
-
-    func openPost(_ url: URL) {
-        stop()
-        selectLiked(false)
-        requiresVerification = false
-        needsLogin = false
-        loading = true
-        let token = generation
-        var detail = URLRequest(url: url, timeoutInterval: 12)
-        detail.setValue("ru-RU,ru;q=0.9", forHTTPHeaderField: "Accept-Language")
-        request = details.dataTask(with: detail) { [weak self] data, response, _ in
-            let clip = data.flatMap { PawlyGramClip.parse($0).first }
-            DispatchQueue.main.async {
-                guard let self, self.generation == token else { return }
-                if let clip, let finalURL = response?.url, PawlyGramClip.postURL(finalURL.absoluteString) != nil,
-                   !PawlyGramClip.isPostPath(url.path) || url.lastPathComponent == clip.id {
-                    self.items.removeAll { $0.id == clip.id }
-                    self.items.insert(clip, at: 0)
-                    self.seen.insert(clip.id)
-                    self.finish()
-                    self.open()
-                } else {
-                    self.issue = "Не удалось открыть этот ролик"
-                    self.finish()
-                    self.postError?()
-                }
-            }
-        }
-        request?.resume()
-    }
-
-    var postError: (() -> Void)?
-
-    func open() {
-        guard !showingVerification, !requiresVerification, !loading, items.isEmpty || !queuedPaths.isEmpty || Date().timeIntervalSince(lastRequest) > 3 else { return }
-        loading = true
-        generation += 1
-        let token = generation
-        issue = "Клипов пока нет"
-        requiresVerification = false
-        let timeout = DispatchWorkItem { [weak self] in
-            guard let self, self.generation == token else { return }
-            self.issue = "TikTok долго не отвечает"
-            self.finish()
-        }
-        deadline = timeout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 35, execute: timeout)
-        if !queuedPaths.isEmpty {
-            resolveNextBatch()
-        } else if canResume || !items.isEmpty {
-            startDesktop()
-        } else {
-            // Recover existing installations without copying any TikTok cookie values.
-            store.httpCookieStore.getAllCookies { [weak self] entries in
-                guard let self, self.generation == token else { return }
-                let existing = entries.contains {
-                    ($0.domain == "tiktok.com" || $0.domain.hasSuffix(".tiktok.com")) &&
-                    ["sessionid", "sessionid_ss"].contains($0.name) && ($0.expiresDate ?? .distantFuture) > Date()
-                }
-                if existing {
-                    self.startDesktop()
-                } else {
-                    self.needsLogin = true
-                    self.finish()
-                }
-            }
-        }
-    }
-
-    private static func isFeed(_ url: URL?) -> Bool {
-        guard let url, url.scheme == "https",
-              ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(url.host ?? "") else { return false }
-        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return ["", "foryou", "for-you"].contains(path)
-    }
-
-    private func attach(_ web: WKWebView) {
-        releasePage()
-        page = web
-        lastRequest = Date()
-        needsLogin = false
-        web.navigationDelegate = self
-        web.isUserInteractionEnabled = false
-        web.accessibilityElementsHidden = true
-        web.frame = CGRect(x: 0, y: 0, width: 1100, height: 850)
-        host?.insertSubview(web, at: 0)
-    }
-
-    private func releasePage() {
-        scan += 1
-        page?.navigationDelegate = nil
-        page?.stopLoading()
-        page?.removeFromSuperview()
-        page = nil
-    }
-
-    private func startDesktop() {
-        let web = makeBrowser(desktop: true)
-        attach(web)
-        loadFeed(web)
-    }
-
-    private func loadFeed(_ web: WKWebView) {
-        var request = URLRequest(url: URL(string: "https://www.tiktok.com/foryou?lang=ru-RU&region=US")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
-        request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
-        web.load(request)
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === page else { return }
-        beginScan(webView)
-    }
-
-    private func beginScan(_ web: WKWebView) {
-        scan += 1
-        collect(web, attempt: 0, scanID: scan)
-    }
-
-    private func collect(_ webView: WKWebView, attempt: Int, scanID: Int) {
-        guard webView === page, scanID == scan else { return }
-        if likedOnly, let url = webView.url, url.scheme == "https", url.host == "www.tiktok.com", !url.path.hasPrefix("/login") {
-            collectLiked(webView, attempt: attempt, scanID: scanID)
-            return
-        }
-        guard Self.isFeed(webView.url) else {
-            if let url = webView.url, ["www.tiktok.com", "m.tiktok.com"].contains(url.host ?? ""),
-               url.path.hasPrefix("/captcha") || url.path.hasPrefix("/verify") {
-                requireVerification()
-                return
-            }
-            if webView.url?.host == "www.tiktok.com", webView.url?.path.hasPrefix("/login") == true {
-                if canResume {
-                    requireVerification()
-                    return
-                }
-                reset()
-                needsLogin = true
-                canResume = false
-            } else {
-                issue = "Не удалось открыть рекомендации"
-            }
-            finish()
-            return
-        }
-        webView.evaluateJavaScript(PawlyGramClipsDiscovery.snapshot, in: nil, in: .page) { [weak self, weak webView] result in
-            guard let self, let webView, self.page === webView, self.scan == scanID else { return }
-            let data = (try? result.get()) as? [String: Any]
-            if data?["gate"] as? Bool == true {
-                self.requireVerification()
-                return
-            }
-            let fresh = data?["signedIn"] as? Bool == true ? self.freshPaths(data) : []
-            if (fresh.isEmpty || (fresh.count < 3 && attempt < 2)) && attempt < 12 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak webView] in
-                    guard let self, let webView else { return }
-                    self.collect(webView, attempt: attempt + 1, scanID: scanID)
-                }
-                return
-            }
-            if fresh.isEmpty {
-                if data == nil {
-                    self.issue = "Не удалось прочитать ленту"
-                } else if data?["guest"] as? Bool == true {
-                    self.reset()
-                    self.canResume = false
-                    self.needsLogin = true
-                    self.issue = "Войдите в TikTok для рекомендаций"
-                } else if data?["signedIn"] as? Bool != true {
-                    self.requireVerification()
-                    return
-                } else {
-                    self.issue = "В ленте «Для вас» пока нет новых роликов"
-                }
-                self.finish()
-                return
-            }
-            self.releasePage()
-            self.canResume = true
-            if let flags = data?["flags"] as? [String: [String: Bool]] {
-                self.reactions.merge(flags) { _, latest in latest }
-            }
-            self.queuedPaths = fresh
-            self.resolveNextBatch()
-        }
-    }
-
-    private func collectLiked(_ web: WKWebView, attempt: Int, scanID: Int) {
-        let js = #"""
-        (() => {
-          if([...document.querySelectorAll('#captcha_container,[id*="captcha-verify"],iframe[src*="captcha"]')].some(e=>e.getBoundingClientRect().height>0))return {gate:true};
-          if(!location.pathname.startsWith('/@')){
-            const profile=document.querySelector('[data-e2e="nav-profile"]') ||
-              [...document.querySelectorAll('button,[role="button"],a')].find(e=>/^(профиль|profile)$/i.test((e.getAttribute('aria-label')||e.innerText||'').trim()));
-            if(profile && !profile.dataset.dgOpen){profile.dataset.dgOpen='1';profile.click();}
-            return {};
-          }
-          const tab=document.querySelector('[data-e2e="liked-tab"]') ||
-            [...document.querySelectorAll('[role=tab],button')].find(e=>/^(лайкнул\(-а\)|нравится|понравившиеся|liked|likes)$/i.test(e.innerText.trim()));
-          const visible=e=>e && e.getBoundingClientRect().height>0;
-          let list=document.querySelector('[data-e2e="user-liked-item-list"]');
-          if(tab && !tab.dataset.dgOpen && !visible(list)){
-            tab.dataset.dgOpen='1';
-            window.__pawlyBeforeLikes=new Set(Array.from(document.links,a=>a.pathname));
-            tab.click();
-            return {};
-          }
-          const paths=window.__pawlyLikedPaths?.() || [];
-          if(!visible(list) && tab?.getAttribute('aria-selected')==='true'){
-            list=[...document.querySelectorAll('[role=tabpanel]')].find(visible) || document.querySelector('main');
-          }
-          const scope=visible(list)?list:(tab?.dataset.dgOpen?document.querySelector('main'):null);
-          if(scope){
-            const links=[...scope.querySelectorAll('a[href*="/video/"]')].filter(a=>a.origin===location.origin && visible(a) &&
-              (visible(list) || !window.__pawlyBeforeLikes?.has(a.pathname)));
-            if(!paths.length)paths.push(...links.map(a=>a.pathname));
-            links[links.length-1]?.scrollIntoView({block:'end'});
-          }
-          return {paths:Array.from(new Set(paths))};
-        })()
-        """#
-        web.evaluateJavaScript(js, in: nil, in: .page) { [weak self, weak web] result in
-            guard let self, let web, self.page === web, self.scan == scanID else { return }
-            let data = (try? result.get()) as? [String: Any]
-            if data?["gate"] as? Bool == true { self.requireVerification(); return }
-            let paths = self.freshPaths(data)
-            if !paths.isEmpty {
-                self.releasePage()
-                self.queuedPaths = paths
-                self.resolveNextBatch()
-            } else if attempt < 18 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak web] in
-                    guard let self, let web else { return }
-                    self.collect(web, attempt: attempt + 1, scanID: scanID)
-                }
-            } else {
-                self.issue = "Нет новых понравившихся роликов"
-                self.finish()
-            }
-        }
-    }
-
-    private func requireVerification() {
-        deadline?.cancel()
-        deadline = nil
-        scan += 1
-        page?.navigationDelegate = nil
-        loading = false
-        requiresVerification = true
-        issue = "Нужна проверка TikTok"
-        changed?()
-    }
-
-    private func freshPaths(_ data: [String: Any]?) -> [String] {
-        let paths = data?["paths"] as? [String] ?? []
-        var ids = seen
-        return paths.prefix(500).filter { path in
-            guard PawlyGramClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
-            return ids.insert(String(id)).inserted
-        }
-    }
-
-    private func resolveNextBatch() {
-        issue = "Ролик сейчас недоступен"
-        let batch = Array(queuedPaths.prefix(5))
-        queuedPaths.removeFirst(batch.count)
-        resolve(batch, generation: generation)
-    }
-
-    private func resolve(_ paths: [String], generation token: Int) {
-        guard generation == token else { return }
-        guard let path = paths.first, let url = URL(string: "https://www.tiktok.com" + path + "?lang=ru-RU&region=US") else {
-            finish()
-            return
-        }
-        var detail = URLRequest(url: url, timeoutInterval: 6)
-        detail.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
-        request = details.dataTask(with: detail) { [weak self] data, response, _ in
-            let status = (response as? HTTPURLResponse)?.statusCode
-            let clip = status == 200 ? data.flatMap { PawlyGramClip.parse($0).first } : nil
-            DispatchQueue.main.async {
-                guard let self, self.generation == token else { return }
-                if let clip, path.hasSuffix("/" + clip.id), self.seen.insert(clip.id).inserted {
-                    self.items.append(clip)
-                    self.changed?()
-                }
-                if let status, status == 429 || status == 403 {
-                    self.issue = "Ответ TikTok — HTTP \(status)"
-                    self.finish()
-                    return
-                }
-                self.resolve(Array(paths.dropFirst()), generation: token)
-            }
-        }
-        request?.resume()
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard webView === page else { return }
-        issue = "Загрузка TikTok прервана"
-        finish()
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        if webView === page && (error as NSError).code != NSURLErrorCancelled {
-            issue = "Не удалось загрузить TikTok"
-            finish()
-        }
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if webView === page && (error as NSError).code != NSURLErrorCancelled {
-            issue = "Не удалось загрузить TikTok"
-            finish()
-        }
-    }
-
-    private func finish() {
-        stop()
-        changed?()
-    }
-
-    func stop() {
-        generation += 1
-        request?.cancel()
-        request = nil
-        deadline?.cancel()
-        deadline = nil
-        releasePage()
-        loading = false
-    }
+    @objc private func close() { dismiss(animated: true) }
 }
