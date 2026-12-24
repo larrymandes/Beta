@@ -16,7 +16,7 @@ final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     func makeItem() -> AVPlayerItem {
-        let asset = AVURLAsset(url: URL(string: "pawlygram-media://clip/stream.mp4")!)
+        let asset = AVURLAsset(url: URL(string: "pawlygram-media://clip/\(UUID().uuidString).mp4")!)
         asset.resourceLoader.setDelegate(self, queue: .main)
         return AVPlayerItem(asset: asset)
     }

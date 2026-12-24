@@ -251,6 +251,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         let clipsController = PawlyGramClipsController(accountKey: String(describing: self.context.account.id))
+        clipsController.peerDisposable = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId))
+        |> deliverOnMainQueue).start(next: { [weak self, weak clipsController] peer in
+            guard let self, let peer, let clipsController else { return }
+            clipsController.repostName = peer.addressName.map { "@" + $0 } ?? peer.debugDisplayTitle
+            clipsController.repostAvatar.setPeer(context: self.context, theme: self.presentationData.theme, peer: peer, displayDimensions: CGSize(width: 24, height: 24))
+        })
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
             return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in

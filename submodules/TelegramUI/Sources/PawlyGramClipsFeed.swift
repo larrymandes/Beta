@@ -16,8 +16,11 @@ struct PawlyGramClip {
     let handle: String
     let author: String
     let caption: String
+    let cover: URL?
     let avatar: URL?
     let followers: Int?
+    let views: Int?
+    let posted: Date?
     let counts: [Int?]
 
     static func isPostPath(_ path: String) -> Bool {
@@ -53,6 +56,7 @@ struct PawlyGramClip {
               post["imagePost"] == nil, let video = post["video"] as? [String: Any],
               let media = Self.mediaURL(video["playAddr"]) else { return nil }
         self.media = media
+        self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
         self.id = id
         self.handle = handle
         self.author = account["nickname"] as? String ?? handle
@@ -66,6 +70,10 @@ struct PawlyGramClip {
         let authorStats = post["authorStats"] as? [String: Any]
         self.followers = authorStats?["followerCount"] as? Int
         let stats = post["stats"] as? [String: Any]
+        let statsV2 = post["statsV2"] as? [String: Any]
+        self.views = stats?["playCount"] as? Int ?? (statsV2?["playCount"] as? String).flatMap { Int($0) }
+        let timestamp = (post["createTime"] as? NSNumber)?.doubleValue ?? (post["createTime"] as? String).flatMap { Double($0) }
+        self.posted = timestamp.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         self.counts = ["diggCount", "commentCount", "shareCount"].map { stats?[$0] as? Int }
     }
 

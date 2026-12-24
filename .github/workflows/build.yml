@@ -91,11 +91,11 @@ jobs:
         run: |
           set -euo pipefail
           src=submodules/TelegramUI/Sources
-          xcrun swiftc -frontend -parse "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift"
-          xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPlayer.swift" "$src/PawlyGramClipsSession.swift" "$src/PawlyGramClipsDiscovery.swift" "$src/PawlyGramClipResource.swift" "$src/PawlyGramClipsSocial.swift"
+          xcrun swiftc -frontend -parse "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+          xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPlayer.swift" "$src/PawlyGramClipsSession.swift" "$src/PawlyGramClipsDiscovery.swift" "$src/PawlyGramClipResource.swift" "$src/PawlyGramClipsSocial.swift" "submodules/Display/Source/PawlyGramClipCovers.swift"
           cp "$src/PawlyGramClipsFeed.swift" "$RUNNER_TEMP/main.swift"
           cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
-          let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{"playAddr":"https://v16-webapp.tiktokcdn-eu.com/test.mp4"},"stats":{"diggCount":3},"authorStats":{"followerCount":25}}"#
+          let post = #"{"id":"1234567890123456789","author":{"uniqueId":"sample","nickname":"Author"},"video":{"playAddr":"https://v16-webapp.tiktokcdn-eu.com/test.mp4"},"createTime":1700000000,"stats":{"diggCount":3,"playCount":154100},"authorStats":{"followerCount":25}}"#
           func parseFixture(_ key: String, _ body: String) -> [PawlyGramClip] {
               let html = "<script id='__UNIVERSAL_DATA_FOR_REHYDRATION__' type='application/json'>{\"__DEFAULT_SCOPE__\":{\"\(key)\":\(body)}}</script>"
               return PawlyGramClip.parse(Data(html.utf8))
@@ -104,6 +104,7 @@ jobs:
           precondition(items.count == 1 && items[0].followers == 25 && items[0].counts[0] == 3)
           precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(post)}}").first?.author == "Author")
           precondition(items[0].link.absoluteString == "https://www.tiktok.com/@sample/video/1234567890123456789")
+          precondition(items[0].views == 154100 && items[0].posted?.timeIntervalSince1970 == 1700000000)
           precondition(PawlyGramClip.isPostPath(items[0].link.path))
           precondition(PawlyGramClip.postURL(items[0].link.absoluteString + "?lang=ru") == items[0].link)
           precondition(PawlyGramClip.postURL("https://vm.tiktok.com/AbC123/") != nil)

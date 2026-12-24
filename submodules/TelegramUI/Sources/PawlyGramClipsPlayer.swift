@@ -7,7 +7,8 @@ private final class ClipPlayback {
     let resource: PawlyGramClipResource
     let av: AVQueuePlayer
     private let loop: AVPlayerLooper
-    private var ready: NSKeyValueObservation?
+    // Attach the video output before buffering. Move this same layer into view.
+    let surface = AVPlayerLayer()
 
     init(clip: PawlyGramClip, session: URLSession, preload: Bool) {
         self.clip = clip
@@ -16,26 +17,18 @@ private final class ClipPlayback {
         let item = resource.makeItem()
         item.preferredForwardBufferDuration = 3
         loop = AVPlayerLooper(player: av, templateItem: item)
-        if preload {
-            av.isMuted = true
-            ready = av.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
-                DispatchQueue.main.async {
-                    guard let self, self.ready != nil, self.av.isMuted, self.av.status == .readyToPlay else { return }
-                    self.av.preroll(atRate: 1) { _ in }
-                }
-            }
-        }
+        surface.videoGravity = .resizeAspectFill
+        surface.player = av
+        av.isMuted = true
+        if preload { av.currentItem?.preferredForwardBufferDuration = 4 }
     }
 
     func activate(audible: Bool) {
-        ready = nil
-        av.cancelPendingPrerolls()
         av.isMuted = !audible
         av.play()
     }
 
     deinit {
-        ready = nil
         av.pause()
         loop.disableLooping()
         av.removeAllItems()
@@ -46,11 +39,12 @@ private final class ClipPlayback {
 final class PawlyGramClipsPlayer: UIView {
     private var active: ClipPlayback?
     private var prefetched: ClipPlayback?
-    private let surface = AVPlayerLayer()
+    private var surface: AVPlayerLayer? { active?.surface }
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
     private let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let playIcon = UIImageView()
+    private var displayObservation: NSKeyValueObservation?
     private var observation: NSKeyValueObservation?
     private var status: NSKeyValueObservation?
     private var timeout: DispatchWorkItem?
@@ -66,8 +60,6 @@ final class PawlyGramClipsPlayer: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
-        surface.videoGravity = .resizeAspectFill
-        layer.addSublayer(surface)
         state.textColor = .white
         state.numberOfLines = 0
         state.textAlignment = .center
@@ -91,7 +83,7 @@ final class PawlyGramClipsPlayer: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        surface.frame = bounds
+        surface?.frame = bounds
         CATransaction.commit()
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 10, dy: 8)
@@ -99,15 +91,17 @@ final class PawlyGramClipsPlayer: UIView {
         badge.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         badge.center = loader.center
         badge.layer.cornerRadius = side / 2
-        playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27).offsetBy(dx: side * 0.035, dy: 0)
+        playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27)
     }
 
     func clear(loading: Bool = false) {
         timeout?.cancel()
+        displayObservation = nil
         observation = nil
         status = nil
         active?.av.pause()
-        surface.player = nil
+        surface?.removeFromSuperlayer()
+        surface?.player = nil
         active = nil
         prefetched = nil
         paused = false
@@ -133,11 +127,19 @@ final class PawlyGramClipsPlayer: UIView {
         clear(loading: active == nil && loader.isAnimating)
         let slot = cached ?? ClipPlayback(clip: clip, session: session, preload: false)
         active = slot
-        surface.player = slot.av
+        slot.surface.frame = bounds
+        layer.insertSublayer(slot.surface, at: 0)
+        displayObservation = slot.surface.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak slot] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let slot, self.active === slot, slot.surface.isReadyForDisplay else { return }
+                self.loader.stopAnimating()
+                self.timeout?.cancel()
+            }
+        }
         observation = slot.av.observe(\.timeControlStatus, options: [.new]) { [weak self, weak slot] _, _ in
             DispatchQueue.main.async {
                 guard let self, let slot, self.active === slot else { return }
-                if slot.av.timeControlStatus == .playing {
+                if slot.av.timeControlStatus == .playing && slot.surface.isReadyForDisplay {
                     self.timeout?.cancel()
                     self.loader.stopAnimating()
                     self.state.text = nil
@@ -152,12 +154,20 @@ final class PawlyGramClipsPlayer: UIView {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak slot] in
             guard let self, let slot, self.active === slot, !self.paused, !self.failed,
-                  slot.av.timeControlStatus != .playing else { return }
+                  !slot.surface.isReadyForDisplay else { return }
             self.loader.startAnimating()
+        }
+        let wasPrefetched = cached != nil
+        // Retry once with a fresh unbuffered item if only audio has started.
+        DispatchQueue.main.asyncAfter(deadline: .now()+2) { [weak self, weak slot] in
+            guard let self, let slot, self.active === slot, wasPrefetched, !self.paused,
+                  !self.failed, !slot.surface.isReadyForDisplay, slot.av.timeControlStatus == .playing else { return }
+            self.clear(loading: true)
+            self.show(clip, session: session)
         }
         let work = DispatchWorkItem { [weak self, weak slot] in
             guard let self, let slot, self.active === slot, !self.paused,
-                  slot.av.timeControlStatus != .playing else { return }
+                  !slot.surface.isReadyForDisplay else { return }
             self.fail()
         }
         timeout = work

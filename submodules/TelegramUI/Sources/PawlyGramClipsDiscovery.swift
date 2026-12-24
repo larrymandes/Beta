@@ -1,17 +1,20 @@
 import Foundation
 
-// Only public post paths leave the page. Do not copy request headers, cookies,
+// Only public post paths and reaction flags leave the page. Do not copy request headers, cookies,
 // signed media URLs or account data into the native feed.
 enum PawlyGramClipsDiscovery {
     static let observe = #"""
     (() => {
       if (location.protocol !== 'https:' ||
           !['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(location.hostname) ||
-          !/^\/(?:foryou|for-you)?\/?$/.test(location.pathname)) return;
+          !/^\/(?:(?:foryou|for-you)|@[a-zA-Z0-9_.]+)?\/?$/.test(location.pathname)) return;
       const onFeed = () => /^\/(?:foryou|for-you)?\/?$/.test(location.pathname);
       const paths = new Set();
-      const accept = body => {
-        if (!onFeed()) return;
+      const likes = new Set();
+      const flags = new Map();
+      const accept = (body,kind) => {
+        if (kind==='liked' ? !location.pathname.startsWith('/@') : !onFeed()) return;
+        const output = kind==='liked' ? likes : paths;
         for (const item of (body?.itemList || body?.item_list || []).slice(0,40)) {
           const post = item?.itemStruct || item;
           if (!post?.video || post.isAd || post.imagePost || post.privateItem ||
@@ -20,27 +23,33 @@ enum PawlyGramClipsDiscovery {
           const id = post.id || post.aweme_id;
           if (typeof name === 'string' && typeof id === 'string' &&
               /^[a-zA-Z0-9_.]{1,64}$/.test(name) && /^\d{12,24}$/.test(id)) {
-            paths.add('/@' + name + '/video/' + id);
+            output.add('/@' + name + '/video/' + id);
+            if(kind==='forYou')flags.set(id, {liked:post.digged===true,following:post.author.following===true || [1,2].includes(post.author.relation)});
+
           }
-          if (paths.size >= 40) break;
+          if (output.size >= (kind==='liked'?300:40)) break;
         }
       };
       const feed = value => {
         try {
           const u = new URL(value);
-          return u.protocol === 'https:' && ['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(u.hostname)
-            && /^\/api\/(?:recommend|foryou)\/item_list\/?$/.test(u.pathname);
+          const local = u.protocol === 'https:' && ['www.tiktok.com','m.tiktok.com','tiktok.com'].includes(u.hostname);
+          if (!local || u.searchParams.get('user_is_login')==='false') return false;
+          if (/^\/api\/favorite\/item_list\/?$/.test(u.pathname)) return 'liked';
+          return /^\/api\/(?:recommend|foryou)\/item_list\/?$/.test(u.pathname) && 'forYou';
         } catch { return false; }
       };
       Object.defineProperty(window,'__pawlygramPostPaths',{value:(discard = false)=>{
-        if (discard) paths.clear();
+        if (discard) { paths.clear(); flags.clear(); }
         return Array.from(paths);
       }});
+      Object.defineProperty(window,'__pawlyLikedPaths',{value:()=>Array.from(likes)});
+      Object.defineProperty(window,'__pawlyFlags',{value:()=>Object.fromEntries(flags)});
       const originalFetch = window.fetch;
       window.fetch = function(...args) {
         const promise = originalFetch.apply(this,args);
         promise.then(response => {
-          if (response.ok && feed(response.url)) return response.clone().json().then(accept);
+          if (response.ok && feed(response.url)) return response.clone().json().then(body=>accept(body,feed(response.url)));
         }).catch(()=>{});
         return promise;
       };
@@ -48,7 +57,7 @@ enum PawlyGramClipsDiscovery {
       XMLHttpRequest.prototype.send = function(...args) {
         this.addEventListener('load',function() {
           if (this.status !== 200 || !feed(this.responseURL)) return;
-          try { accept(this.responseType === 'json' ? this.response : JSON.parse(this.responseText)); } catch {}
+          try { accept(this.responseType === 'json' ? this.response : JSON.parse(this.responseText),feed(this.responseURL)); } catch {}
         },{once:true});
         return send.apply(this,args);
       };
@@ -68,7 +77,8 @@ enum PawlyGramClipsDiscovery {
       const gate = Array.from(document.querySelectorAll('#captcha_container, #captcha-verify-container, [id*="captcha-verify"], iframe[src*="captcha"], iframe[src*="verifycenter"]')).some(x => x.getBoundingClientRect().height > 0);
       const posts = window.__pawlygramPostPaths?.(guest || !onFeed || (gate && !signedIn)) || [];
       const paths = signedIn && onFeed && !gate ? posts : [];
-      return {paths:paths.slice(0,40),gate,signedIn,guest};
+      const flags=paths.length ? window.__pawlyFlags?.() || {} : {};
+      return {paths:paths.slice(0,40),gate,signedIn,guest,flags};
     })()
     """#
 }

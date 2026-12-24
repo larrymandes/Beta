@@ -9,6 +9,7 @@ final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
     weak var host: UIView?
     private var page: WKWebView?
     private(set) var likedOnly = false
+    private(set) var reactions: [String: [String: Bool]] = [:]
     private var savedItems: [PawlyGramClip] = []
     private var savedPaths: [String] = []
     private var queuedPaths: [String] = []
@@ -129,6 +130,7 @@ final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
 
     func disconnect() {
         stop()
+        reactions.removeAll()
         savedItems.removeAll()
         savedPaths.removeAll()
         reset()
@@ -353,6 +355,9 @@ final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
             }
             self.releasePage()
             self.canResume = true
+            if let flags = data?["flags"] as? [String: [String: Bool]] {
+                self.reactions.merge(flags) { _, latest in latest }
+            }
             self.queuedPaths = fresh
             self.resolveNextBatch()
         }
@@ -361,27 +366,38 @@ final class PawlyGramClipsFeed: NSObject, WKNavigationDelegate {
     private func collectLiked(_ web: WKWebView, attempt: Int, scanID: Int) {
         let js = #"""
         (() => {
-          if (document.querySelector('#captcha_container,iframe[src*="captcha"]')) return {gate:true};
-          if (!location.pathname.startsWith('/@')) {
-            const profile = document.querySelector('a[data-e2e="nav-profile"]');
-            if (profile?.origin === location.origin && profile.pathname.startsWith('/@') && !profile.dataset.dgOpen) {
-              profile.dataset.dgOpen='1';
-              profile.click();
-            }
+          if([...document.querySelectorAll('#captcha_container,[id*="captcha-verify"],iframe[src*="captcha"]')].some(e=>e.getBoundingClientRect().height>0))return {gate:true};
+          if(!location.pathname.startsWith('/@')){
+            const profile=document.querySelector('[data-e2e="nav-profile"]') ||
+              [...document.querySelectorAll('button,[role="button"],a')].find(e=>/^(профиль|profile)$/i.test((e.getAttribute('aria-label')||e.innerText||'').trim()));
+            if(profile && !profile.dataset.dgOpen){profile.dataset.dgOpen='1';profile.click();}
             return {};
           }
-          const list = document.querySelector('[data-e2e="user-liked-item-list"]');
-          if (!list) {
-            const tab = document.querySelector('[data-e2e="liked-tab"]');
-            if (tab && !tab.dataset.dgOpen) { tab.dataset.dgOpen='1'; tab.click(); }
+          const tab=document.querySelector('[data-e2e="liked-tab"]') ||
+            [...document.querySelectorAll('[role=tab],button')].find(e=>/^(лайкнул\(-а\)|нравится|понравившиеся|liked|likes)$/i.test(e.innerText.trim()));
+          const visible=e=>e && e.getBoundingClientRect().height>0;
+          let list=document.querySelector('[data-e2e="user-liked-item-list"]');
+          if(tab && !tab.dataset.dgOpen && !visible(list)){
+            tab.dataset.dgOpen='1';
+            window.__pawlyBeforeLikes=new Set(Array.from(document.links,a=>a.pathname));
+            tab.click();
             return {};
           }
-          const paths = Array.from(list.querySelectorAll('a[href*="/video/"]')).filter(a=>a.origin===location.origin).map(a=>a.pathname);
-          if (paths.length) list.lastElementChild?.scrollIntoView({block:'end'});
+          const paths=window.__pawlyLikedPaths?.() || [];
+          if(!visible(list) && tab?.getAttribute('aria-selected')==='true'){
+            list=[...document.querySelectorAll('[role=tabpanel]')].find(visible) || document.querySelector('main');
+          }
+          const scope=visible(list)?list:(tab?.dataset.dgOpen?document.querySelector('main'):null);
+          if(scope){
+            const links=[...scope.querySelectorAll('a[href*="/video/"]')].filter(a=>a.origin===location.origin && visible(a) &&
+              (visible(list) || !window.__pawlyBeforeLikes?.has(a.pathname)));
+            if(!paths.length)paths.push(...links.map(a=>a.pathname));
+            links[links.length-1]?.scrollIntoView({block:'end'});
+          }
           return {paths:Array.from(new Set(paths))};
         })()
         """#
-        web.evaluateJavaScript(js, in: nil, in: .defaultClient) { [weak self, weak web] result in
+        web.evaluateJavaScript(js, in: nil, in: .page) { [weak self, weak web] result in
             guard let self, let web, self.page === web, self.scan == scanID else { return }
             let data = (try? result.get()) as? [String: Any]
             if data?["gate"] as? Bool == true { self.requireVerification(); return }

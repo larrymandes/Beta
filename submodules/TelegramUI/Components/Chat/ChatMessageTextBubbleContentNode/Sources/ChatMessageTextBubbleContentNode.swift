@@ -55,10 +55,73 @@ private final class CachedChatMessageText {
     }
 }
 
+private let clipLinkPattern = try? NSRegularExpression(
+    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/video/[0-9]{12,24}|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
+)
+
+private func localClipLink(_ text: String) -> String? {
+    guard text.contains("tiktok.com/"), let match = clipLinkPattern?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+          let range = Range(match.range, in: text) else { return nil }
+    return String(text[range])
+}
+
+private final class ClipLinkCard: UIView {
+    let cover = UIImageView()
+    private let title = UILabel()
+    private let action = UILabel()
+    private let play = UIImageView(image: UIImage(systemName: "play.circle.fill"))
+    var link = "" { didSet { updateCover() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(red: 0.09, green: 0.13, blue: 0.19, alpha: 1)
+        layer.cornerRadius = 12
+        clipsToBounds = true
+        cover.contentMode = .scaleAspectFill
+        cover.clipsToBounds = true
+        cover.alpha = 0.54
+        addSubview(cover)
+        play.tintColor = .white
+        play.contentMode = .scaleAspectFit
+        addSubview(play)
+        title.textColor = .white
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        action.text = "Смотреть в Клипах"
+        action.textColor = .white
+        action.font = .systemFont(ofSize: 13)
+        action.adjustsFontSizeToFitWidth = true
+        action.minimumScaleFactor = 0.75
+        addSubview(title)
+        addSubview(action)
+        NotificationCenter.default.addObserver(self, selector: #selector(coverChanged(_:)), name: PawlyGramClipCovers.changed, object: nil)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    @objc private func coverChanged(_ event: Notification) {
+        if event.object as? String == link { updateCover() }
+    }
+
+    private func updateCover() {
+        cover.image = PawlyGramClipCovers.image(for: link)
+        title.text = URL(string: link)?.pathComponents.first(where: { $0.hasPrefix("@") }) ?? "TikTok"
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        cover.frame = bounds
+        play.frame = CGRect(x: 10, y: bounds.midY - 19, width: 38, height: 38)
+        title.frame = CGRect(x: 56, y: bounds.midY - 20, width: max(0, bounds.width - 64), height: 20)
+        action.frame = title.frame.offsetBy(dx: 0, dy: 21)
+    }
+}
+
 public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
     public final class ContainerNode: ASDisplayNode {
     }
     
+    private var clipCard: ClipLinkCard?
     private let containerNode: ContainerNode
     private let textNode: InteractiveTextNodeWithEntities
 
@@ -711,6 +774,18 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     clippedGlyphCountLayout = textLayout.layoutForCharacterCount(characterCount: maxGlyphCount)
                 }
             
+                let previewLink: String?
+                if !hasDraft && item.message.media.isEmpty && item.message.id.peerId.namespace != Namespaces.Peer.SecretChat &&
+                    !textLayout.segments.contains(where: { !$0.spoilers.isEmpty }) &&
+                    item.message.textEntitiesAttribute?.entities.contains(where: { entity in
+                        if case .TextUrl = entity.type { return true }
+                        return false
+                    }) != true {
+                    previewLink = localClipLink(item.message.text)
+                } else {
+                    previewLink = nil
+                }
+                let previewHeight: CGFloat = previewLink == nil ? 0 : 100
                 var statusSuggestedWidthAndContinue: (CGFloat, (CGFloat) -> (CGSize, (ListViewItemUpdateAnimation) -> ChatMessageDateAndStatusNode))?
                 if let statusType = statusType {
                     var isReplyThread = false
@@ -719,7 +794,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     }
                     
                     let trailingWidthToMeasure: CGFloat
-                    if let lastSegment = textLayout.segments.last, lastSegment.hasRTL {
+                    if previewLink != nil { trailingWidthToMeasure = 10000.0 } else if let lastSegment = textLayout.segments.last, lastSegment.hasRTL {
                         trailingWidthToMeasure = 10000.0
                     } else if let lastSegment = textLayout.segments.last, lastSegment.hasBlockQuote {
                         trailingWidthToMeasure = textLayout.size.width
@@ -780,6 +855,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     suggestedBoundingWidth = max(suggestedBoundingWidth, statusSuggestedWidthAndContinue.0)
                 }
                 let sideInsets = layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
+                if previewLink != nil { suggestedBoundingWidth = max(suggestedBoundingWidth, min(235, textConstrainedSize.width)) }
                 suggestedBoundingWidth += sideInsets
                 
                 return (suggestedBoundingWidth, { [weak self] boundingWidth in
@@ -794,11 +870,22 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
 
                     boundingSize.width += layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
                     
-                    boundingSize.height += topInset + bottomInset
+                    boundingSize.height += topInset + bottomInset + previewHeight
+                    if previewLink != nil { boundingSize.width = max(boundingSize.width, min(suggestedBoundingWidth, boundingWidth)) }
                     
                     return (boundingSize, { [weak self] animation, synchronousLoads, itemApply in
                         if let strongSelf = self {
                             strongSelf.item = item
+                            if let previewLink {
+                                let card = strongSelf.clipCard ?? ClipLinkCard(frame: .zero)
+                                card.link = previewLink
+                                card.frame = CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + 5, width: max(0, boundingSize.width - sideInsets), height: previewHeight - 10)
+                                if card.superview == nil { strongSelf.view.addSubview(card) }
+                                strongSelf.clipCard = card
+                            } else {
+                                strongSelf.clipCard?.removeFromSuperview()
+                                strongSelf.clipCard = nil
+                            }
                             if let updatedCachedChatMessageText = updatedCachedChatMessageText {
                                 strongSelf.cachedChatMessageText = updatedCachedChatMessageText
                             }
@@ -931,7 +1018,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                             
                             if let statusSizeAndApply {
                                 let statusNode = statusSizeAndApply.1(strongSelf.statusNode == nil ? .None : animation)
-                                let statusFrame = CGRect(origin: CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY), size: statusSizeAndApply.0)
+                                let statusFrame = CGRect(origin: CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + previewHeight), size: statusSizeAndApply.0)
                                 
                                 if strongSelf.statusNode !== statusNode {
                                     strongSelf.statusNode?.removeFromSupernode()
@@ -1159,6 +1246,9 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
 
     override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
         if case .tap = gesture {
+            if let card = self.clipCard, card.frame.contains(point) {
+                return ChatMessageBubbleContentTapAction(content: .url(ChatMessageBubbleContentTapAction.Url(url: card.link, concealed: false)))
+            }
         } else {
             if let item = self.item, let subject = item.associatedData.subject, case .messageOptions = subject {
                 return ChatMessageBubbleContentTapAction(content: .none)
