@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           src=submodules/TelegramUI/Sources
-          xcrun swiftc -frontend -parse "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+          xcrun swiftc -frontend -parse "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPlayer.swift" "$src/PawlyGramClipResource.swift" "submodules/Display/Source/PawlyGramClipCovers.swift"
           cp "$src/PawlyGramClipsFeed.swift" "$RUNNER_TEMP/main.swift"
           cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
@@ -219,13 +219,16 @@ jobs:
         with:
           path: |
             ~/telegram-bazel-cache
-          key: pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
+            pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-51619185598-1
             pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
             beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
             pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build unsigned IPA
+        id: compile
         shell: bash
         run: |
           set -euo pipefail
@@ -297,13 +300,13 @@ jobs:
           retention-days: 14
 
       - name: Save Bazel caches
-        if: always()
+        if: always() && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
             ~/telegram-bazel-cache
-          key: pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   release:
     name: Verify and publish PawlyGram

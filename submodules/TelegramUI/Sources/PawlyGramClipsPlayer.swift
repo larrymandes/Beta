@@ -138,7 +138,6 @@ final class PawlyGramClipsPlayer: UIView {
         }
         if !reuse { trim() }
         active = nil
-        prefetched = nil
         paused = false
         failed = false
         badge.isHidden = true

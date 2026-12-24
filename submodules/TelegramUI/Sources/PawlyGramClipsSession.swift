@@ -108,6 +108,12 @@ final class PawlyGramClipsFeed {
     func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? false }
     func comments(_ clip: PawlyGramClip) -> Int? { clip.channelId.flatMap { posts[$0]?.replies } }
 
+    func updateComments(id: MessageId, count: Int) {
+        guard posts[id.id]?.id == id else { return }
+        posts[id.id]?.replies = max(0, count)
+        changed?()
+    }
+
     func reset(liked: Bool, link: URL? = nil, reload: Bool = false) {
         generation += 1
         for task in tasks.values { task.cancel() }

@@ -252,14 +252,6 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
-        clipsController.openComments = { [weak self, weak clipsController] id in
-            guard let self, let clipsController else { return }
-            clipsController.thread.set(ChatControllerImpl.openMessageReplies(
-                context: self.context, navigationController: self,
-                present: { [weak clipsController] controller, _ in clipsController?.present(controller, in: .window(.root)) },
-                messageId: id, isChannelPost: true, atMessage: nil, displayModalProgress: true
-            ).start())
-        }
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
             return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in

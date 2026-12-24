@@ -206,6 +206,34 @@ private func mergedState(transaction: Transaction, seedConfiguration: SeedConfig
     }
 }
 
+public extension TelegramEngine.Messages {
+    // Use the channel post as the read key. Telegram returns comments with
+    // message ids belonging to the linked discussion group.
+    func channelPostComments(postId: EngineMessage.Id, before: Int32) -> Signal<([EngineMessage], Int32)?, NoError> {
+        let account = self.account
+        return account.postbox.transaction { transaction -> Api.InputPeer? in
+            guard let peer = transaction.getPeer(postId.peerId) else { return nil }
+            return apiInputPeer(peer)
+        }
+        |> mapToSignal { input -> Signal<([EngineMessage], Int32)?, NoError> in
+            guard let input else { return .single(nil) }
+            return account.network.request(Api.functions.messages.getReplies(
+                peer: input, msgId: postId.id, offsetId: before, offsetDate: 0,
+                addOffset: 0, limit: 40, maxId: 0, minId: 0, hash: 0
+            ))
+            |> map(Optional.init)
+            |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in .single(nil) }
+            |> mapToSignal { result -> Signal<([EngineMessage], Int32)?, NoError> in
+                return account.postbox.transaction { transaction -> ([EngineMessage], Int32)? in
+                    guard let page = mergedState(transaction: transaction, seedConfiguration: account.postbox.seedConfiguration,
+                        accountPeerId: account.peerId, state: nil, result: result) else { return nil }
+                    return (page.messages.map { EngineMessage($0) }, page.totalCount)
+                }
+            }
+        }
+    }
+}
+
 private func mergedResult(_ state: SearchMessagesState) -> SearchMessagesResult {
     var messages: [Message] = state.main.messages
     if let additional = state.additional {

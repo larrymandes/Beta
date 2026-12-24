@@ -46,8 +46,7 @@ final class PawlyGramClipsController: ViewController {
     private var horizontal = false
     private var buttons: [UIButton] = []
     private let edgeLoader = UIActivityIndicatorView(style: .medium)
-    var openComments: ((EngineMessage.Id) -> Void)?
-    let thread = MetaDisposable()
+    private let context: AccountContext
     private let speedTag = UILabel()
     private var boosting = false
     private var postedLink: URL?
@@ -88,6 +87,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     init(context: AccountContext, language: String) {
+        self.context = context
         self.feed = PawlyGramClipsFeed(context: context)
         super.init(navigationBarPresentationData: nil)
         statusBar.statusBarStyle = .White
@@ -142,7 +142,6 @@ final class PawlyGramClipsController: ViewController {
         audioLease?.dispose()
         avatarTask?.cancel()
         overlay?.isHidden = true
-        thread.dispose()
         player.removeFromSuperview()
         NotificationCenter.default.removeObserver(self)
     }
@@ -649,7 +648,19 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func comments() {
         guard let clip = current, let id = feed.messageId(clip) else { return }
-        openComments?(id)
+        guard !mini, presentedViewController == nil else { return }
+        let comments = PawlyGramClipComments(context: context, postId: id, count: feed.comments(clip) ?? 0, russian: russian)
+        comments.updatedCount = { [weak self] total in
+            self?.feed.updateComments(id: id, count: total)
+        }
+        let panel = UINavigationController(rootViewController: comments)
+        panel.modalPresentationStyle = .pageSheet
+        if let sheet = panel.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 24
+        }
+        present(panel, animated: true)
     }
 
     @objc private func shareClip() {
