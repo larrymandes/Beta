@@ -432,7 +432,7 @@ plist_fragment(
             <string>{telegram_bundle_id}</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>doggygram</string>
+                <string>telegram</string>
             </array>
         </dict>
         <dict>
