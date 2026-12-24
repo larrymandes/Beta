@@ -3,17 +3,20 @@ import WebKit
 
 // One WebKit store per Telegram account. Only TikTok handles the sign-in form.
 final class BetaClipsFeed: NSObject, WKNavigationDelegate {
-    private let store: WKWebsiteDataStore
+    let store: WKWebsiteDataStore
     let details = URLSession(configuration: .ephemeral)
     private var request: URLSessionDataTask?
     weak var host: UIView?
     private var page: WKWebView?
+    private(set) var likedOnly = false
+    private var savedItems: [BetaClip] = []
+    private var savedPaths: [String] = []
     private var queuedPaths: [String] = []
     private var showingVerification = false
     private(set) var requiresVerification = false
     private var scan = 0
     private let resumeKey: String
-    private(set) var issue = "No clips available"
+    private(set) var issue = "Клипов пока нет"
     private var canResume: Bool {
         get { UserDefaults.standard.bool(forKey: resumeKey) }
         set { UserDefaults.standard.set(newValue, forKey: resumeKey) }
@@ -90,7 +93,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             controller.navigationItem.leftBarButtonItem?.isEnabled = false
             let close: ([String]) -> Void = { [weak self, weak nav] paths in
                 guard let self, let nav else { return }
-                self.queuedPaths = paths
+                self.queuedPaths = self.likedOnly ? [] : paths
                 self.canResume = true
                 self.needsLogin = false
                 self.requiresVerification = false
@@ -105,7 +108,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                 guard let self, self.showingVerification else { return }
                 let data = (try? result.get()) as? [String: Any]
                 if data?["gate"] as? Bool == true {
-                    controller?.title = "Complete verification"
+                    controller?.title = "Пройдите проверку"
                     controller?.navigationItem.rightBarButtonItem?.isEnabled = true
                     controller?.navigationItem.leftBarButtonItem?.isEnabled = true
                     return
@@ -124,6 +127,8 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
 
     func disconnect() {
         stop()
+        savedItems.removeAll()
+        savedPaths.removeAll()
         reset()
         requiresVerification = false
         canResume = false
@@ -145,16 +150,72 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         lastRequest = .distantPast
     }
 
+    func selectLiked(_ selected: Bool) {
+        guard selected != likedOnly else { return }
+        stop()
+        if selected {
+            savedItems = items
+            savedPaths = queuedPaths
+            reset()
+        } else {
+            items = savedItems
+            queuedPaths = savedPaths
+            seen = Set(items.map { $0.id })
+            savedItems = []
+            savedPaths = []
+        }
+        likedOnly = selected
+        lastRequest = .distantPast
+        requiresVerification = false
+    }
+
+    func removeLiked(_ id: String) {
+        guard likedOnly else { return }
+        items.removeAll { $0.id == id }
+    }
+
+    func openPost(_ url: URL) {
+        stop()
+        selectLiked(false)
+        requiresVerification = false
+        needsLogin = false
+        loading = true
+        let token = generation
+        var detail = URLRequest(url: url, timeoutInterval: 12)
+        detail.setValue("ru-RU,ru;q=0.9", forHTTPHeaderField: "Accept-Language")
+        request = details.dataTask(with: detail) { [weak self] data, response, _ in
+            let clip = data.flatMap { BetaClip.parse($0).first }
+            DispatchQueue.main.async {
+                guard let self, self.generation == token else { return }
+                if let clip, let finalURL = response?.url, BetaClip.postURL(finalURL.absoluteString) != nil,
+                   !BetaClip.isPostPath(url.path) || url.lastPathComponent == clip.id {
+                    self.items.removeAll { $0.id == clip.id }
+                    self.items.insert(clip, at: 0)
+                    self.seen.insert(clip.id)
+                    self.finish()
+                    self.open()
+                } else {
+                    self.issue = "Не удалось открыть этот ролик"
+                    self.finish()
+                    self.postError?()
+                }
+            }
+        }
+        request?.resume()
+    }
+
+    var postError: (() -> Void)?
+
     func open() {
         guard !showingVerification, !requiresVerification, !loading, items.isEmpty || !queuedPaths.isEmpty || Date().timeIntervalSince(lastRequest) > 3 else { return }
         loading = true
         generation += 1
         let token = generation
-        issue = "No clips available"
+        issue = "Клипов пока нет"
         requiresVerification = false
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.generation == token else { return }
-            self.issue = "TikTok timed out"
+            self.issue = "TikTok долго не отвечает"
             self.finish()
         }
         deadline = timeout
@@ -232,6 +293,10 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
 
     private func collect(_ webView: WKWebView, attempt: Int, scanID: Int) {
         guard webView === page, scanID == scan else { return }
+        if likedOnly, let url = webView.url, url.scheme == "https", url.host == "www.tiktok.com", !url.path.hasPrefix("/login") {
+            collectLiked(webView, attempt: attempt, scanID: scanID)
+            return
+        }
         guard Self.isFeed(webView.url) else {
             if let url = webView.url, ["www.tiktok.com", "m.tiktok.com"].contains(url.host ?? ""),
                url.path.hasPrefix("/captcha") || url.path.hasPrefix("/verify") {
@@ -247,7 +312,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                 needsLogin = true
                 canResume = false
             } else {
-                issue = "TikTok did not open For You"
+                issue = "Не удалось открыть рекомендации"
             }
             finish()
             return
@@ -269,11 +334,11 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
             }
             if fresh.isEmpty {
                 if data == nil {
-                    self.issue = "Could not read the feed"
+                    self.issue = "Не удалось прочитать ленту"
                 } else if (data?["players"] as? Int ?? 0) > 0 {
-                    self.issue = "No new playable posts"
+                    self.issue = "Новых роликов пока нет"
                 } else {
-                    self.issue = "TikTok did not return posts"
+                    self.issue = "TikTok не вернул ролики"
                 }
                 self.finish()
                 return
@@ -285,6 +350,50 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         }
     }
 
+    private func collectLiked(_ web: WKWebView, attempt: Int, scanID: Int) {
+        let js = #"""
+        (() => {
+          if (document.querySelector('#captcha_container,iframe[src*="captcha"]')) return {gate:true};
+          if (!location.pathname.startsWith('/@')) {
+            const profile = document.querySelector('a[data-e2e="nav-profile"]');
+            if (profile?.origin === location.origin && profile.pathname.startsWith('/@') && !profile.dataset.dgOpen) {
+              profile.dataset.dgOpen='1';
+              profile.click();
+            }
+            return {};
+          }
+          const list = document.querySelector('[data-e2e="user-liked-item-list"]');
+          if (!list) {
+            const tab = document.querySelector('[data-e2e="liked-tab"]');
+            if (tab && !tab.dataset.dgOpen) { tab.dataset.dgOpen='1'; tab.click(); }
+            return {};
+          }
+          const paths = Array.from(list.querySelectorAll('a[href*="/video/"]')).filter(a=>a.origin===location.origin).map(a=>a.pathname);
+          if (paths.length) list.lastElementChild?.scrollIntoView({block:'end'});
+          return {paths:Array.from(new Set(paths))};
+        })()
+        """#
+        web.evaluateJavaScript(js, in: nil, in: .defaultClient) { [weak self, weak web] result in
+            guard let self, let web, self.page === web, self.scan == scanID else { return }
+            let data = (try? result.get()) as? [String: Any]
+            if data?["gate"] as? Bool == true { self.requireVerification(); return }
+            let paths = self.freshPaths(data)
+            if !paths.isEmpty {
+                self.releasePage()
+                self.queuedPaths = paths
+                self.resolveNextBatch()
+            } else if attempt < 18 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak web] in
+                    guard let self, let web else { return }
+                    self.collect(web, attempt: attempt + 1, scanID: scanID)
+                }
+            } else {
+                self.issue = "Нет новых понравившихся роликов"
+                self.finish()
+            }
+        }
+    }
+
     private func requireVerification() {
         deadline?.cancel()
         deadline = nil
@@ -292,21 +401,21 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
         page?.navigationDelegate = nil
         loading = false
         requiresVerification = true
-        issue = "TikTok verification required"
+        issue = "Нужна проверка TikTok"
         changed?()
     }
 
     private func freshPaths(_ data: [String: Any]?) -> [String] {
         let paths = data?["paths"] as? [String] ?? []
         var ids = seen
-        return paths.prefix(40).filter { path in
+        return paths.prefix(500).filter { path in
             guard BetaClip.isPostPath(path), let id = path.split(separator: "/").last else { return false }
             return ids.insert(String(id)).inserted
         }
     }
 
     private func resolveNextBatch() {
-        issue = "Video details unavailable"
+        issue = "Ролик сейчас недоступен"
         let batch = Array(queuedPaths.prefix(5))
         queuedPaths.removeFirst(batch.count)
         resolve(batch, generation: generation)
@@ -330,7 +439,7 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
                     self.changed?()
                 }
                 if let status, status == 429 || status == 403 {
-                    self.issue = "TikTok returned HTTP \(status)"
+                    self.issue = "Ответ TikTok — HTTP \(status)"
                     self.finish()
                     return
                 }
@@ -342,20 +451,20 @@ final class BetaClipsFeed: NSObject, WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === page else { return }
-        issue = "TikTok page stopped"
+        issue = "Загрузка TikTok прервана"
         finish()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if webView === page && (error as NSError).code != NSURLErrorCancelled {
-            issue = "TikTok page failed to load"
+            issue = "Не удалось загрузить TikTok"
             finish()
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if webView === page && (error as NSError).code != NSURLErrorCancelled {
-            issue = "TikTok page failed to load"
+            issue = "Не удалось загрузить TikTok"
             finish()
         }
     }

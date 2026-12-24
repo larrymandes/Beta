@@ -19,6 +19,16 @@ import ChatMessageInteractiveMediaNode
 import ChatMessageAttachedContentNode
 import ChatControllerInteraction
 
+private func isClipPreview(_ text: String) -> Bool {
+    guard let url = URL(string: text), url.scheme == "https", url.user == nil, url.password == nil, url.port == nil,
+          let host = url.host?.lowercased() else { return false }
+    if ["vm.tiktok.com", "vt.tiktok.com"].contains(host) {
+        return url.path.range(of: #"^/[a-zA-Z0-9_-]{4,64}/?$"#, options: .regularExpression) != nil
+    }
+    return ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(host) &&
+        url.path.range(of: #"^/(?:@[a-zA-Z0-9_.]{1,64}/video/[0-9]{12,24}|t/[a-zA-Z0-9_-]{4,64}/?)$"#, options: .regularExpression) != nil
+}
+
 private let titleFont: UIFont = Font.semibold(15.0)
 
 public final class ChatMessageWebpageBubbleContentNode: ChatMessageBubbleContentNode {
@@ -41,6 +51,11 @@ public final class ChatMessageWebpageBubbleContentNode: ChatMessageBubbleContent
         self.contentNode.openMedia = { [weak self] mode in
             if let strongSelf = self, let item = strongSelf.item {
                 if let webPage = strongSelf.webPage, case let .Loaded(content) = webPage.content {
+                    if isClipPreview(content.url) {
+                        guard !strongSelf.isFromSuspiciousSender(item) else { return }
+                        item.controllerInteraction.openUrl(ChatControllerInteraction.OpenUrl(url: content.url, concealed: !item.message.text.contains(content.url), progress: strongSelf.contentNode.makeProgress()))
+                        return
+                    }
                     if let _ = content.instantPage {
                         if instantPageType(of: content) != .album {
                             item.controllerInteraction.openInstantPage(item.message, item.associatedData)
@@ -574,6 +589,10 @@ public final class ChatMessageWebpageBubbleContentNode: ChatMessageBubbleContent
                             mediaAndFlags?.1.insert(.preferMediaInline)
                         }
                     }
+                }
+                if isClipPreview(webpage.url) {
+                    actionTitle = "▶  Смотреть в Клипах"
+                    actionIcon = nil
                 }
             } else if let adAttribute = item.message.adAttribute {
                 switch adAttribute.messageType {

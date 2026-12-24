@@ -24,6 +24,22 @@ struct BetaClip {
         return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/video/[0-9]{12,24}$"#, options: .regularExpression) != nil
     }
 
+    static func postURL(_ text: String) -> URL? {
+        guard var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
+              let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil, parts.port == nil else { return nil }
+        let path = parts.path
+        if ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(host), isPostPath(path) {
+            parts.host = "www.tiktok.com"
+        } else if ["vm.tiktok.com", "vt.tiktok.com"].contains(host) {
+            guard path.range(of: #"^/[a-zA-Z0-9_-]{4,64}/?$"#, options: .regularExpression) != nil else { return nil }
+        } else if host != "www.tiktok.com" || path.range(of: #"^/t/[a-zA-Z0-9_-]{4,64}/?$"#, options: .regularExpression) == nil {
+            return nil
+        }
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+
     var link: URL {
         return URL(string: "https://www.tiktok.com/@\(handle)/video/\(id)")!
     }

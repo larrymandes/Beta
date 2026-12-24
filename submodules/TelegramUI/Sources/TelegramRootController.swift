@@ -6,6 +6,7 @@ import TelegramCore
 import SwiftSignalKit
 import TelegramPresentationData
 import AccountContext
+import TelegramAudio
 import ProfileScreen
 import ContactListUI
 import CallListUI
@@ -86,6 +87,16 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     public var accountSettingsController: PeerInfoScreen?
     public var newsController: NewsScreen?
     private var clipsController: BetaClipsController?
+    static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
+
+    func showTikTokPost(_ url: URL) -> Bool {
+        guard let clipsController = self.clipsController, let tabs = self.rootTabController,
+              let index = tabs.controllers.firstIndex(where: { $0 === clipsController }) else { return false }
+        self.popToRoot(animated: false)
+        tabs.selectedIndex = index
+        clipsController.openPost(url)
+        return true
+    }
     
     private var permissionsDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
@@ -240,6 +251,15 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             controllers.append(newsController)
         }
         let clipsController = BetaClipsController(accountKey: String(describing: self.context.account.id))
+        clipsController.takeAudio = { [weak self] update in
+            guard let self else { return nil }
+            return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in
+                DispatchQueue.main.async { update(true) }
+            }, deactivate: { _ in
+                DispatchQueue.main.async { update(false) }
+                return .single(Void())
+            })
+        }
         clipsController.shareLink = { [weak self, weak clipsController] url in
             guard let self, let clipsController else { return }
             let params = ShareControllerParams(subject: .url(url.absoluteString))
@@ -249,11 +269,13 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         clipsController.openChats = { [weak self] in
             self?.openChatsController(activateSearch: false)
         }
-        clipsController.returnToClips = { [weak tabBarController, weak clipsController] in
-            guard let tabBarController, let clipsController,
+        clipsController.returnToClips = { [weak self, weak tabBarController, weak clipsController] in
+            guard let self, let tabBarController, let clipsController,
                   let index = tabBarController.controllers.firstIndex(where: { $0 === clipsController }) else { return }
+            self.popToRoot(animated: false)
             tabBarController.selectedIndex = index
         }
+        Self.clipRoots.setObject(self, forKey: self.context.account)
         self.clipsController = clipsController
         controllers.append(clipsController)
         controllers.append(chatListController)

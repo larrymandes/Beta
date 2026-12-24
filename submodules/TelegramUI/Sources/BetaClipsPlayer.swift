@@ -1,25 +1,71 @@
 import UIKit
 import AVFoundation
 
+// The prefetched player buffers while paused. Keep at most one spare and never play two.
+private final class ClipPlayback {
+    let clip: BetaClip
+    let resource: BetaClipResource
+    let av: AVQueuePlayer
+    private let loop: AVPlayerLooper
+    private var ready: NSKeyValueObservation?
+
+    init(clip: BetaClip, session: URLSession, preload: Bool) {
+        self.clip = clip
+        resource = BetaClipResource(session: session, source: clip.media)
+        av = AVQueuePlayer()
+        let item = resource.makeItem()
+        item.preferredForwardBufferDuration = 3
+        loop = AVPlayerLooper(player: av, templateItem: item)
+        if preload {
+            av.isMuted = true
+            ready = av.observe(\.status, options: [.initial, .new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.ready != nil, self.av.isMuted, self.av.status == .readyToPlay else { return }
+                    self.av.preroll(atRate: 1) { _ in }
+                }
+            }
+        }
+    }
+
+    func activate(audible: Bool) {
+        ready = nil
+        av.cancelPendingPrerolls()
+        av.isMuted = !audible
+        av.play()
+    }
+
+    deinit {
+        ready = nil
+        av.pause()
+        loop.disableLooping()
+        av.removeAllItems()
+        resource.cancel()
+    }
+}
+
 final class BetaClipsPlayer: UIView {
-    private var resource: BetaClipResource?
-    private var session: URLSession?
-    private let av = AVPlayer()
+    private var active: ClipPlayback?
+    private var prefetched: ClipPlayback?
     private let surface = AVPlayerLayer()
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
+    private let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let playIcon = UIImageView()
     private var observation: NSKeyValueObservation?
+    private var status: NSKeyValueObservation?
     private var timeout: DispatchWorkItem?
-    private var current: BetaClip?
     private var paused = false
-    var ended: (() -> Void)?
-    var unavailable: (() -> Void)?
+    private var failed = false
+    var audioNeeded: ((Bool) -> Void)?
+    var audible = false {
+        didSet { active?.av.isMuted = !audible }
+    }
+    var playbackFailed: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
-        surface.player = av
         surface.videoGravity = .resizeAspectFill
         layer.addSublayer(surface)
         state.textColor = .white
@@ -29,6 +75,14 @@ final class BetaClipsPlayer: UIView {
         loader.color = .white
         addSubview(loader)
         addSubview(state)
+        badge.isUserInteractionEnabled = false
+        badge.clipsToBounds = true
+        badge.isHidden = true
+        playIcon.image = (UIImage(named: "GlobalMusicPlayer/Play") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate)
+        playIcon.tintColor = .white
+        playIcon.contentMode = .scaleAspectFit
+        badge.contentView.addSubview(playIcon)
+        addSubview(badge)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -40,92 +94,99 @@ final class BetaClipsPlayer: UIView {
         surface.frame = bounds
         CATransaction.commit()
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        state.frame = bounds.insetBy(dx: 12, dy: 8)
+        state.frame = bounds.insetBy(dx: 10, dy: 8)
+        let side: CGFloat = bounds.width < 200 ? 46 : 78
+        badge.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        badge.center = loader.center
+        badge.layer.cornerRadius = side / 2
+        playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27).offsetBy(dx: side * 0.035, dy: 0)
     }
 
     func clear() {
         timeout?.cancel()
-        timeout = nil
         observation = nil
-        NotificationCenter.default.removeObserver(self)
-        av.pause()
-        av.replaceCurrentItem(with: nil)
-        resource?.cancel()
-        resource = nil
-        current = nil
+        status = nil
+        active?.av.pause()
+        surface.player = nil
+        active = nil
+        prefetched = nil
         paused = false
+        failed = false
+        badge.isHidden = true
         loader.stopAnimating()
         state.text = nil
     }
 
+    func prepare(_ clip: BetaClip?, session: URLSession) {
+        guard let clip, active?.clip.id != clip.id else { prefetched = nil; return }
+        if prefetched?.clip.id != clip.id { prefetched = ClipPlayback(clip: clip, session: session, preload: true) }
+    }
+
     func show(_ clip: BetaClip, session: URLSession) {
+        if active?.clip.id == clip.id && !failed { return }
+        let cached = prefetched?.clip.id == clip.id && prefetched?.av.status != .failed ? prefetched : nil
         clear()
-        current = clip
-        loader.startAnimating()
-        self.session = session
-        let resource = BetaClipResource(session: session, source: clip.media)
-        self.resource = resource
-        let item = resource.makeItem()
-        item.preferredForwardBufferDuration = 3
-        NotificationCenter.default.addObserver(self, selector: #selector(finished(_:)), name: .AVPlayerItemDidPlayToEndTime, object: item)
-        NotificationCenter.default.addObserver(self, selector: #selector(failed(_:)), name: .AVPlayerItemFailedToPlayToEndTime, object: item)
-        av.replaceCurrentItem(with: item)
-        observation = av.observe(\.timeControlStatus, options: [.new]) { [weak self, weak item] _, _ in
+        let slot = cached ?? ClipPlayback(clip: clip, session: session, preload: false)
+        active = slot
+        surface.player = slot.av
+        observation = slot.av.observe(\.timeControlStatus, options: [.new]) { [weak self, weak slot] _, _ in
             DispatchQueue.main.async {
-                guard let self, let item, self.av.currentItem === item else { return }
-                if item.status == .failed {
-                    self.fail(item)
-                } else if self.av.timeControlStatus == .playing {
+                guard let self, let slot, self.active === slot else { return }
+                if slot.av.timeControlStatus == .playing {
                     self.timeout?.cancel()
                     self.loader.stopAnimating()
                     self.state.text = nil
                 }
             }
         }
-        let work = DispatchWorkItem { [weak self, weak item] in
-            guard let self, let item, !self.paused else { return }
-            self.fail(item)
+        status = slot.av.observe(\.status, options: [.initial, .new]) { [weak self, weak slot] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let slot, self.active === slot, slot.av.status == .failed else { return }
+                self.fail()
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak slot] in
+            guard let self, let slot, self.active === slot, !self.paused, !self.failed,
+                  slot.av.timeControlStatus != .playing else { return }
+            self.loader.startAnimating()
+        }
+        let work = DispatchWorkItem { [weak self, weak slot] in
+            guard let self, let slot, self.active === slot, !self.paused,
+                  slot.av.timeControlStatus != .playing else { return }
+            self.fail()
         }
         timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
-        av.play()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
+        audioNeeded?(true)
+        slot.activate(audible: audible)
     }
 
-    @objc private func finished(_ note: Notification) {
-        guard let item = note.object as? AVPlayerItem else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.av.currentItem === item else { return }
-            self.ended?()
-        }
-    }
-
-    @objc private func failed(_ note: Notification) {
-        guard let item = note.object as? AVPlayerItem else { return }
-        DispatchQueue.main.async { [weak self] in self?.fail(item) }
-    }
-
-    private func fail(_ item: AVPlayerItem) {
-        guard av.currentItem === item else { return }
-        observation = nil
-        timeout?.cancel()
-        av.replaceCurrentItem(with: nil)
+    private func fail() {
+        guard !failed else { return }
+        failed = true
+        audioNeeded?(false)
+        active?.av.pause()
         loader.stopAnimating()
-        state.text = "Video unavailable\nSwipe for the next clip"
-        unavailable?()
+        state.text = "Ролик недоступен\nНажмите для повтора"
+    }
+
+    func boost(_ enabled: Bool) -> Bool {
+        guard let active, !paused, !failed else { return false }
+        active.av.rate = enabled ? 2 : 1
+        return true
     }
 
     func toggle() {
-        guard let current else { return }
-        if av.currentItem == nil, let session { show(current, session: session); return }
+        guard let active else { return }
+        if failed { playbackFailed?(); return }
+        paused.toggle()
+        audioNeeded?(!paused)
+        badge.isHidden = !paused
         if paused {
-            paused = false
-            state.text = nil
-            av.play()
-        } else {
-            paused = true
-            av.pause()
+            active.av.pause()
             loader.stopAnimating()
-            state.text = "▶"
+        } else {
+            active.av.play()
         }
     }
 }
