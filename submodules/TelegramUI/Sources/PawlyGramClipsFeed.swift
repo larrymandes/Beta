@@ -26,6 +26,19 @@ struct PawlyGramClip {
     let posted: Date?
     let counts: [Int?]
 
+    private static let hashtag = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_])#[\p{L}\p{N}\p{M}_]+"#)
+
+    static func hashtags(in text: String) -> [NSRange] {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return hashtag?.matches(in: text, range: range).map { $0.range } ?? []
+    }
+
+    func matches(channelLink: URL, sharedLink: URL, knownId: String?) -> Bool {
+        if let knownId { return knownId == id }
+        if Self.isPostPath(channelLink.path) { return channelLink.lastPathComponent == id }
+        return channelLink.host == sharedLink.host && channelLink.lastPathComponent == sharedLink.lastPathComponent
+    }
+
     static func isPostPath(_ path: String) -> Bool {
         return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}$"#, options: .regularExpression) != nil
     }

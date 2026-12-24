@@ -1,34 +1,111 @@
 import UIKit
-import WebKit
 import Display
 import AccountContext
 import TelegramCore
 import SwiftSignalKit
 
+struct ClipHeart {
+    var count = 0
+    var liked = false
+    var others: [UpdateMessageReaction] = []
+
+    init(_ message: EngineMessage) {
+        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
+        for reaction in reactions {
+            switch reaction.value {
+            case let .builtin(value):
+                if value.replacingOccurrences(of: "\u{FE0F}", with: "") == "❤" {
+                    liked = reaction.isSelected
+                    count = Int(reaction.count)
+                } else if reaction.isSelected {
+                    others.append(.builtin(value))
+                }
+            case let .custom(fileId) where reaction.isSelected: others.append(.custom(fileId: fileId, file: nil))
+            default: break
+            }
+        }
+    }
+}
+
+// Keep writes alive across sheet dismissal. An older response must never
+// overwrite a newer tap on the same message.
+final class ClipHeartWriter {
+    private let context: AccountContext
+    private var writes: [EngineMessage.Id: MetaDisposable] = [:]
+    init(context: AccountContext) { self.context = context }
+    deinit { for write in writes.values { write.dispose() } }
+
+    func busy(_ id: EngineMessage.Id) -> Bool { writes[id] != nil }
+
+    func set(_ desired: Bool, id: EngineMessage.Id, completion: @escaping (ClipHeart?) -> Void) {
+        writes[id]?.dispose()
+        let write = MetaDisposable()
+        writes[id] = write
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak write] in
+            guard let write else { return }
+            self?.load(id, write, desired, verification: false, completion: completion)
+        }
+    }
+
+    private func load(_ id: EngineMessage.Id, _ write: MetaDisposable, _ desired: Bool, verification: Bool, completion: @escaping (ClipHeart?) -> Void) {
+        guard writes[id] === write else { return }
+        // Search results are not necessarily in Telegram's local store yet.
+        write.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        |> deliverOnMainQueue).start(next: { [weak self, weak write] value in
+            guard let self, let write, self.writes[id] === write, case let .result(messages) = value else { return }
+            guard let message = messages.first(where: { $0.id == id }) else {
+                self.finish(id, write, nil, completion)
+                return
+            }
+            let actual = ClipHeart(EngineMessage(message))
+            if verification {
+                self.finish(id, write, actual, completion)
+                return
+            }
+            var selected = actual.others
+            if desired { selected.append(.builtin("❤")) }
+            self.context.engine.messages.setMessageReactions(ids: [id], reactions: selected)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak write] in
+                guard let write else { return }
+                self?.load(id, write, desired, verification: true, completion: completion)
+            }
+        }, error: { [weak self, weak write] _ in
+            if let write { self?.finish(id, write, nil, completion) }
+        }))
+    }
+
+    private func finish(_ id: EngineMessage.Id, _ write: MetaDisposable, _ result: ClipHeart?, _ completion: (ClipHeart?) -> Void) {
+        guard writes[id] === write else { return }
+        writes.removeValue(forKey: id)?.dispose()
+        completion(result)
+    }
+}
+
 private struct ClipPost {
     let id: EngineMessage.Id
     let url: URL
+    let linkedId: String?
     var replies: Int
     var liked: Bool
-    var others: [UpdateMessageReaction] = []
+    var confirmed: Bool
 
     init(message: EngineMessage, url: URL) {
         self.id = message.id
         self.url = url
-        self.replies = Int(message.attributes.compactMap { $0 as? ReplyThreadMessageAttribute }.first?.count ?? 0)
-        self.liked = false
-        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
-        for reaction in reactions where reaction.isSelected {
-            switch reaction.value {
-            case let .builtin(value):
-                if value.replacingOccurrences(of: "\u{FE0F}", with: "") == "❤" {
-                    liked = true
-                } else {
-                    others.append(.builtin(value))
-                }
-            case let .custom(fileId): others.append(.custom(fileId: fileId, file: nil))
-            case .stars: break
-            }
+        replies = Int(message.attributes.compactMap { $0 as? ReplyThreadMessageAttribute }.first?.count ?? 0)
+        let selected = ClipHeart(message).liked
+        liked = selected
+        confirmed = selected
+        if PawlyGramClip.isPostPath(url.path) {
+            linkedId = url.lastPathComponent
+        } else {
+            linkedId = message.media.compactMap { media -> String? in
+                guard let page = media as? TelegramMediaWebpage, case let .Loaded(data) = page.content,
+                      let link = PawlyGramClip.postURL(data.url), PawlyGramClip.isPostPath(link.path),
+                      PawlyGramClip.firstPost(in: message.text) == url,
+                      message.text.split(whereSeparator: { $0.isWhitespace }).count == 1 else { return nil }
+                return link.lastPathComponent
+            }.first
         }
     }
 }
@@ -38,7 +115,13 @@ final class PawlyGramClipsFeed {
     let details = URLSession(configuration: .ephemeral)
     private let page = MetaDisposable()
     private let latest = MetaDisposable()
-    private var writes: [Int32: MetaDisposable] = [:]
+    let hearts: ClipHeartWriter
+    private let lookup = MetaDisposable()
+    private var searched = false
+    private var match: Int32?
+    private let localKey: String
+    private var localLikes: [String]
+    private var aliases: [String: String] = [:]
     private var peerId: EnginePeer.Id?
     private var state: SearchMessagesState?
     private var posts: [Int32: ClipPost] = [:]
@@ -60,19 +143,14 @@ final class PawlyGramClipsFeed {
     var changed: (() -> Void)?
     var reactionFailed: (() -> Void)?
     var postError: (() -> Void)?
-    let store: WKWebsiteDataStore
 
     init(context: AccountContext) {
         self.context = context
-        let accountKey = String(describing: context.account.id)
-        if #available(iOS 17.0, *) {
-            let key = "PawlyGram.Clips.store." + accountKey
-            let identifier = UserDefaults.standard.string(forKey: key).flatMap { UUID(uuidString: $0) } ?? UUID()
-            UserDefaults.standard.set(identifier.uuidString, forKey: key)
-            store = WKWebsiteDataStore(forIdentifier: identifier)
-        } else {
-            store = .nonPersistent()
-        }
+        hearts = ClipHeartWriter(context: context)
+        let key = "PawlyGram.Clips.local." + String(describing: context.account.id)
+        localKey = key
+        localLikes = UserDefaults.standard.stringArray(forKey: key) ?? []
+        aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
         PawlyGramClipCovers.request = { [weak self] key in
             guard let self, let url = PawlyGramClip.postURL(key), self.previewTasks[url] == nil,
                   self.previewTasks.count < 4, PawlyGramClipCovers.image(for: key) == nil else { return }
@@ -99,12 +177,18 @@ final class PawlyGramClipsFeed {
     deinit {
         page.dispose()
         latest.dispose()
-        for write in writes.values { write.dispose() }
+        lookup.dispose()
         details.invalidateAndCancel()
     }
 
+    // Retain the channel's original short code when sharing so a second
+    // device can find the same post without our local redirect history.
+    func shareURL(_ clip: PawlyGramClip) -> URL {
+        clip.channelId.flatMap { posts[$0]?.url } ?? clip.link
+    }
+
     func messageId(_ clip: PawlyGramClip) -> EngineMessage.Id? { clip.channelId.flatMap { posts[$0]?.id } }
-    func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? false }
+    func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? localLikes.contains(clip.id) }
     func comments(_ clip: PawlyGramClip) -> Int? { clip.channelId.flatMap { posts[$0]?.replies } }
 
     func updateComments(id: EngineMessage.Id, count: Int) {
@@ -120,6 +204,9 @@ final class PawlyGramClipsFeed {
         page.set(nil)
         reading = false
         likedOnly = liked
+        lookup.set(nil)
+        searched = false
+        match = nil
         standalone = link
         skipped.removeAll()
         failures = 0
@@ -168,7 +255,7 @@ final class PawlyGramClipsFeed {
             let existing = Set(self.order)
             for message in batch.messages.sorted(by: { $0.id.id > $1.id.id }) where message.id.peerId == peerId && !existing.contains(message.id.id) {
                 guard let url = PawlyGramClip.firstPost(in: message.text) else { continue }
-                if self.writes[message.id.id] == nil {
+                if !self.hearts.busy(message.id) {
                     self.posts[message.id.id] = ClipPost(message: EngineMessage(message), url: url)
                 }
                 self.order.append(message.id.id)
@@ -177,16 +264,64 @@ final class PawlyGramClipsFeed {
         }))
     }
 
+    private func matches(_ post: ClipPost, clip: PawlyGramClip, link: URL) -> Bool {
+        let knownId = resolved[post.url]?.1.id ?? post.linkedId ?? aliases[post.url.absoluteString]
+        return clip.matches(channelLink: post.url, sharedLink: link, knownId: knownId)
+    }
+
+    private func locate(_ link: URL, clip: PawlyGramClip) {
+        guard match == nil, let peerId else { return }
+        if let id = order.first(where: { key in
+            guard let post = posts[key] else { return false }
+            return matches(post, clip: clip, link: link)
+        }) {
+            match = id
+            lookup.set(nil)
+            return
+        }
+        guard !searched else { return }
+        searched = true
+        let token = generation
+        let location = SearchMessagesLocation.peer(peerId: peerId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+        var terms = [clip.id]
+        if !PawlyGramClip.isPostPath(link.path) { terms.append(link.lastPathComponent) }
+        // A shared canonical URL may refer to a short link we already resolved.
+        for (raw, knownId) in aliases where knownId == clip.id && terms.count < 3 {
+            guard let url = PawlyGramClip.postURL(raw), !terms.contains(url.lastPathComponent) else { continue }
+            terms.append(url.lastPathComponent)
+        }
+        let queries = terms.map { term in
+            context.engine.messages.searchMessages(location: location, query: term, state: nil, limit: 16)
+        }
+        lookup.set((combineLatest(queries) |> deliverOnMainQueue).start(next: { [weak self] batches in
+            guard let self, token == self.generation, self.match == nil else { return }
+            for (batch, _) in batches {
+                for message in batch.messages where message.id.peerId == peerId {
+                    guard let url = PawlyGramClip.firstPost(in: message.text) else { continue }
+                    let post = ClipPost(message: EngineMessage(message), url: url)
+                    guard self.matches(post, clip: clip, link: link) else { continue }
+                    if !self.hearts.busy(post.id) { self.posts[post.id.id] = post }
+                    self.match = post.id.id
+                    self.pump()
+                    return
+                }
+            }
+        }))
+    }
+
     // Only publish a contiguous prefix. A fast response for an older post
     // must not move the item currently under the user's finger.
     private func pump() {
         var queue: [(Int32?, URL)] = []
-        if let standalone { queue.append((nil, standalone)) }
+        if let standalone {
+            if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
+            queue.append((match, standalone))
+        }
         for id in order {
             guard let post = posts[id], !likedOnly || post.liked else { continue }
             if !skipped.contains(post.url) {
-                if standalone == post.url { queue[0] = (id, post.url) }
-                else { queue.append((id, post.url)) }
+                if match == id || standalone == post.url { continue }
+                queue.append((id, post.url))
             }
             if queue.count >= limit + 1 { break }
         }
@@ -199,7 +334,7 @@ final class PawlyGramClipsFeed {
                     clip.channelId = id
                     clip.source = url
                     if standalone != nil, id != nil, result.first?.id == clip.id {
-                        result[0] = clip
+                        if result[0].channelId == nil { result[0].channelId = id }
                     } else {
                         result.append(clip)
                     }
@@ -249,6 +384,11 @@ final class PawlyGramClipsFeed {
     }
 
     private func finish(_ url: URL, _ clip: PawlyGramClip?, preview: Bool) {
+        if let clip, !PawlyGramClip.isPostPath(url.path), aliases[url.absoluteString] != clip.id {
+            if aliases.count >= 1000, let old = aliases.keys.first { aliases[old] = nil }
+            aliases[url.absoluteString] = clip.id
+            UserDefaults.standard.set(aliases, forKey: localKey + ".aliases")
+        }
         if preview {
             previewTasks[url] = nil
             if let clip { loadCover(clip, for: url) }
@@ -263,16 +403,16 @@ final class PawlyGramClipsFeed {
             failed = true
             failures += 1
             skipped.insert(url)
-            if standalone == url { standalone = nil; postError?() }
+            if standalone == url { standalone = nil; match = nil; lookup.set(nil); postError?() }
         }
         pump()
     }
 
     func refreshPost(_ clip: PawlyGramClip) {
-        guard let id = messageId(clip), writes[id.id] == nil else { return }
+        guard let id = messageId(clip), !hearts.busy(id) else { return }
         latest.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
         |> deliverOnMainQueue).start(next: { [weak self] value in
-            guard let self, self.writes[id.id] == nil, case let .result(messages) = value,
+            guard let self, !self.hearts.busy(id), case let .result(messages) = value,
                   let message = messages.first, let post = self.posts[id.id] else { return }
             self.posts[id.id] = ClipPost(message: EngineMessage(message), url: post.url)
             self.pump()
@@ -280,58 +420,23 @@ final class PawlyGramClipsFeed {
     }
 
     func toggle(_ clip: PawlyGramClip) {
-        guard let id = messageId(clip), writes[id.id] == nil, let original = posts[id.id] else { return }
-        let desired = !original.liked
-        posts[id.id]?.liked = desired
-        let write = MetaDisposable()
-        writes[id.id] = write
-        pump()
-        let rollback: () -> Void = { [weak self] in
-            guard let self else { return }
-            self.writes.removeValue(forKey: id.id)?.dispose()
-            self.posts[id.id] = original
-            self.pump()
-            self.reactionFailed?()
+        guard let id = messageId(clip), let post = posts[id.id] else {
+            if localLikes.contains(clip.id) { localLikes.removeAll { $0 == clip.id } }
+            else { localLikes = Array(([clip.id] + localLikes).prefix(2000)) }
+            UserDefaults.standard.set(localLikes, forKey: localKey)
+            changed?()
+            return
         }
-        // History search may not have inserted this message into Postbox yet.
-        write.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
-        |> deliverOnMainQueue).start(next: { [weak self] value in
-            guard let self, case let .result(messages) = value else { return }
-            guard let message = messages.first else { rollback(); return }
-            var reactions = ClipPost(message: EngineMessage(message), url: original.url).others
-            if desired { reactions.append(.builtin("❤")) }
-            self.context.engine.messages.setMessageReactions(ids: [id], reactions: reactions)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-                guard let self, let write = self.writes[id.id] else { return }
-                write.set((self.context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
-                |> deliverOnMainQueue).start(next: { [weak self] value in
-                    guard let self, case let .result(messages) = value else { return }
-                    guard let message = messages.first else { rollback(); return }
-                    let actual = ClipPost(message: EngineMessage(message), url: original.url)
-                    self.writes.removeValue(forKey: id.id)?.dispose()
-                    self.posts[id.id] = actual
-                    self.pump()
-                    if actual.liked != desired { self.reactionFailed?() }
-                }, error: { _ in rollback() }))
-            }
-        }, error: { _ in rollback() }))
+        let desired = !post.liked
+        posts[id.id]?.liked = desired
+        hearts.set(desired, id: id) { [weak self] result in
+            guard let self else { return }
+            let actual = result?.liked ?? post.confirmed
+            self.posts[id.id]?.liked = actual
+            self.posts[id.id]?.confirmed = actual
+            self.pump()
+            if actual != desired || result == nil { self.reactionFailed?() }
+        }
+        pump()
     }
-}
-
-final class ClipAccountController: UIViewController {
-    init(store: WKWebsiteDataStore) {
-        super.init(nibName: nil, bundle: nil)
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        let web = WKWebView(frame: .zero, configuration: config)
-        view = web
-        title = "TikTok"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
-        web.load(URLRequest(url: URL(string: "https://www.tiktok.com/login")!))
-    }
-
-    required init?(coder: NSCoder) { return nil }
-
-    @objc private func close() { dismiss(animated: true) }
 }

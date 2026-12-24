@@ -80,6 +80,7 @@ public func pawlyClipPreview(_ message: EngineMessage) -> String? {
 
 private final class ClipLinkCard: UIView {
     let cover = UIImageView()
+    private let disk = UIView()
     private let play = UIImageView(image: UIImage(systemName: "play.fill"))
     private let fetch = MetaDisposable()
     private let data = MetaDisposable()
@@ -112,7 +113,6 @@ private final class ClipLinkCard: UIView {
             |> deliverOnMainQueue).start(next: { [weak self] image in
                 guard let self, self.link == url, let image else { return }
                 self.cover.image = image
-                self.play.isHidden = true
             }))
             fetch.set(resources.fetchedResource(resource: resource).start())
             return
@@ -126,12 +126,17 @@ private final class ClipLinkCard: UIView {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = UIColor(red: 0.09, green: 0.13, blue: 0.19, alpha: 1)
-        layer.cornerRadius = 24
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.white.withAlphaComponent(0.25).cgColor
+        layer.cornerRadius = 20
         layer.cornerCurve = .continuous
         clipsToBounds = true
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
         addSubview(cover)
+        disk.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        disk.layer.cornerRadius = 23
+        addSubview(disk)
         play.tintColor = .white
         play.contentMode = .scaleAspectFit
         addSubview(play)
@@ -146,13 +151,13 @@ private final class ClipLinkCard: UIView {
 
     private func updateCover() {
         cover.image = PawlyGramClipCovers.image(for: link)
-        play.isHidden = cover.image != nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         cover.frame = bounds
-        play.frame = CGRect(x: bounds.midX - 16, y: bounds.midY - 16, width: 32, height: 32)
+        disk.frame = CGRect(x: bounds.midX - 23, y: bounds.midY - 23, width: 46, height: 46)
+        play.frame = CGRect(x: bounds.midX - 8, y: bounds.midY - 10, width: 20, height: 20)
     }
 }
 
@@ -322,7 +327,14 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
         let previousGlyphCount = self.textNode.textNode.cachedLayout?.attributedString?.length ?? 0
         
         return { [weak self] item, layoutConstants, _, _, _, _ in
-            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
+            let previewLink = pawlyClipPreview(EngineMessage(item.message))
+            let bareClip = previewLink.map { link -> Bool in
+                let text = item.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard text.hasPrefix(link) else { return false }
+                let suffix = text.dropFirst(link.count)
+                return suffix.isEmpty || ((suffix.first == "?" || suffix.first == "#") && !suffix.contains(where: { $0.isWhitespace }))
+            } ?? false
+            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: bareClip ? .always : .never, forceFullCorners: bareClip, forceAlignment: .none)
             
             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 var topInset: CGFloat = 0.0
@@ -447,14 +459,14 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 }
                 if displayStatus {
                     if incoming {
-                        statusType = .BubbleIncoming
+                        statusType = bareClip ? .ImageIncoming : .BubbleIncoming
                     } else {
                         if message.flags.contains(.Failed) {
-                            statusType = .BubbleOutgoing(.Failed)
+                            statusType = bareClip ? .ImageOutgoing(.Failed) : .BubbleOutgoing(.Failed)
                         } else if (message.flags.isSending && !message.isSentOrAcknowledged) || item.attributes.updatingMedia != nil {
-                            statusType = .BubbleOutgoing(.Sending)
+                            statusType = bareClip ? .ImageOutgoing(.Sending) : .BubbleOutgoing(.Sending)
                         } else {
-                            statusType = .BubbleOutgoing(.Sent(read: item.read))
+                            statusType = bareClip ? .ImageOutgoing(.Sent(read: item.read)) : .BubbleOutgoing(.Sent(read: item.read))
                         }
                     }
                 } else {
@@ -786,7 +798,6 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 let hadLiveDraft = previousItem?.message.attributes.contains(where: { ($0 as? TypingDraftMessageAttribute)?.isStopped == false }) ?? false
                 
                 let textInsets = UIEdgeInsets(top: 2.0, left: 2.0, bottom: 5.0, right: 2.0)
-                let previewLink = pawlyClipPreview(EngineMessage(item.message))
                 var displayedText = attributedText
                 var imageOnly = false
                 if let previewLink {
@@ -858,7 +869,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     }
                     
                     let dateLayoutInput: ChatMessageDateAndStatusNode.LayoutInput
-                    dateLayoutInput = .trailingContent(contentWidth: trailingWidthToMeasure, reactionSettings: ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions), preferAdditionalInset: false))
+                    dateLayoutInput = bareClip ? .standalone(reactionSettings: nil) : .trailingContent(contentWidth: trailingWidthToMeasure, reactionSettings: ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions), preferAdditionalInset: false))
                     
                     statusSuggestedWidthAndContinue = statusLayout(ChatMessageDateAndStatusNode.Arguments(
                         context: item.context,
@@ -905,7 +916,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 if let statusSuggestedWidthAndContinue = statusSuggestedWidthAndContinue, !hasDraft {
                     suggestedBoundingWidth = max(suggestedBoundingWidth, statusSuggestedWidthAndContinue.0)
                 }
-                let sideInsets = layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
+                let sideInsets: CGFloat = bareClip ? 0 : layoutConstants.text.bubbleInsets.left + layoutConstants.text.bubbleInsets.right
                 if previewLink != nil { suggestedBoundingWidth = max(suggestedBoundingWidth, cardWidth) }
                 suggestedBoundingWidth += sideInsets
                 
@@ -924,13 +935,16 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                     boundingSize.height += topInset + bottomInset + previewHeight
                     if previewLink != nil { boundingSize.width = max(boundingSize.width, min(suggestedBoundingWidth, boundingWidth)) }
                     
+                    if bareClip {
+                        boundingSize = CGSize(width: min(cardWidth, boundingWidth), height: ceil(min(cardWidth, boundingWidth) * 4 / 3))
+                    }
                     return (boundingSize, { [weak self] animation, synchronousLoads, itemApply in
                         if let strongSelf = self {
                             strongSelf.item = item
                             if let previewLink {
                                 let card = strongSelf.clipCard ?? ClipLinkCard(frame: .zero)
                                 card.configure(previewLink, item: item)
-                                card.frame = CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + (imageOnly ? 0 : 5), width: min(cardWidth, max(0, boundingSize.width - sideInsets)), height: previewHeight - (imageOnly ? 4 : 9))
+                                card.frame = bareClip ? CGRect(origin: .zero, size: boundingSize) : CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + (imageOnly ? 0 : 5), width: min(cardWidth, max(0, boundingSize.width - sideInsets)), height: previewHeight - (imageOnly ? 4 : 9))
                                 if card.superview == nil { strongSelf.view.addSubview(card) }
                                 strongSelf.clipCard = card
                             } else {
@@ -1069,7 +1083,12 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                             
                             if let statusSizeAndApply {
                                 let statusNode = statusSizeAndApply.1(strongSelf.statusNode == nil ? .None : animation)
-                                let statusFrame = CGRect(origin: CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + previewHeight), size: statusSizeAndApply.0)
+                                let statusSize = statusSizeAndApply.0
+                                let statusOrigin = bareClip
+                                    ? CGPoint(x: max(0, boundingSize.width - statusSize.width - 7), y: boundingSize.height - statusSize.height - 6)
+                                    : CGPoint(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + previewHeight)
+                                let statusFrame = CGRect(origin: statusOrigin, size: statusSize)
+                                statusNode.layer.zPosition = bareClip ? 1 : 0
                                 
                                 if strongSelf.statusNode !== statusNode {
                                     strongSelf.statusNode?.removeFromSupernode()

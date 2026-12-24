@@ -547,13 +547,16 @@ public extension TelegramEngine {
         }
         
         /// Reply to the discussion group root returned by fetchChannelReplyThreadMessage.
-        public func sendSilentChannelComment(replyTo root: EngineMessage.Id, text: String) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
-            var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: root)
+        public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, text: String) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            if let target, target.peerId != root.peerId || target.namespace != root.namespace || target.id <= 0 {
+                return .fail(StandaloneSendMessagesError(peerId: root.peerId, reason: nil))
+            }
+            var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: target ?? root)
             message.isSilent = true
             return standaloneSendEnqueueMessages(
                 accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
                 stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
-                peerId: root.peerId, threadId: nil, messages: [message]
+                peerId: root.peerId, threadId: target == nil ? nil : Int64(root.id), messages: [message]
             )
         }
 

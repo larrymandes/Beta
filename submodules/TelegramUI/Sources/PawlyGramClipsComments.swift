@@ -9,6 +9,17 @@ private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
     private let author = UILabel()
     private let body = UILabel()
+    private let reply = UIButton(type: .system)
+    private let heart = UIButton(type: .system)
+    private let profile = UIButton(type: .custom)
+    var onProfile: (() -> Void)?
+    var onReply: (() -> Void)?
+    var onLike: (() -> Void)?
+
+    @objc private func openProfile() { onProfile?() }
+    @objc private func replyTapped() { onReply?() }
+    @objc private func likeTapped() { onLike?() }
+
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -17,28 +28,71 @@ private final class ClipCommentCell: UITableViewCell {
         author.font = .systemFont(ofSize: 13, weight: .semibold)
         body.font = .systemFont(ofSize: 16)
         body.numberOfLines = 0
-        let text = UIStackView(arrangedSubviews: [author, body])
+        body.textColor = .white
+        reply.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        reply.contentHorizontalAlignment = .left
+        reply.setTitleColor(.lightGray, for: .normal)
+        reply.addTarget(self, action: #selector(replyTapped), for: .touchUpInside)
+        heart.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        heart.titleLabel?.adjustsFontSizeToFitWidth = true
+        heart.addTarget(self, action: #selector(likeTapped), for: .touchUpInside)
+        profile.addTarget(self, action: #selector(openProfile), for: .touchUpInside)
+        let text = UIStackView(arrangedSubviews: [author, body, reply])
         text.axis = .vertical
         text.spacing = 3
         text.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(text)
         contentView.addSubview(avatar.view)
+        for button in [heart, profile] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(button)
+        }
         NSLayoutConstraint.activate([
             text.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 9),
             text.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -9),
             text.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 56),
-            text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12)
+            text.trailingAnchor.constraint(equalTo: heart.leadingAnchor, constant: -4),
+            heart.widthAnchor.constraint(equalToConstant: 65),
+            heart.heightAnchor.constraint(equalToConstant: 44),
+            heart.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            heart.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            profile.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            profile.trailingAnchor.constraint(equalTo: author.trailingAnchor),
+            profile.topAnchor.constraint(equalTo: contentView.topAnchor),
+            profile.bottomAnchor.constraint(equalTo: author.bottomAnchor, constant: 2)
         ])
     }
 
     required init?(coder: NSCoder) { return nil }
 
-    func display(context: AccountContext, peer: EnginePeer?, name: String, text: String, own: Bool) {
+    func showHeart(_ value: ClipHeart) {
+        heart.tintColor = value.liked ? .systemPink : .lightGray
+        heart.setImage(UIImage(systemName: value.liked ? "heart.fill" : "heart"), for: .normal)
+        heart.setTitle(value.count > 0 ? " " + String(value.count) : nil, for: .normal)
+        heart.accessibilityValue = String(value.count)
+        heart.accessibilityTraits = value.liked ? [.button, .selected] : .button
+    }
+
+    func display(context: AccountContext, peer: EnginePeer?, name: String, text: String, own: Bool, russian: Bool, value: ClipHeart?) {
+        onProfile = nil
+        onReply = nil
+        onLike = nil
+        reply.isHidden = value == nil
+        heart.isHidden = value == nil
+        profile.isHidden = peer == nil
+        profile.accessibilityLabel = name
+        reply.setTitle(russian ? "Ответить" : "Reply", for: .normal)
+        heart.accessibilityLabel = russian ? "Нравится" : "Like"
+        if let value { showHeart(value) }
         author.text = name
         author.textColor = own ? .systemBlue : .secondaryLabel
         body.text = text
         let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
         avatar.frame = CGRect(x: 10, y: 10, width: 36, height: 36)
+        avatar.view.isUserInteractionEnabled = true
+        if avatar.view.gestureRecognizers?.isEmpty != false {
+            avatar.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openProfile)))
+        }
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: 36, height: 36))
     }
 }
@@ -47,6 +101,11 @@ private final class ClipCommentCell: UITableViewCell {
 // returned by Telegram, never to the channel or the group's general chat.
 final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
     private let context: AccountContext
+    private let hearts: ClipHeartWriter
+    private var reactions: [EngineMessage.Id: ClipHeart] = [:]
+    private var replyTarget: EngineMessage.Id?
+    private let replying = UIButton(type: .system)
+    var openProfile: ((EnginePeer) -> Void)?
     private let postId: EngineMessage.Id
     private let russian: Bool
     private let table = UITableView(frame: .zero, style: .plain)
@@ -69,8 +128,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var retryPage = false
     var updatedCount: ((Int) -> Void)?
 
-    init(context: AccountContext, postId: EngineMessage.Id, count: Int, russian: Bool) {
+    init(context: AccountContext, hearts: ClipHeartWriter, postId: EngineMessage.Id, count: Int, russian: Bool) {
         self.context = context
+        self.hearts = hearts
         self.postId = postId
         self.total = count
         self.russian = russian
@@ -93,7 +153,14 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = .black
+        table.backgroundColor = .black
+        replying.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        replying.titleLabel?.lineBreakMode = .byTruncatingTail
+        replying.contentHorizontalAlignment = .left
+        replying.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        replying.addTarget(self, action: #selector(cancelReply), for: .touchUpInside)
+        replying.isHidden = true
         table.register(ClipCommentCell.self, forCellReuseIdentifier: "Comment")
         table.dataSource = self
         table.delegate = self
@@ -128,7 +195,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let compose = UIStackView(arrangedSubviews: [entry, send])
         compose.alignment = .center
         compose.spacing = 8
-        let stack = UIStackView(arrangedSubviews: [table, feedback, compose])
+        let stack = UIStackView(arrangedSubviews: [table, feedback, replying, compose])
         stack.axis = .vertical
         stack.spacing = 6
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -212,6 +279,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
             let batch = messages.filter { $0.id.peerId == root.peerId && $0.id != root && !self.deleted.contains($0.id) }
             let firstPage = before == 0
+            if firstPage { self.reactions = self.reactions.filter { self.hearts.busy($0.key) } }
+            for message in batch where !self.hearts.busy(message.id) {
+                self.reactions[message.id] = ClipHeart(message)
+            }
             let previous = firstPage ? [] : self.rows
             let ids = Set(previous.map { $0.id })
             let additions = batch.filter { !ids.contains($0.id) }
@@ -227,11 +298,46 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }))
     }
 
+    @objc private func cancelReply() {
+        replyTarget = nil
+        replying.isHidden = true
+    }
+
+    private func beginReply(_ message: EngineMessage, name: String) {
+        guard !posting, message.id.peerId == root?.peerId, rows.contains(where: { $0.id == message.id }) else { return }
+        replyTarget = message.id
+        replying.setTitle(tr("  Ответ для ", "  Replying to ") + name, for: .normal)
+        replying.isHidden = false
+        entry.becomeFirstResponder()
+    }
+
+    private func like(_ message: EngineMessage, cell: ClipCommentCell) {
+        let id = message.id
+        guard id.peerId == root?.peerId, rows.contains(where: { $0.id == id }) else { return }
+        var state = reactions[id] ?? ClipHeart(message)
+        state.liked.toggle()
+        state.count = max(0, state.count + (state.liked ? 1 : -1))
+        reactions[id] = state
+        cell.showHeart(state)
+        hearts.set(state.liked, id: id) { [weak self] result in
+            guard let self, !self.deleted.contains(id) else { return }
+            let actual = result ?? ClipHeart(message)
+            self.reactions[id] = actual
+            for index in self.table.indexPathsForVisibleRows ?? [] where self.row(at: index)?.id == id {
+                (self.table.cellForRow(at: index) as? ClipCommentCell)?.showHeart(actual)
+            }
+            if result == nil || actual.liked != state.liked {
+                self.show(self.tr("Telegram не подтвердил реакцию", "Telegram did not confirm the reaction"))
+            }
+        }
+    }
+
     private var draft: String {
         (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     @objc private func updateSend() {
+        replying.isEnabled = !posting
         entry.isEnabled = !posting
         send.isEnabled = root != nil && !posting && !draft.isEmpty
         send.alpha = send.isEnabled ? 1 : 0.45
@@ -265,11 +371,12 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let nextTotal = total + 1
         // The network send must survive dismissal of the sheet. No automatic
         // resubmission on refresh, and only the server's .done counts as sent.
-        let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, text: text)
+        let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, target: replyTarget, text: text)
         |> deliverOnMainQueue).start(next: { [weak self] event in
             guard case .done = event else { return }
             onCount?(nextTotal)
             guard let self else { return }
+            self.cancelReply()
             self.total = nextTotal
             self.posting = false
             self.updateSend()
@@ -300,10 +407,24 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             let peer = message.author
             let own = peer?.id == context.account.peerId
             let name = peer?.debugDisplayTitle ?? tr("Пользователь", "User")
-            cell.display(context: context, peer: peer, name: name + (own ? tr(" · Вы", " · You") : ""),
-                text: message.text.isEmpty ? tr("Вложение", "Attachment") : message.text, own: own)
+            var title = name + (own ? tr(" · Вы", " · You") : "")
+            if let parent = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first?.messageId, parent != root {
+                let to = rows.first(where: { $0.id == parent })?.author?.debugDisplayTitle
+                title += " → " + (to ?? tr("Комментарий", "Comment"))
+            }
+            cell.display(context: context, peer: peer, name: title,
+                text: message.text.isEmpty ? tr("Вложение", "Attachment") : message.text, own: own, russian: russian,
+                value: reactions[message.id] ?? ClipHeart(message))
+            cell.onProfile = { [weak self] in
+                guard let self, let peer, let open = self.openProfile else { return }
+                self.dismiss(animated: true) { open(peer) }
+            }
+            cell.onReply = { [weak self] in self?.beginReply(message, name: name) }
+            cell.onLike = { [weak self, weak cell] in
+                if let cell { self?.like(message, cell: cell) }
+            }
         } else {
-            cell.display(context: context, peer: nil, name: tr("Вы", "You"), text: pendingText ?? "", own: true)
+            cell.display(context: context, peer: nil, name: tr("Вы", "You"), text: pendingText ?? "", own: true, russian: russian, value: nil)
         }
         return cell
     }
@@ -319,6 +440,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
               let root, message.id.peerId == root.peerId, message.id != root else { return nil }
         let action = UIContextualAction(style: .destructive, title: tr("Удалить", "Delete")) { [weak self] _, _, done in
             guard let self, !self.posting, self.rows.contains(where: { $0.id == message.id }) else { done(false); return }
+            if self.replyTarget == message.id { self.cancelReply() }
             self.deleted.insert(message.id)
             self.rows.removeAll(where: { $0.id == message.id })
             self.total = max(0, self.total - 1)

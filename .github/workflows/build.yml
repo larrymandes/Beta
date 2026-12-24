@@ -113,6 +113,14 @@ jobs:
           precondition(PawlyGramClip.postURL("https://foo@www.tiktok.com/@sample/video/1234567890123456789") == nil)
           precondition(PawlyGramClip.firstPost(in: "Link https://vm.tiktok.com/AbC123/ today")?.host == "vm.tiktok.com")
           precondition(PawlyGramClip.firstPost(in: "https://tiktok.com.invalid/@sample/video/1234567890123456789") == nil)
+          let tags = "🐶 #клипы и #Paw_2 не#тег" as NSString
+          precondition(PawlyGramClip.hashtags(in: tags as String).map { tags.substring(with: $0) } == ["#клипы", "#Paw_2"])
+          let short = URL(string: "https://vm.tiktok.com/AbC123/")!
+          let other = URL(string: "https://vm.tiktok.com/Another/")!
+          precondition(items[0].matches(channelLink: short, sharedLink: short, knownId: nil))
+          precondition(items[0].matches(channelLink: short, sharedLink: items[0].link, knownId: items[0].id))
+          precondition(!items[0].matches(channelLink: short, sharedLink: other, knownId: nil))
+          precondition(!items[0].matches(channelLink: short, sharedLink: short, knownId: "9999999999999999999"))
           let slide = #"{"imageURL":{"urlList":["https://p16-common-sign.tiktokcdn-eu.com/test.jpg"]}}"#
           for n in 1...2 {
               let slides = Array(repeating: slide, count: n).joined(separator: ",")

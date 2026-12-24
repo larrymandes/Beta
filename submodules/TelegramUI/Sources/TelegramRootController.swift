@@ -232,7 +232,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             chatListController.tabBarItem.accessibilityValue = sharedContext.switchingData.chatListBadgeAccessibilityValue
         }
         let callListController = CallListController(context: self.context, mode: .tab)
-        // Created even when hidden, like the calls tab: `updateRootControllers` shows and hides it.
+        // Keep the controllers available for non-tab entry points.
         let newsController = NewsScreen(context: self.context)
         
         var controllers: [ViewController] = []
@@ -241,16 +241,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         contactsController.switchToChatsController = {  [weak self] in
             self?.openChatsController(activateSearch: false)
         }
-        if !showNewsTab {
-            controllers.append(contactsController)
-        }
-        
-        if showCallsTab {
-            controllers.append(callListController)
-        }
-        if showNewsTab {
-            controllers.append(newsController)
-        }
+        controllers.append(contactsController)
         let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
@@ -266,6 +257,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             let params = ShareControllerParams(subject: .url(url.absoluteString))
             let screen = self.context.sharedContext.makeShareScreen(context: self.context, params: params)
             clipsController.present(screen, in: .window(.root))
+        }
+        clipsController.openProfile = { [weak self] peer in
+            guard let self else { return }
+            let screen = PeerInfoScreenImpl(context: self.context, updatedPresentationData: nil, peerId: peer.id, avatarInitiallyExpanded: false, isOpenedFromChat: false, reactionSourceMessageId: nil, callMessages: [], isSettings: false)
+            self.pushViewController(screen)
         }
         clipsController.openChats = { [weak self] in
             self?.openChatsController(activateSearch: false)
@@ -327,15 +323,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             return
         }
         var controllers: [ViewController] = []
-        if !showNewsTab {
-            controllers.append(self.contactsController!)
-        }
-        if showCallsTab {
-            controllers.append(self.callListController!)
-        }
-        if showNewsTab, let newsController = self.newsController {
-            controllers.append(newsController)
-        }
+        controllers.append(self.contactsController!)
         if let clipsController = self.clipsController {
             controllers.append(clipsController)
         }

@@ -4,7 +4,7 @@ import TelegramCore
 import Display
 import AsyncDisplayKit
 import SafariServices
-import WebKit
+import ContentReportScreen
 import SwiftSignalKit
 
 private final class ClipsOverlayWindow: UIWindow {
@@ -38,6 +38,9 @@ final class PawlyGramClipsController: ViewController {
     private var miniDragging = false
     private let captionScroll = UIScrollView()
     private var expanded = false
+    var openProfile: ((EnginePeer) -> Void)?
+    private let reportRequest = MetaDisposable()
+    private var likeIcon: UIImageView?
     private var likeButton: UIButton?
     private var lastRendered: String?
     private var lastPostId: Int32?
@@ -140,6 +143,7 @@ final class PawlyGramClipsController: ViewController {
 
     deinit {
         audioLease?.dispose()
+        reportRequest.dispose()
         avatarTask?.cancel()
         overlay?.isHidden = true
         player.removeFromSuperview()
@@ -198,6 +202,7 @@ final class PawlyGramClipsController: ViewController {
             icon.frame = CGRect(x: (46 - side) / 2, y: (number == 3 ? 23 : 21) - side / 2, width: side, height: side)
             button.addSubview(icon)
             if number == 0 {
+                likeIcon = icon
                 likeButton = button
                 button.addTarget(self, action: #selector(likeClip), for: .touchUpInside)
             } else if number == 1 {
@@ -206,6 +211,7 @@ final class PawlyGramClipsController: ViewController {
                 button.addTarget(self, action: #selector(shareClip), for: .touchUpInside)
             } else {
                 button.showsMenuAsPrimaryAction = true
+                if #available(iOS 16.0, *) { button.preferredMenuElementOrder = .fixed }
             }
             buttons.append(button)
             rail.contentView.addSubview(button)
@@ -289,13 +295,19 @@ final class PawlyGramClipsController: ViewController {
         let w = info.bounds.width
         guard w > 140 else { return }
         let titleWidth = w - 46
+        let reserved = tabs.frame.maxY + rail.frame.height + 70
         caption.numberOfLines = expanded ? 0 : 2
         let actual = ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
-        let h = min(expanded ? min(300, infoBottom * 0.45) : 40, actual)
+        let h = min(expanded ? min(300, max(64, infoBottom - reserved - 28)) : 40, actual)
         let y: CGFloat = 0
         let extra: CGFloat = !expanded || metadata.text?.isEmpty != false ? 0 : 24
         let height = y + h + 46 + extra
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height, width: w, height: height)
+        let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
+        shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
+                        UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
+                        UIColor.black.withAlphaComponent(expanded ? 0.96 : 0.82).cgColor]
+        shade.locations = expanded ? [0, NSNumber(value: max(0.16, fade - 0.19)), NSNumber(value: fade), 1] : [0, 0.21, 0.59, 1]
         metadata.frame = CGRect(x: 0, y: y+h+50, width: w, height: 18)
         metadata.isHidden = extra == 0
         rail.frame.origin.y = max(tabs.frame.maxY+6, info.frame.minY-rail.frame.height-12)
@@ -431,7 +443,11 @@ final class PawlyGramClipsController: ViewController {
         preload()
         nameLabel.text = clip.author
         audience.text = clip.followers.map { compact($0) + tr(" подп.", " followers") } ?? "@\(clip.handle)"
-        caption.text = clip.caption
+        let description = NSMutableAttributedString(string: clip.caption, attributes: [.font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.white])
+        for range in PawlyGramClip.hashtags(in: clip.caption) {
+            description.addAttributes([.font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor(white: 0.86, alpha: 1)], range: range)
+        }
+        caption.attributedText = description
         var parts: [String] = []
         if let views = clip.views { parts.append(compact(views) + tr(" просм.", " views")) }
         if let date = clip.posted {
@@ -473,6 +489,11 @@ final class PawlyGramClipsController: ViewController {
     }
 
     var returnToClips: (() -> Void)?
+
+    override func tabBarSwipeAllowedDirections(at point: CGPoint) -> InteractiveTransitionGestureRecognizerDirections {
+        if player.hasSlides && !mini { return [] }
+        return super.tabBarSwipeAllowedDirections(at: point)
+    }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: player.superview)
@@ -611,10 +632,10 @@ final class PawlyGramClipsController: ViewController {
         let liked = feed.liked(clip)
         likeButton?.tintColor = liked ? .systemPink : .white
         likeButton?.isSelected = liked
-        for button in buttons.prefix(2) {
-            button.isEnabled = clip.channelId != nil
-            button.alpha = button.isEnabled ? 1 : 0.45
-        }
+        likeIcon?.tintColor = liked ? .systemPink : .white
+        buttons[1].isEnabled = clip.channelId != nil
+        buttons[1].alpha = buttons[1].isEnabled ? 1 : 0.45
+        likeButton?.accessibilityHint = clip.channelId == nil ? tr("Сохранится на устройстве", "Saved on this device") : nil
         let values = [clip.counts[0], feed.comments(clip), clip.counts[2]]
         for (i, value) in values.enumerated() {
             counters[i].text = value.map { compact($0) } ?? "–"
@@ -622,20 +643,29 @@ final class PawlyGramClipsController: ViewController {
         }
     }
 
-    private func notice(_ text: String) {
+    private func notice(_ text: String, symbol: String? = nil) {
         toast?.removeFromSuperview()
         let label = UILabel()
         label.numberOfLines = 0
-        label.text = text
+        if let symbol, let icon = UIImage(systemName: symbol) {
+            let attachment = NSTextAttachment()
+            attachment.image = icon.withTintColor(.white, renderingMode: .alwaysOriginal)
+            attachment.bounds = CGRect(x: 0, y: -4, width: 20, height: 20)
+            let line = NSMutableAttributedString(attachment: attachment)
+            line.append(NSAttributedString(string: "   " + text))
+            label.attributedText = line
+        } else {
+            label.text = text
+        }
         label.font = .systemFont(ofSize: 14, weight: .semibold)
         label.textColor = .white
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.82)
-        label.layer.cornerRadius = 16
+        label.backgroundColor = UIColor(white: 0.12, alpha: 0.97)
+        label.layer.cornerRadius = 21
         label.clipsToBounds = true
         label.textAlignment = .center
         let width = max(120, view.bounds.width - 64)
-        let height = label.sizeThatFits(CGSize(width: width - 18, height: 120)).height + 22
-        label.frame = CGRect(x: 32, y: tabs.frame.maxY + 12, width: width, height: height)
+        let height = label.sizeThatFits(CGSize(width: width - 18, height: 120)).height + 26
+        label.frame = CGRect(x: 32, y: max(tabs.frame.maxY, infoBottom - height), width: width, height: height)
         view.addSubview(label)
         toast = label
         DispatchQueue.main.asyncAfter(deadline: .now()+3) { [weak label] in label?.removeFromSuperview() }
@@ -643,17 +673,33 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func likeClip() {
         guard let clip = current else { return }
+        let adding = !feed.liked(clip)
         feed.toggle(clip)
+        guard current?.id == clip.id else { return }
+        let bounce = CAKeyframeAnimation(keyPath: "transform.scale")
+        bounce.values = adding ? [0.76, 1.46, 0.91, 1.1, 1.0] : [1.0, 0.73, 1.0]
+        bounce.duration = adding ? 0.38 : 0.18
+        likeIcon?.layer.add(bounce, forKey: "heartBounce")
+        if adding { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
     }
 
     @objc private func comments() {
         guard let clip = current, let id = feed.messageId(clip) else { return }
         guard !mini, presentedViewController == nil else { return }
-        let comments = PawlyGramClipComments(context: context, postId: id, count: feed.comments(clip) ?? 0, russian: russian)
+        let comments = PawlyGramClipComments(context: context, hearts: feed.hearts, postId: id, count: feed.comments(clip) ?? 0, russian: russian)
+        comments.openProfile = openProfile
         comments.updatedCount = { [weak self] total in
             self?.feed.updateComments(id: id, count: total)
         }
         let panel = UINavigationController(rootViewController: comments)
+        panel.overrideUserInterfaceStyle = .dark
+        panel.view.backgroundColor = .black
+        let bar = UINavigationBarAppearance()
+        bar.configureWithOpaqueBackground()
+        bar.backgroundColor = .black
+        bar.titleTextAttributes = [.foregroundColor: UIColor.white]
+        panel.navigationBar.standardAppearance = bar
+        panel.navigationBar.scrollEdgeAppearance = bar
         panel.modalPresentationStyle = .pageSheet
         if let sheet = panel.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
@@ -664,29 +710,65 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func shareClip() {
-        guard let link = current?.link else { return }
-        shareLink?(link)
+        guard let clip = current else { return }
+        shareLink?(feed.shareURL(clip))
+    }
+
+    private func mark(_ positive: Bool) {
+        guard let clip = current else { return }
+        let key = "PawlyGram.Clips.interest." + String(describing: context.account.id)
+        var marks = UserDefaults.standard.stringArray(forKey: key) ?? []
+        marks.removeAll { $0 == "+" + clip.id || $0 == "-" + clip.id }
+        marks.insert((positive ? "+" : "-") + clip.id, at: 0)
+        UserDefaults.standard.set(Array(marks.prefix(1000)), forKey: key)
+        notice(positive ? tr("Отмечено как интересное", "Marked as interesting") : tr("Отмечено как неинтересное", "Marked as not interested"),
+               symbol: positive ? "hand.thumbsup" : "hand.thumbsdown")
+    }
+
+    private func reportClip() {
+        guard let clip = current else { return }
+        guard let id = feed.messageId(clip) else {
+            let alert = UIAlertController(title: tr("Пожаловаться", "Report"), message: tr("У этого клипа нет поста в канале. Откройте оригинал и выберите «Пожаловаться» в TikTok.", "No channel post was found. Open the original and choose Report in TikTok."), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: tr("Открыть TikTok", "Open TikTok"), style: .default) { [weak self] _ in
+                self?.present(SFSafariViewController(url: clip.link), animated: true)
+            })
+            alert.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
+            present(alert, animated: true)
+            return
+        }
+        let subject = ReportContentSubject.messages([id])
+        reportRequest.set((context.engine.messages.reportContent(subject: subject, option: nil, message: nil)
+        |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, self.showing, self.current?.channelId == id.id else { return }
+            switch result {
+            case let .options(title, options):
+                let screen = ContentReportScreen(context: self.context, subject: subject, title: title, options: options, forceDark: true, completed: {}, requestSelectMessages: nil)
+                self.present(screen, in: .window(.root))
+            case .reported:
+                self.notice(self.tr("Жалоба отправлена", "Report sent"))
+            case .addComment:
+                self.notice(self.tr("Откройте пост в канале для жалобы", "Report this post in the channel"))
+            }
+        }, error: { [weak self] _ in
+            guard let self else { return }
+            self.notice(self.tr("Не удалось открыть форму жалобы", "Could not open the report form"))
+        }))
     }
 
     private func menu() -> UIMenu {
-        return UIMenu(children: [
+        let share = UIMenu(options: .displayInline, children: [
             UIAction(title: tr("Поделиться", "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.shareClip() },
             UIAction(title: tr("Скопировать ссылку", "Copy Link"), image: UIImage(systemName: "link")) { [weak self] _ in
-                if let url = self?.current?.link { UIPasteboard.general.url = url }
+                if let self, let clip = self.current { UIPasteboard.general.url = self.feed.shareURL(clip) }
             },
-            UIAction(title: tr("Смотреть поверх чатов", "Watch over chats"), image: UIImage(systemName: "pip.enter")) { [weak self] _ in self?.watchInChats() },
-            UIAction(title: tr("Обновить", "Refresh"), image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.refresh() },
-            UIAction(title: tr("Аккаунт TikTok", "TikTok account"), image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
-                guard let self else { return }
-                self.present(UINavigationController(rootViewController: ClipAccountController(store: self.feed.store)), animated: true)
-            },
-            UIAction(title: tr("Выйти из TikTok", "Sign out of TikTok"), image: UIImage(systemName: "person.crop.circle.badge.minus"), attributes: .destructive) { [weak self] _ in
-                self?.feed.store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast, completionHandler: {})
-            },
-            UIAction(title: tr("Открыть в TikTok", "Open in TikTok"), image: UIImage(systemName: "safari")) { [weak self] _ in
-                if let url = self?.current?.link { self?.present(SFSafariViewController(url: url), animated: true) }
-            }
+            UIAction(title: tr("Смотреть поверх чатов", "Watch in Chats"), image: UIImage(systemName: "pip.enter")) { [weak self] _ in self?.watchInChats() }
         ])
+        let feedback = UIMenu(options: .displayInline, children: [
+            UIAction(title: tr("Интересно", "Interesting"), image: UIImage(systemName: "hand.thumbsup")) { [weak self] _ in self?.mark(true) },
+            UIAction(title: tr("Неинтересно", "Not Interested"), image: UIImage(systemName: "hand.thumbsdown")) { [weak self] _ in self?.mark(false) }
+        ])
+        let report = UIAction(title: tr("Пожаловаться", "Report"), image: UIImage(systemName: "exclamationmark.circle")) { [weak self] _ in self?.reportClip() }
+        return UIMenu(children: [share, feedback, UIMenu(options: .displayInline, children: [report])])
     }
 
     private func watchInChats() {
