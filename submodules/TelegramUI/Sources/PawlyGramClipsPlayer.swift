@@ -41,9 +41,6 @@ final class PawlyGramClipsPlayer: UIView {
     private var spares: [String: ClipPlayback] = [:]
     private let image = UIImageView()
     private let dots = UIPageControl()
-    var photoFooterHeight: CGFloat = 234 {
-        didSet { if oldValue != photoFooterHeight { setNeedsLayout() } }
-    }
     private let cache = NSCache<NSURL, UIImage>()
     private var requests: [URL: URLSessionDataTask] = [:]
     private var gallery: PawlyGramClip?
@@ -105,7 +102,7 @@ final class PawlyGramClipsPlayer: UIView {
         surface?.frame = bounds
         CATransaction.commit()
         image.frame = bounds
-        dots.frame = CGRect(x: 0, y: max(0, bounds.height - (bounds.width < 200 ? 34 : photoFooterHeight)), width: bounds.width, height: 28)
+        dots.frame = CGRect(x: 0, y: max(0, bounds.height - (bounds.width < 200 ? 34 : 234)), width: bounds.width, height: 28)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 10, dy: 8)
         let side: CGFloat = bounds.width < 200 ? 46 : 78

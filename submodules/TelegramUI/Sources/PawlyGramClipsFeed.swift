@@ -4,23 +4,6 @@ import Foundation
 struct PawlyGramClip {
     let media: URL
     let photos: [URL]
-    let soundCredit: String?
-
-    private static func photoCredit(_ music: [String: Any]?) -> String? {
-        guard let music else { return nil }
-        var fields: [String] = []
-        for key in ["title", "authorName"] {
-            guard let raw = music[key] as? String else { continue }
-            let value = raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            if !value.isEmpty && !fields.contains(value) { fields.append(value) }
-        }
-        guard !fields.isEmpty else { return nil }
-        let seconds = (music["duration"] as? Int) ?? (music["duration"] as? String).flatMap { Int($0) }
-        if let seconds, (1...86400).contains(seconds) {
-            fields.append(String(format: "%d:%02d", seconds / 60, seconds % 60))
-        }
-        return fields.joined(separator: " · ")
-    }
     var channelId: Int32?
     var source: URL?
 
@@ -101,13 +84,11 @@ struct PawlyGramClip {
                 return list.compactMap { Self.mediaURL($0) }.first
             }
             guard slides.count == images.count, let first = slides.first else { return nil }
-            self.soundCredit = Self.photoCredit(post["music"] as? [String: Any])
             self.photos = slides
             self.media = first
             self.cover = first
         } else {
             guard let video = post["video"] as? [String: Any], let media = Self.mediaURL(video["playAddr"]) else { return nil }
-            self.soundCredit = nil
             self.photos = []
             self.media = media
             self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
