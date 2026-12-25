@@ -1431,7 +1431,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             cell.textLabel?.numberOfLines = 1
             cell.textLabel?.textAlignment = .left
             return cell
-        case let .pending:
+        case .pending:
             let cell = tableView.dequeueReusableCell(withIdentifier: "Comment", for: indexPath) as? ClipCommentCell ?? ClipCommentCell(style: .default, reuseIdentifier: "Comment")
             let width = tableView.bounds.width > 0.0 ? tableView.bounds.width : view.bounds.width
             let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: 0, showHeart: false)
