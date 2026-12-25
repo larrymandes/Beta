@@ -89,12 +89,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     private var clipsController: PawlyGramClipsController?
     static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
 
-    func showTikTokPost(_ url: URL) -> Bool {
+    func showTikTokPost(_ url: URL, sender: EnginePeer.Id? = nil) -> Bool {
         guard let clipsController = self.clipsController, let tabs = self.rootTabController,
               let index = tabs.controllers.firstIndex(where: { $0 === clipsController }) else { return false }
         self.popToRoot(animated: false)
         tabs.selectedIndex = index
-        clipsController.openPost(url)
+        clipsController.openPost(url, sender: sender)
         return true
     }
     

@@ -7,12 +7,15 @@ import AsyncDisplayKit
 import SafariServices
 import ContentReportScreen
 import SwiftSignalKit
+import AvatarNode
 
 private final class ClipsOverlayWindow: UIWindow {
-    weak var video: UIView?
+    weak var stage: UIView?
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let video, !isHidden, !video.isHidden else { return nil }
-        return video.hitTest(video.convert(point, from: self), with: event)
+        guard let stage, !isHidden, !stage.isHidden else { return nil }
+        let local = stage.convert(point, from: self)
+        guard stage.bounds.contains(local) else { return nil }
+        return stage.hitTest(local, with: event)
     }
 }
 
@@ -28,37 +31,66 @@ private final class ClipGestures: NSObject, UIGestureRecognizerDelegate {
 }
 
 final class PawlyGramClipsController: ViewController {
+    private enum PanMode {
+        case undecided
+        case page
+        case photo
+        case move
+        case ignored
+    }
+
     private let feed: PawlyGramClipsFeed
     var takeAudio: ((@escaping (Bool) -> Void) -> Disposable?)?
     private var audioLease: Disposable?
     private var audioGeneration = 0
+    private var audioPlayer: PawlyGramClipsPlayer?
     var shareLink: ((URL) -> Void)?
     private let gestureFilter = ClipGestures()
     private var overlay: ClipsOverlayWindow?
     private var miniOrigin = CGPoint.zero
-    private var miniDragging = false
+    private var mini = false
     private let captionScroll = UIScrollView()
     private var expanded = false
     var openProfile: ((EnginePeer) -> Void)?
     private let reportRequest = MetaDisposable()
+    private let senderDisposable = MetaDisposable()
+    private var senderId: EnginePeer.Id?
+    private var senderPeer: EnginePeer?
+    private var pendingOpen: (url: URL, sender: EnginePeer.Id?)?
+    private let senderAvatar = AvatarNode(font: .systemFont(ofSize: 12, weight: .medium))
+    private let senderLabel = UILabel()
     private var likeIcon: UIImageView?
     private var likeButton: UIButton?
     private var lastRendered: String?
     private var lastPostId: Int32?
     private var infoBottom: CGFloat = 0
     private var russian = false
-    private var horizontal = false
     private var preferences: PawlyGramClipsSettings
     private var icons: [UIImageView] = []
     private var dividers: [UIView] = []
     private var buttons: [UIButton] = []
-    private let edgeLoader = UIActivityIndicatorView(style: .medium)
     private let context: AccountContext
     private let speedTag = UILabel()
     private var boosting = false
-    private var postedLink: URL?
     private var toast: UILabel?
-    private let player = PawlyGramClipsPlayer(frame: .zero)
+    private let stage = UIView()
+    private var players: [PawlyGramClipsPlayer] = []
+    private var slotClips: [String?] = [nil, nil, nil]
+    private var stageLoading = false
+    private var pagingOffset: CGFloat = 0
+    private var pagingAnimator: UIViewPropertyAnimator?
+    private var pagingAnimationID = 0
+    private var panMode: PanMode = .undecided
+    private var panStartLocation = CGPoint.zero
+    private var panBaseOffset: CGFloat = 0
+    private var panRaw: CGFloat = 0
+    private var pullRaw: CGFloat = 0
+    private var refreshing = false
+    private let refreshPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let refreshIcon = UIImageView(image: UIImage(systemName: "arrow.down"))
+    private let refreshSpinner = UIActivityIndicatorView(style: .medium)
+    private let refreshLabel = UILabel()
+    private let edgeLoader = UIActivityIndicatorView(style: .medium)
     private let shade = CAGradientLayer()
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
     private let rail = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
@@ -74,22 +106,28 @@ final class PawlyGramClipsController: ViewController {
     private var avatarTask: URLSessionDataTask?
     private var index = 0
     private var showing = false
-    private var mini = false
     private var pendingNext = false
     private var current: PawlyGramClip? { feed.items.indices.contains(index) ? feed.items[index] : nil }
+    private var currentPlayer: PawlyGramClipsPlayer { players[1] }
     var openChats: (() -> Void)?
+    var returnToClips: (() -> Void)?
 
     private func tr(_ ru: String, _ en: String) -> String { russian ? ru : en }
 
     func setLanguage(_ language: String) {
         russian = language.lowercased().hasPrefix("ru")
-        player.russian = russian
+        for player in players { player.russian = russian }
         tabBarItem.title = tr("Клипы", "Clips")
         tabs.setTitle(tr("Для вас", "For you"), forSegmentAt: 0)
         tabs.setTitle(tr("Нравится", "Liked"), forSegmentAt: 1)
         let labels = russian ? ["Нравится", "Комментарии", "Поделиться", "Ещё"] : ["Like", "Comments", "Share", "More"]
         for (i, button) in buttons.enumerated() { button.accessibilityLabel = labels[i] }
         buttons.last?.menu = menu()
+        if refreshPill.superview != nil { updateRefreshIndicator() }
+        if info.superview != nil {
+            updateSenderPresentation()
+            layoutInfo()
+        }
         if showing && !mini { render() }
     }
 
@@ -114,7 +152,6 @@ final class PawlyGramClipsController: ViewController {
         tabBarItem.image = icon
         tabBarItem.selectedImage = icon
         feed.changed = { [weak self] in self?.received() }
-        player.audioNeeded = { [weak self] active in self?.setAudio(active) }
         feed.postError = { [weak self] in
             guard let self else { return }
             self.notice(self.tr("Не удалось открыть публикацию", "Could not open this post"))
@@ -123,7 +160,6 @@ final class PawlyGramClipsController: ViewController {
             guard let self else { return }
             self.notice(self.tr("Telegram не подтвердил реакцию", "Telegram did not confirm the reaction"))
         }
-        player.playbackFailed = { [weak self] in self?.render() }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
@@ -136,22 +172,38 @@ final class PawlyGramClipsController: ViewController {
             let generation = audioGeneration
             audioLease = takeAudio? { [weak self] allowed in
                 guard let self, generation == self.audioGeneration else { return }
-                self.player.audible = allowed
+                self.audioPlayer?.audible = allowed
             }
         } else {
             audioGeneration += 1
             audioLease?.dispose()
             audioLease = nil
-            player.audible = false
+            audioPlayer?.audible = false
+        }
+    }
+
+    private func audioChanged(_ player: PawlyGramClipsPlayer, _ active: Bool) {
+        if active {
+            if audioPlayer !== player {
+                audioPlayer?.audible = false
+                audioPlayer = player
+            }
+            setAudio(true)
+        } else if audioPlayer === player {
+            audioPlayer?.audible = false
+            audioPlayer = nil
+            setAudio(false)
         }
     }
 
     deinit {
         audioLease?.dispose()
         reportRequest.dispose()
+        senderDisposable.dispose()
         avatarTask?.cancel()
+        coverTask?.cancel()
         overlay?.isHidden = true
-        player.removeFromSuperview()
+        stage.removeFromSuperview()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -159,7 +211,27 @@ final class PawlyGramClipsController: ViewController {
         displayNode = ASDisplayNode()
         let root: UIView = displayNode.view
         root.backgroundColor = .black
-        root.addSubview(player)
+        stage.backgroundColor = .black
+        stage.clipsToBounds = true
+        root.addSubview(stage)
+        for _ in 0..<3 {
+            let player = PawlyGramClipsPlayer(frame: .zero)
+            player.russian = russian
+            player.audioNeeded = { [weak self, weak player] active in
+                guard let self, let player else { return }
+                self.audioChanged(player, active)
+            }
+            player.playbackFailed = { [weak self] in
+                self?.retryCurrentClip()
+            }
+            stage.addSubview(player)
+            players.append(player)
+        }
+        players[0].setCurrent(false)
+        players[1].setCurrent(true)
+        players[2].setCurrent(false)
+        edgeLoader.color = .white
+        stage.addSubview(edgeLoader)
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor, UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.82).cgColor]
         shade.locations = [0, 0.21, 0.59, 1]
         root.layer.addSublayer(shade)
@@ -167,12 +239,12 @@ final class PawlyGramClipsController: ViewController {
         let dragGesture = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
         for gesture in [tapGesture as UIGestureRecognizer, dragGesture] {
             gesture.delegate = gestureFilter
-            player.addGestureRecognizer(gesture)
+            stage.addGestureRecognizer(gesture)
         }
         let boost = UILongPressGestureRecognizer(target: self, action: #selector(boostSpeed(_:)))
         boost.minimumPressDuration = 0.32
         boost.delegate = gestureFilter
-        player.addGestureRecognizer(boost)
+        stage.addGestureRecognizer(boost)
         speedTag.text = "▶▶  2×"
         speedTag.textAlignment = .center
         speedTag.textColor = .white
@@ -183,7 +255,6 @@ final class PawlyGramClipsController: ViewController {
         speedTag.isHidden = true
         root.addSubview(speedTag)
         tabs.addTarget(self, action: #selector(changeTab), for: .valueChanged)
-
         tabs.overrideUserInterfaceStyle = .dark
         tabs.selectedSegmentIndex = 0
         tabs.backgroundColor = UIColor.white.withAlphaComponent(0.16)
@@ -193,6 +264,23 @@ final class PawlyGramClipsController: ViewController {
         tabs.layer.cornerRadius = 21
         tabs.layer.masksToBounds = true
         root.addSubview(tabs)
+
+        refreshPill.isHidden = true
+        refreshPill.clipsToBounds = true
+        refreshPill.layer.cornerRadius = 18
+        refreshPill.layer.cornerCurve = .continuous
+        refreshPill.isUserInteractionEnabled = false
+        refreshIcon.tintColor = .white
+        refreshIcon.contentMode = .scaleAspectFit
+        refreshSpinner.color = .white
+        refreshSpinner.hidesWhenStopped = true
+        refreshLabel.textColor = .white
+        refreshLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        refreshLabel.numberOfLines = 1
+        refreshPill.contentView.addSubview(refreshIcon)
+        refreshPill.contentView.addSubview(refreshSpinner)
+        refreshPill.contentView.addSubview(refreshLabel)
+        root.addSubview(refreshPill)
 
         rail.layer.cornerRadius = 23
         rail.clipsToBounds = true
@@ -237,6 +325,7 @@ final class PawlyGramClipsController: ViewController {
                 dividers.append(divider)
             }
         }
+        for button in buttons { button.isUserInteractionEnabled = true }
         layoutActions()
         setLanguage(russian ? "ru" : "en")
         rail.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
@@ -265,6 +354,13 @@ final class PawlyGramClipsController: ViewController {
         avatar.backgroundColor = UIColor.white.withAlphaComponent(0.15)
         avatar.contentMode = .scaleAspectFill
         info.addSubview(avatar)
+        senderAvatar.view.isUserInteractionEnabled = false
+        senderAvatar.view.isHidden = true
+        senderLabel.textColor = .white
+        senderLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        senderLabel.isHidden = true
+        info.addSubview(senderAvatar.view)
+        info.addSubview(senderLabel)
         empty.tintColor = .white
         empty.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
         empty.layer.cornerRadius = 20
@@ -273,8 +369,6 @@ final class PawlyGramClipsController: ViewController {
         empty.titleLabel?.textAlignment = .center
         empty.addTarget(self, action: #selector(refresh), for: .touchUpInside)
         root.addSubview(empty)
-        edgeLoader.color = .white
-        player.addSubview(edgeLoader)
         rail.isHidden = true
         info.isHidden = true
         displayNodeDidLoad()
@@ -284,7 +378,8 @@ final class PawlyGramClipsController: ViewController {
         super.containerLayoutUpdated(layout, transition: transition)
         let size = layout.size
         let rect = CGRect(origin: .zero, size: size)
-        if !mini { player.frame = rect }
+        if !mini { stage.frame = rect }
+        layoutSlots()
         shade.frame = rect
         let top = max(layout.statusBarHeight ?? 0, layout.safeInsets.top) + 10
         let bottom = size.height - max(layout.intrinsicInsets.bottom, layout.safeInsets.bottom + 58) - 14
@@ -293,10 +388,25 @@ final class PawlyGramClipsController: ViewController {
         speedTag.frame = CGRect(x: size.width / 2 - 44, y: top + 50, width: 88, height: 32)
         rail.frame.origin.x = size.width - layout.safeInsets.right - 58
         empty.frame = CGRect(x: 20, y: size.height / 2 - 60, width: size.width - 40, height: 120)
-        edgeLoader.center = CGPoint(x: size.width / 2, y: bottom - 124)
+        edgeLoader.center = edgeLoaderCenter()
         infoBottom = bottom
         info.frame = CGRect(x: left, y: bottom - 84, width: size.width - left - layout.safeInsets.right - 18, height: 84)
         layoutInfo()
+        layoutRefreshIndicator()
+    }
+
+    private func edgeLoaderCenter() -> CGPoint {
+        let bounds = stage.bounds
+        return CGPoint(x: bounds.midX, y: mini ? bounds.midY : infoBottom - 124)
+    }
+
+    private func layoutSlots() {
+        let bounds = stage.bounds
+        let height = bounds.height
+        for (i, player) in players.enumerated() {
+            player.frame = CGRect(x: 0, y: pagingOffset + CGFloat(i - 1) * height, width: bounds.width, height: height)
+        }
+        edgeLoader.center = edgeLoaderCenter()
     }
 
     private func layoutActions() {
@@ -318,30 +428,88 @@ final class PawlyGramClipsController: ViewController {
         rail.frame.size = CGSize(width: 46, height: offset)
     }
 
+    private var senderVisible: Bool {
+        return senderId != nil && index == 0
+    }
+
+    private func updateSenderPresentation() {
+        if senderVisible {
+            if senderId == context.account.peerId {
+                senderLabel.text = tr("Вы поделились", "You shared this")
+            } else if let senderPeer {
+                senderLabel.text = senderPeer.compactDisplayTitle + " " + tr("поделился с вами", "shared with you")
+            } else {
+                senderLabel.text = nil
+            }
+            let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
+            senderAvatar.setPeer(context: context, theme: theme, peer: senderPeer, displayDimensions: CGSize(width: 24, height: 24))
+        } else {
+            senderLabel.text = nil
+            let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
+            senderAvatar.setPeer(context: context, theme: theme, peer: nil, displayDimensions: CGSize(width: 24, height: 24))
+        }
+    }
+
+    private func setSender(_ id: EnginePeer.Id?) {
+        senderDisposable.set(nil)
+        senderId = id
+        senderPeer = nil
+        if let id {
+            if id == context.account.peerId {
+                senderLabel.text = tr("Вы поделились", "You shared this")
+            }
+            senderDisposable.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id))
+            |> deliverOnMainQueue).start(next: { [weak self] peer in
+                guard let self, self.senderId == id else { return }
+                self.senderPeer = peer
+                self.updateSenderPresentation()
+                self.layoutInfo()
+            }))
+        }
+        updateSenderPresentation()
+        layoutInfo()
+    }
+
+    private func clearSender() {
+        if senderId != nil {
+            setSender(nil)
+        }
+    }
+
     private func layoutInfo() {
         let w = info.bounds.width
         guard w > 140 else { return }
         let titleWidth = w - 46
         let reserved = tabs.frame.maxY + rail.frame.height + 70
+        let senderShown = senderVisible
+        let senderHeight: CGFloat = senderShown ? 32 : 0
         caption.numberOfLines = expanded ? 0 : 2
         let actual = ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
         let h = min(expanded ? min(300, max(64, infoBottom - reserved - 28)) : 40, actual)
         let y: CGFloat = 0
         let extra: CGFloat = !expanded || metadata.text?.isEmpty != false ? 0 : 24
-        let height = y + h + 46 + extra
+        let height = senderHeight + y + h + 46 + extra
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height, width: w, height: height)
         let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
                         UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
                         UIColor.black.withAlphaComponent(expanded ? 0.96 : 0.82).cgColor]
         shade.locations = expanded ? [0, NSNumber(value: max(0.16, fade - 0.19)), NSNumber(value: fade), 1] : [0, 0.21, 0.59, 1]
-        metadata.frame = CGRect(x: 0, y: y+h+50, width: w, height: 18)
+        info.alpha = min(info.alpha, 1)
+        senderAvatar.view.isHidden = !senderShown
+        senderLabel.isHidden = !senderShown
+        if senderShown {
+            senderAvatar.view.frame = CGRect(x: 6, y: y + 4, width: 24, height: 24)
+            senderLabel.frame = CGRect(x: 44, y: y + 4, width: titleWidth, height: 24)
+        }
+        let authorY = y + senderHeight
+        metadata.frame = CGRect(x: 0, y: authorY + h + 50, width: w, height: 18)
         metadata.isHidden = extra == 0
-        rail.frame.origin.y = max(tabs.frame.maxY+6, info.frame.minY-rail.frame.height-12)
-        avatar.frame = CGRect(x: 0, y: y, width: 36, height: 36)
-        nameLabel.frame = CGRect(x: 44, y: y, width: titleWidth, height: 19)
-        audience.frame = CGRect(x: 44, y: y + 19, width: titleWidth, height: 16)
-        captionScroll.frame = CGRect(x: 0, y: y + 46, width: w, height: h)
+        rail.frame.origin.y = max(tabs.frame.maxY + 6, info.frame.minY - rail.frame.height - 12)
+        avatar.frame = CGRect(x: 0, y: authorY, width: 36, height: 36)
+        nameLabel.frame = CGRect(x: 44, y: authorY, width: titleWidth, height: 19)
+        audience.frame = CGRect(x: 44, y: authorY + 19, width: titleWidth, height: 16)
+        captionScroll.frame = CGRect(x: 0, y: authorY + 46, width: w, height: h)
         caption.frame = CGRect(x: 0, y: 0, width: w, height: actual)
         captionScroll.contentSize = caption.bounds.size
         captionScroll.isScrollEnabled = expanded && actual > h
@@ -353,16 +521,118 @@ final class PawlyGramClipsController: ViewController {
         layoutInfo()
     }
 
-    private func preload() {
-        guard preferences.preload else {
-            player.prepare([], session: feed.details)
+    private func layoutRefreshIndicator() {
+        guard refreshPill.superview != nil else { return }
+        let maxWidth = max(80, view.bounds.width - 24)
+        let labelWidth = ceil(refreshLabel.sizeThatFits(CGSize(width: maxWidth - 54, height: 30)).width)
+        let width = min(maxWidth, labelWidth + 54)
+        refreshPill.frame = CGRect(x: (view.bounds.width - width) / 2, y: tabs.frame.maxY + 8, width: width, height: 36)
+        let iconFrame = CGRect(x: 13, y: 9, width: 18, height: 18)
+        refreshIcon.frame = iconFrame
+        refreshSpinner.frame = iconFrame
+        refreshLabel.frame = CGRect(x: 39, y: 0, width: width - 50, height: 36)
+    }
+
+    private func updateRefreshIndicator() {
+        if refreshing {
+            refreshPill.isHidden = false
+            refreshPill.alpha = 1
+            refreshIcon.isHidden = true
+            refreshSpinner.isHidden = false
+            refreshSpinner.startAnimating()
+            refreshLabel.text = tr("Обновление…", "Refreshing…")
+            layoutRefreshIndicator()
             return
         }
-        let neighbors = [1, 2, -1, -2, -3].compactMap { offset -> PawlyGramClip? in
-            let i = index + offset
-            return feed.items.indices.contains(i) ? feed.items[i] : nil
+        refreshSpinner.stopAnimating()
+        refreshSpinner.isHidden = true
+        if pullRaw <= 2 {
+            refreshPill.isHidden = true
+            return
         }
-        player.prepare(neighbors, session: feed.details)
+        let armed = pullRaw >= 64
+        refreshIcon.isHidden = false
+        refreshIcon.transform = armed ? CGAffineTransform(rotationAngle: .pi) : .identity
+        refreshLabel.text = armed ? tr("Отпустите, чтобы обновить", "Release to refresh") : tr("Потяните, чтобы обновить", "Pull to refresh")
+        refreshPill.isHidden = false
+        refreshPill.alpha = min(1, max(0.25, pullRaw / 64))
+        layoutRefreshIndicator()
+    }
+
+    private func updateChrome(progress: CGFloat) {
+        guard !mini else { return }
+        let alpha = max(0, min(1, 1 - progress * 1.8))
+        info.alpha = alpha
+        rail.alpha = alpha
+    }
+
+    private func prepareNeighbors() {
+        for slot in 0..<3 {
+            guard preferences.preload else {
+                players[slot].prepare([], session: feed.details)
+                continue
+            }
+            let activeIndex = index + slot - 1
+            let targets = [activeIndex + 3, activeIndex - 3].compactMap { j -> PawlyGramClip? in
+                return feed.items.indices.contains(j) ? feed.items[j] : nil
+            }
+            players[slot].prepare(targets, session: feed.details)
+        }
+    }
+
+    private func updateSlots() {
+        for slot in 0..<3 {
+            let itemIndex = index + slot - 1
+            if feed.items.indices.contains(itemIndex) {
+                let clip = feed.items[itemIndex]
+                if slotClips[slot] != clip.id {
+                    slotClips[slot] = clip.id
+                    players[slot].show(clip, session: feed.details)
+                }
+            } else if slot != 1 && slotClips[slot] != nil {
+                slotClips[slot] = nil
+                players[slot].clear(loading: false, reuse: true)
+            }
+        }
+        stageLoading = false
+        prepareNeighbors()
+    }
+
+    private func clearStage(loading: Bool) {
+        pagingAnimationID += 1
+        pagingAnimator?.stopAnimation(true)
+        pagingAnimator = nil
+        pagingOffset = 0
+        players[0].setCurrent(false)
+        players[1].setCurrent(false)
+        players[2].setCurrent(false)
+        audioPlayer?.audible = false
+        audioPlayer = nil
+        setAudio(false)
+        for i in 0..<3 {
+            players[i].clear(loading: i == 1 && loading, reuse: false)
+        }
+        players[1].setCurrent(true)
+        slotClips = [nil, nil, nil]
+        stageLoading = loading
+        if !mini {
+            info.alpha = 1
+            rail.alpha = 1
+        }
+        layoutSlots()
+    }
+
+    private func resetStage() {
+        avatarTask?.cancel()
+        stopBoost()
+        pendingNext = false
+        edgeLoader.stopAnimating()
+        clearStage(loading: false)
+    }
+
+    private func retryCurrentClip() {
+        guard let clip = current else { return }
+        players[1].show(clip, session: feed.details)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -375,12 +645,13 @@ final class PawlyGramClipsController: ViewController {
         if leaveLiked || changeOrder {
             index = 0
             tabs.selectedSegmentIndex = 0
+            clearSender()
         }
         layoutActions()
         feed.configure(shuffle: preferences.shuffle, preload: preferences.preload, index: index)
-        if let url = postedLink {
-            postedLink = nil
-            openPost(url)
+        if let pending = pendingOpen {
+            pendingOpen = nil
+            openPost(pending.url, sender: pending.sender)
             return
         }
         if leaveLiked || changeOrder {
@@ -399,12 +670,10 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func suspend() {
-        avatarTask?.cancel()
-        stopBoost()
-        pendingNext = false
-        edgeLoader.stopAnimating()
-        player.clear()
-        setAudio(false)
+        resetStage()
+        pullRaw = 0
+        refreshing = false
+        updateRefreshIndicator()
     }
 
     @objc private func background() {
@@ -421,48 +690,67 @@ final class PawlyGramClipsController: ViewController {
 
     private func received() {
         guard (showing || mini) && UIApplication.shared.applicationState != .background else { return }
+        if refreshing && (!feed.loading || !feed.items.isEmpty) {
+            refreshing = false
+            pullRaw = 0
+            updateRefreshIndicator()
+        }
         if feed.items.isEmpty {
             index = 0
             pendingNext = false
             edgeLoader.stopAnimating()
-            setAudio(false)
             render()
             return
         }
         index = min(index, feed.items.count - 1)
-        if pendingNext && index + 1 < feed.items.count {
-            move(1, automatic: true)
-            return
-        }
-        if pendingNext && !feed.loading {
-            pendingNext = false
-            edgeLoader.stopAnimating()
-            endNotice()
+        if pendingNext {
+            if index + 1 < feed.items.count {
+                pendingNext = false
+                edgeLoader.stopAnimating()
+                autoAdvance()
+                return
+            } else if !feed.loading {
+                pendingNext = false
+                edgeLoader.stopAnimating()
+                endNotice()
+            }
         }
         if current?.id != lastRendered || current?.channelId != lastPostId || info.isHidden {
             render()
         } else {
-            preload()
+            updateSlots()
             updateButtons()
         }
     }
 
+    private func autoAdvance() {
+        guard current != nil, index + 1 < feed.items.count else { return }
+        updateSlots()
+        if pagingAnimator != nil {
+            _ = interruptPagingAnimation()
+        }
+        settle(step: 1)
+    }
+
     private func endNotice() {
+        if mini { return }
         notice(feed.failed ? tr("Часть публикаций недоступна. Обновите ленту", "Some posts are unavailable. Refresh to retry") : tr("Это все публикации", "You're all caught up"))
     }
 
     private func render() {
-        empty.isHidden = current != nil || feed.loading
-        info.isHidden = current == nil
-        rail.isHidden = current == nil
-        guard let clip = current else {
-            player.clear(loading: feed.loading)
+        let clip = current
+        empty.isHidden = clip != nil || feed.loading
+        info.isHidden = clip == nil
+        rail.isHidden = clip == nil
+        guard let clip else {
+            clearStage(loading: feed.loading)
             guard !feed.loading else { return }
             let message = feed.failed ? tr("Не удалось загрузить публикации", "Could not load posts") :
                 feed.likedOnly ? tr("Пока нет лайков", "No liked posts yet") : tr("Пока нет публикаций", "No posts yet")
             empty.setTitle(message + tr("\nНажмите для обновления", "\nTap to refresh"), for: .normal)
             return
         }
+        stageLoading = false
         lastPostId = clip.channelId
         if lastRendered != clip.id {
             stopBoost()
@@ -483,8 +771,7 @@ final class PawlyGramClipsController: ViewController {
                 coverTask?.resume()
             }
         }
-        player.show(clip, session: feed.details)
-        preload()
+        updateSlots()
         nameLabel.text = clip.author
         audience.text = clip.followers.map { compact($0) + tr(" подп.", " followers") } ?? "@\(clip.handle)"
         let description = NSMutableAttributedString(string: clip.caption, attributes: [.font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.white])
@@ -502,6 +789,7 @@ final class PawlyGramClipsController: ViewController {
             parts.append(fmt.string(from: date))
         }
         metadata.text = parts.joined(separator: "  ·  ")
+        updateSenderPresentation()
         layoutInfo()
         updateButtons()
         avatarTask?.cancel()
@@ -527,114 +815,343 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func tap() {
-        if mini { expandMini(); return }
-        if expanded { toggleCaption(); return }
-        player.toggle()
+        if mini {
+            expandMini()
+            return
+        }
+        if pagingAnimator != nil { return }
+        if expanded {
+            toggleCaption()
+            return
+        }
+        players[1].toggle()
     }
 
-    var returnToClips: (() -> Void)?
-
     override func tabBarSwipeAllowedDirections(at point: CGPoint) -> InteractiveTransitionGestureRecognizerDirections {
-        if player.hasSlides && !mini { return [] }
+        if currentPlayer.hasSlides && !mini { return [] }
         return super.tabBarSwipeAllowedDirections(at: point)
     }
 
-    @objc private func pan(_ gesture: UIPanGestureRecognizer) {
-        let translation = gesture.translation(in: player.superview)
-        if mini {
-            guard let window = player.window else { return }
-            let safe = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 8, dy: 8)
-            if gesture.state == .began {
-                miniOrigin = player.frame.origin
-                let speed = gesture.velocity(in: window)
-                miniDragging = gesture.location(in: player).y < 50 || abs(speed.x) >= abs(speed.y) * 0.6
+    private func pagingDisplayOffset(raw: CGFloat) -> CGFloat {
+        let height = stage.bounds.height
+        guard height > 0 else { return 0 }
+        if raw < 0 {
+            if index + 1 < feed.items.count {
+                if raw >= -height { return raw }
+                return -height + (raw + height) * 0.18
             }
-            if miniDragging {
-                let x = miniOrigin.x + translation.x
-                let y = min(max(safe.minY, miniOrigin.y + translation.y), safe.maxY - player.bounds.height)
-                player.frame.origin = CGPoint(x: x, y: y)
-                if gesture.state == .ended || gesture.state == .cancelled {
-                    if gesture.state == .ended && (player.center.x < safe.minX || player.center.x > safe.maxX) {
-                        closeMini()
-                        return
-                    }
-                    let right = player.center.x + gesture.velocity(in: window).x * 0.1 >= safe.midX
-                    UIView.animate(withDuration: 0.2) {
-                        self.player.frame.origin.x = right ? safe.maxX - self.player.bounds.width : safe.minX
-                    }
-                }
-            } else if gesture.state == .ended {
-                let dy = translation.y + gesture.velocity(in: window).y * 0.08
-                if abs(dy) > 35 { move(dy < 0 ? 1 : -1) }
+            return -min(height * 0.22, -raw * 0.30)
+        } else if raw > 0 {
+            if index > 0 {
+                if raw <= height { return raw }
+                return height + (raw - height) * 0.18
             }
-            return
+            return min(height * 0.22, raw * 0.30)
         }
-        if gesture.state == .began {
-            let v = gesture.velocity(in: player)
-            horizontal = player.hasSlides && abs(v.x) > abs(v.y)
-        }
-        if horizontal {
-            if gesture.state == .ended {
-                let dx = translation.x + gesture.velocity(in: player).x * 0.1
-                if abs(dx) > 40 { player.advancePhoto(dx < 0 ? 1 : -1, session: feed.details) }
-            }
-            return
-        }
-        if gesture.state == .changed {
-            player.transform = CGAffineTransform(translationX: 0, y: translation.y * 0.7)
-        } else if gesture.state == .ended || gesture.state == .cancelled {
-            let dy = translation.y + gesture.velocity(in: view).y * 0.12
-            if gesture.state == .ended && abs(dy) > 85 && (dy < 0 || index > 0) {
-                move(dy < 0 ? 1 : -1)
+        return 0
+    }
+
+    private func determinePanMode(_ translation: CGPoint) {
+        guard panMode == .undecided else { return }
+        guard abs(translation.x) >= 3 || abs(translation.y) >= 3 else { return }
+        let horizontal = abs(translation.x) > abs(translation.y)
+        if mini && panStartLocation.y < 34 {
+            panMode = .move
+        } else if horizontal {
+            if currentPlayer.hasSlides {
+                panMode = .photo
+                currentPlayer.beginPhotoDrag()
+            } else if mini {
+                panMode = .move
             } else {
-                UIView.animate(withDuration: 0.22) { self.player.transform = .identity }
-                if dy > 85 && index == 0 { refresh() }
+                panMode = .ignored
             }
+        } else {
+            panMode = .page
+            if pagingAnimator != nil {
+                _ = interruptPagingAnimation()
+            }
+            panBaseOffset = pagingOffset
+            panRaw = panBaseOffset
         }
     }
 
-    private func move(_ step: Int, automatic: Bool = false) {
-        guard showing || mini, current != nil else { return }
-        player.transform = .identity
-        let target = index + step
-        guard target >= 0 else { return }
-        pendingNext = false
-        edgeLoader.stopAnimating()
-        if target >= feed.items.count {
-            feed.open(at: index)
-            if feed.loading {
-                pendingNext = true
-                edgeLoader.center = CGPoint(x: player.bounds.midX, y: mini ? player.bounds.midY : infoBottom - 124)
-                edgeLoader.startAnimating()
+    @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+        let reference = stage.superview ?? stage
+        let translation = gesture.translation(in: reference)
+        let velocity = gesture.velocity(in: reference)
+        switch gesture.state {
+        case .began:
+            panMode = .undecided
+            panStartLocation = gesture.location(in: stage)
+            panBaseOffset = 0
+            panRaw = 0
+            if mini { miniOrigin = stage.frame.origin }
+        case .changed, .ended, .cancelled:
+            determinePanMode(translation)
+            guard panMode != .undecided else { return }
+            switch panMode {
+            case .photo:
+                if gesture.state == .changed {
+                    currentPlayer.setPhotoOffset(translation.x)
+                } else {
+                    let dx = translation.x + velocity.x * 0.10
+                    let threshold = max(28, min(72, stage.bounds.width * 0.18))
+                    var step = 0
+                    if gesture.state == .ended {
+                        if dx < -threshold || velocity.x < -500 {
+                            step = 1
+                        } else if dx > threshold || velocity.x > 500 {
+                            step = -1
+                        }
+                    }
+                    currentPlayer.completePhotoSwipe(step: step, session: feed.details)
+                }
+            case .ignored:
+                break
+            case .move:
+                guard mini, let window = stage.window else { return }
+                let safe = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 8, dy: 8)
+                if gesture.state == .changed {
+                    let x = miniOrigin.x + translation.x
+                    let maxY = max(safe.minY, safe.maxY - stage.bounds.height)
+                    let y = min(max(safe.minY, miniOrigin.y + translation.y), maxY)
+                    stage.frame.origin = CGPoint(x: x, y: y)
+                } else if gesture.state == .ended {
+                    let projectedMidX = stage.frame.midX + velocity.x * 0.10
+                    let outRight = projectedMidX > safe.maxX
+                    let outLeft = projectedMidX < safe.minX
+                    let flingLeft = velocity.x < -800 && translation.x < -60 && projectedMidX < safe.midX + stage.bounds.width * 0.35
+                    let flingRight = velocity.x > 800 && translation.x > 60
+                    if outRight || outLeft || flingLeft || flingRight {
+                        closeMini()
+                        return
+                    }
+                    let right = projectedMidX >= safe.midX
+                    let targetX = right ? safe.maxX - stage.bounds.width : safe.minX
+                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                        self.stage.frame.origin.x = targetX
+                    }
+                } else {
+                    let right = stage.frame.midX >= safe.midX
+                    let targetX = right ? safe.maxX - stage.bounds.width : safe.minX
+                    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                        self.stage.frame.origin.x = targetX
+                    }
+                }
+            case .page:
+                panRaw = panBaseOffset + translation.y
+                pagingOffset = pagingDisplayOffset(raw: panRaw)
+                layoutSlots()
+                let h = max(stage.bounds.height, 1)
+                updateChrome(progress: min(1, abs(pagingOffset) / h))
+                if index == 0 && !mini && panRaw > 0 {
+                    pullRaw = panRaw
+                } else {
+                    pullRaw = 0
+                }
+                updateRefreshIndicator()
+                if gesture.state == .ended || gesture.state == .cancelled {
+                    finishPagePan(cancelled: gesture.state == .cancelled, velocity: velocity)
+                }
+            case .undecided:
+                break
+            }
+        default:
+            break
+        }
+    }
+
+    private func finishPagePan(cancelled: Bool, velocity: CGPoint) {
+        let h = max(stage.bounds.height, 1)
+        if !cancelled && index == 0 && !mini && panRaw > 0 {
+            let shouldRefresh = panRaw >= 64 && velocity.y > -250
+            pullRaw = 0
+            if shouldRefresh {
+                refresh()
+                return
+            }
+            updateRefreshIndicator()
+            settle(step: 0)
+            return
+        }
+        pullRaw = 0
+        updateRefreshIndicator()
+        var step = 0
+        if !cancelled {
+            let threshold = max(40, h * 0.22)
+            let flick: CGFloat = mini ? 450 : 600
+            let projected = pagingOffset + velocity.y * 0.18
+            if panRaw < 0 {
+                if index + 1 < feed.items.count {
+                    if projected < -threshold || velocity.y < -flick || pagingOffset <= -h * 0.5 {
+                        step = 1
+                    }
+                } else {
+                    let rawProjected = panRaw + velocity.y * 0.18
+                    if rawProjected < -threshold || velocity.y < -flick {
+                        step = 1
+                    }
+                }
+            } else if panRaw > 0 {
+                if index > 0 {
+                    if projected > threshold || velocity.y > flick || pagingOffset >= h * 0.5 {
+                        step = -1
+                    }
+                }
+            }
+        }
+        if step == 1 && index + 1 >= feed.items.count {
+            handleEndSwipe()
+            return
+        }
+        if step == -1 && index == 0 { step = 0 }
+        settle(step: step)
+    }
+
+    private func handleEndSwipe() {
+        feed.open(at: index)
+        if index + 1 < feed.items.count {
+            updateSlots()
+            settle(step: 1)
+            return
+        }
+        if feed.loading {
+            pendingNext = true
+            edgeLoader.center = edgeLoaderCenter()
+            if !edgeLoader.isAnimating { edgeLoader.startAnimating() }
+        } else {
+            endNotice()
+        }
+        settle(step: 0)
+    }
+
+    private func interruptPagingAnimation() -> CGFloat? {
+        guard let animator = pagingAnimator else { return nil }
+        let h = max(stage.bounds.height, 1)
+        let presentationY = players[1].layer.presentation()?.frame.minY
+        pagingAnimationID += 1
+        animator.stopAnimation(false)
+        animator.finishAnimation(at: .current)
+        pagingAnimator = nil
+        pagingOffset = max(-h, min(h, presentationY ?? pagingOffset))
+        layoutSlots()
+        updateChrome(progress: min(1, abs(pagingOffset) / h))
+        return pagingOffset
+    }
+
+    private func settle(step: Int) {
+        guard current != nil else { return }
+        let h = stage.bounds.height
+        if h <= 1 {
+            if step == 0 {
+                pagingOffset = 0
+                layoutSlots()
             } else {
-                endNotice()
+                finishStep(step)
             }
             return
         }
-        index = min(target, feed.items.count - 1)
-        if !mini && !automatic && !UIAccessibility.isReduceMotionEnabled {
-            player.transform = CGAffineTransform(translationX: 0, y: CGFloat(step) * player.bounds.height)
-            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-                self.player.transform = .identity
+        if step != 0 {
+            let target = index + step
+            guard target >= 0, target < feed.items.count else {
+                settle(step: 0)
+                return
             }
         }
+        if UIAccessibility.isReduceMotionEnabled || stage.window == nil {
+            if step == 0 {
+                pagingOffset = 0
+                layoutSlots()
+                if !mini {
+                    info.alpha = 1
+                    rail.alpha = 1
+                }
+            } else {
+                finishStep(step)
+            }
+            return
+        }
+        let targetOffset = -CGFloat(step) * h
+        let distance = abs(targetOffset - pagingOffset)
+        let fraction = min(1, distance / h)
+        let duration = step == 0 ? 0.22 : 0.18 + 0.08 * fraction
+        pagingAnimationID += 1
+        let id = pagingAnimationID
+        let animator = UIViewPropertyAnimator(duration: duration, curve: .easeOut) { [weak self] in
+            guard let self else { return }
+            self.pagingOffset = targetOffset
+            self.layoutSlots()
+            if !self.mini {
+                let alpha: CGFloat = step == 0 ? 1 : 0
+                self.info.alpha = alpha
+                self.rail.alpha = alpha
+            }
+        }
+        pagingAnimator = animator
+        animator.addCompletion { [weak self] position in
+            guard let self, self.pagingAnimationID == id, position == .end else { return }
+            self.pagingAnimator = nil
+            if step == 0 {
+                self.pagingOffset = 0
+                self.layoutSlots()
+                if !self.mini {
+                    self.info.alpha = 1
+                    self.rail.alpha = 1
+                }
+            } else {
+                self.finishStep(step)
+            }
+        }
+        animator.startAnimation()
+    }
+
+    private func finishStep(_ step: Int) {
+        guard current != nil else { return }
+        stopBoost()
+        let oldCurrent = players[1]
+        let target = step > 0 ? players[2] : players[0]
+        oldCurrent.setCurrent(false)
+        if step > 0 {
+            let oldSlots = slotClips
+            players = [players[1], players[2], players[0]]
+            slotClips = [oldSlots[1], oldSlots[2], oldSlots[0]]
+        } else {
+            let oldSlots = slotClips
+            players = [players[2], players[0], players[1]]
+            slotClips = [oldSlots[2], oldSlots[0], oldSlots[1]]
+        }
+        index = min(max(0, index + step), max(0, feed.items.count - 1))
+        if index != 0 { clearSender() }
+        pagingOffset = 0
+        target.setCurrent(true)
+        if !mini {
+            info.alpha = 1
+            rail.alpha = 1
+        }
+        layoutSlots()
         render()
         feed.open(at: index)
     }
 
     @objc private func refresh() {
+        guard !refreshing else { return }
+        refreshing = true
+        setSender(nil)
         index = 0
-        suspend()
+        resetStage()
+        pullRaw = 0
+        updateRefreshIndicator()
         feed.reset(liked: tabs.selectedSegmentIndex == 1, reload: true)
         render()
     }
 
     @objc private func boostSpeed(_ gesture: UILongPressGestureRecognizer) {
         if gesture.state == .began {
-            let at = gesture.location(in: player)
-            guard preferences.holdToSpeed, !mini, current != nil, at.x >= player.bounds.width * 0.65,
+            let at = gesture.location(in: stage)
+            guard preferences.holdToSpeed, !mini, current != nil, at.x >= stage.bounds.width * 0.65,
                   at.y < rail.frame.minY, at.y > tabs.frame.maxY else { return }
-            boosting = player.boost(true)
+            boosting = players[1].boost(true)
             speedTag.isHidden = !boosting
             if boosting { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         } else if [.ended, .failed, .cancelled].contains(gesture.state) {
@@ -646,27 +1163,38 @@ final class PawlyGramClipsController: ViewController {
         guard boosting else { return }
         boosting = false
         speedTag.isHidden = true
-        _ = player.boost(false)
+        _ = players[1].boost(false)
     }
 
-    func openPost(_ url: URL) {
-        guard showing else { postedLink = url; return }
+    func openPost(_ url: URL, sender: EnginePeer.Id? = nil) {
+        guard showing else {
+            pendingOpen = (url, sender)
+            return
+        }
         if mini { restore() }
         tabs.selectedSegmentIndex = 0
         index = 0
         pendingNext = false
-        suspend()
+        setSender(sender)
+        resetStage()
+        refreshing = false
+        pullRaw = 0
+        updateRefreshIndicator()
         info.isHidden = true
         rail.isHidden = true
         empty.isHidden = true
-        player.clear(loading: true)
+        edgeLoader.stopAnimating()
         feed.reset(liked: false, link: url)
         render()
     }
 
     @objc private func changeTab() {
         index = 0
-        suspend()
+        setSender(nil)
+        resetStage()
+        refreshing = false
+        pullRaw = 0
+        updateRefreshIndicator()
         feed.reset(liked: tabs.selectedSegmentIndex == 1)
         render()
     }
@@ -712,7 +1240,7 @@ final class PawlyGramClipsController: ViewController {
         label.frame = CGRect(x: 32, y: max(tabs.frame.maxY, infoBottom - height), width: width, height: height)
         view.addSubview(label)
         toast = label
-        DispatchQueue.main.asyncAfter(deadline: .now()+3) { [weak label] in label?.removeFromSuperview() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak label] in label?.removeFromSuperview() }
     }
 
     @objc private func likeClip() {
@@ -817,38 +1345,81 @@ final class PawlyGramClipsController: ViewController {
 
     private func watchInChats() {
         guard !mini, let window = view.window, let scene = window.windowScene, current != nil else { return }
+        if pagingAnimator != nil {
+            _ = interruptPagingAnimation()
+        }
+        if abs(pagingOffset) > 0.5 {
+            pagingOffset = 0
+            layoutSlots()
+        }
+        if !mini {
+            info.alpha = 1
+            rail.alpha = 1
+        }
         mini = true
         stopBoost()
-        player.transform = .identity
-        let original = player.convert(player.bounds, to: window)
+        pullRaw = 0
+        updateRefreshIndicator()
+        let original = stage.convert(stage.bounds, to: window)
+        let safe = window.bounds.inset(by: window.safeAreaInsets)
+        let width: CGFloat = min(144, max(96, safe.width - 24))
+        let height = width * 16 / 9
+        let target = CGRect(x: max(safe.minX + 8, safe.maxX - width - 12), y: safe.minY + 52, width: width, height: height)
         let popup = ClipsOverlayWindow(windowScene: scene)
         let host = UIViewController()
         host.view.backgroundColor = .clear
+        host.view.frame = window.bounds
         popup.backgroundColor = .clear
         popup.rootViewController = host
         popup.windowLevel = UIWindow.Level(rawValue: window.windowLevel.rawValue + 1)
         overlay = popup
-        popup.video = player
+        popup.stage = stage
         popup.isHidden = false
-        host.view.addSubview(player)
-        player.frame = original
-        player.layer.cornerRadius = 16
-        UIView.animate(withDuration: 0.28) {
-            self.player.frame = CGRect(x: window.bounds.width - window.safeAreaInsets.right - 156, y: window.safeAreaInsets.top + 52, width: 144, height: 256)
+        stage.removeFromSuperview()
+        host.view.addSubview(stage)
+        stage.frame = original
+        stage.transform = .identity
+        stage.layer.cornerRadius = 0
+        let scaleX = target.width / max(original.width, 1)
+        let scaleY = target.height / max(original.height, 1)
+        let targetCenter = CGPoint(x: target.midX, y: target.midY)
+        UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.stage.center = targetCenter
+            self.stage.transform = CGAffineTransform(scaleX: scaleX, y: scaleY)
+            self.stage.layer.cornerRadius = 16
+        } completion: { [weak self, weak popup] _ in
+            guard let self, let popup, self.overlay === popup, self.mini else { return }
+            self.stage.transform = .identity
+            self.stage.frame = target
+            self.stage.layer.cornerRadius = 16
+            self.pagingOffset = 0
+            self.layoutSlots()
         }
         openChats?()
     }
 
     private func restore() {
         mini = false
-        overlay?.isHidden = true
+        let popup = overlay
         overlay = nil
-        player.layer.cornerRadius = 0
-        displayNode.view.insertSubview(player, at: 0)
-        player.frame = view.bounds
+        popup?.stage = nil
+        popup?.isHidden = true
+        stage.layer.removeAllAnimations()
+        stage.transform = .identity
+        stage.layer.cornerRadius = 0
+        displayNode.view.insertSubview(stage, at: 0)
+        stage.frame = view.bounds
+        pagingOffset = 0
+        if !mini {
+            info.alpha = 1
+            rail.alpha = 1
+        }
+        layoutSlots()
     }
 
-    @objc private func expandMini() { returnToClips?() }
+    @objc private func expandMini() {
+        returnToClips?()
+    }
 
     @objc private func closeMini() {
         restore()

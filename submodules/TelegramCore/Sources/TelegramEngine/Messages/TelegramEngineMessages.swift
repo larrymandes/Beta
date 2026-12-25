@@ -548,10 +548,27 @@ public extension TelegramEngine {
         
         /// Reply to the discussion group root returned by fetchChannelReplyThreadMessage.
         public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, text: String) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            return self.sendSilentChannelComment(replyTo: root, target: target, text: text, entities: [])
+        }
+
+        public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, text: String, entities: [MessageTextEntity]) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
             if let target, target.peerId != root.peerId || target.namespace != root.namespace || target.id <= 0 {
                 return .fail(StandaloneSendMessagesError(peerId: root.peerId, reason: nil))
             }
-            var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: target ?? root)
+            var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: entities)), replyToMessageId: target ?? root)
+            message.isSilent = true
+            return standaloneSendEnqueueMessages(
+                accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
+                stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
+                peerId: root.peerId, threadId: target == nil ? nil : Int64(root.id), messages: [message]
+            )
+        }
+
+        public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, media: AnyMediaReference) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            if let target, target.peerId != root.peerId || target.namespace != root.namespace || target.id <= 0 {
+                return .fail(StandaloneSendMessagesError(peerId: root.peerId, reason: nil))
+            }
+            var message = StandaloneSendEnqueueMessage(content: .arbitraryMedia(media: media, text: .init(string: "", entities: [])), replyToMessageId: target ?? root)
             message.isSilent = true
             return standaloneSendEnqueueMessages(
                 accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,

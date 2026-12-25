@@ -157,7 +157,7 @@ private final class ClipLinkCard: UIView {
         super.layoutSubviews()
         cover.frame = bounds
         disk.frame = CGRect(x: bounds.midX - 23, y: bounds.midY - 23, width: 46, height: 46)
-        play.frame = CGRect(x: bounds.midX - 8, y: bounds.midY - 10, width: 20, height: 20)
+        play.frame = CGRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
     }
 }
 

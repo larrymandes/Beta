@@ -381,10 +381,16 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
 
 private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
     if !forceExternal, let clip = PawlyGramClip.postURL(url),
-       let root = TelegramRootController.clipRoots.object(forKey: context.account),
-       root.showTikTokPost(clip) {
-        dismissInput()
-        return
+       let root = TelegramRootController.clipRoots.object(forKey: context.account) {
+        var sender: EnginePeer.Id?
+        if case let .chat(peerId, message, _) = urlContext, let message {
+            let clipMessage = EngineMessage(message)
+            sender = clipMessage.author?.id ?? (clipMessage.effectivelyIncoming(context.account.peerId) ? peerId : context.account.peerId)
+        }
+        if root.showTikTokPost(clip, sender: sender) {
+            dismissInput()
+            return
+        }
     }
     if forceExternal || url.lowercased().hasPrefix("tel:") || url.lowercased().hasPrefix("calshow:") {
         if url.lowercased().hasPrefix("tel:+888") {

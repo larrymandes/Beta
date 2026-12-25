@@ -79,15 +79,26 @@ final class PawlyGramClipsPlayer: UIView {
     private var spares: [String: ClipPlayback] = [:]
     private var activeAudio: ClipAudio?
     private var audioSpares: [String: ClipAudio] = [:]
-    private let image = UIImageView()
+    private let galleryView = UIView()
+    private let photoViews: [UIImageView] = (0..<3).map { _ in UIImageView() }
+    private var slotURLs: [Int: URL] = [:]
+    private var photoOffset: CGFloat = 0
+    private var swipeAnimator: UIViewPropertyAnimator?
+    private var photoAnimationID = 0
     private let dots = UIPageControl()
     private let cache = NSCache<NSURL, UIImage>()
     private var requests: [URL: URLSessionDataTask] = [:]
     private var gallery: PawlyGramClip?
     private var slide = 0
+    private var session: URLSession?
+    private var isCurrentRole = true
+    private var reportedAudio = false
     var russian = false
     var hasSlides: Bool { (gallery?.photos.count ?? 0) > 1 }
-    private var currentPhoto: URL? { gallery?.photos[slide] }
+    private var currentPhoto: URL? {
+        guard let gallery, gallery.photos.indices.contains(slide) else { return nil }
+        return gallery.photos[slide]
+    }
     private var surface: AVPlayerLayer? { active?.surface }
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
@@ -104,19 +115,38 @@ final class PawlyGramClipsPlayer: UIView {
     var audioNeeded: ((Bool) -> Void)?
     var audible = false {
         didSet {
-            active?.av.isMuted = !audible
-            activeAudio?.av.isMuted = !audible
+            active?.av.isMuted = !(isCurrentRole && audible)
+            activeAudio?.av.isMuted = !(isCurrentRole && audible)
         }
     }
     var playbackFailed: (() -> Void)?
+
+    private var needsAudio: Bool {
+        guard isCurrentRole, !paused, !failed else { return false }
+        return active != nil || activeAudio != nil
+    }
+
+    private func reportAudio(_ active: Bool) {
+        let value = active && isCurrentRole
+        guard reportedAudio != value else { return }
+        reportedAudio = value
+        audioNeeded?(value)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
         cache.totalCostLimit = 32 * 1024 * 1024
-        image.contentMode = .scaleAspectFit
-        addSubview(image)
+        galleryView.clipsToBounds = true
+        galleryView.isHidden = true
+        addSubview(galleryView)
+        for view in photoViews {
+            view.contentMode = .scaleAspectFit
+            view.backgroundColor = .clear
+            view.isHidden = true
+            galleryView.addSubview(view)
+        }
         dots.hidesForSinglePage = true
         dots.isUserInteractionEnabled = false
         addSubview(dots)
@@ -146,7 +176,8 @@ final class PawlyGramClipsPlayer: UIView {
         CATransaction.setDisableActions(true)
         surface?.frame = bounds
         CATransaction.commit()
-        image.frame = bounds
+        galleryView.frame = bounds
+        layoutStrip()
         dots.frame = CGRect(x: 0, y: max(0, bounds.height - (bounds.width < 200 ? 34 : 234)), width: bounds.width, height: 28)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 10, dy: 8)
@@ -157,19 +188,80 @@ final class PawlyGramClipsPlayer: UIView {
         playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27)
     }
 
+    private func layoutStrip() {
+        guard let gallery else { return }
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0 else { return }
+        var used = Set<Int>()
+        for delta in -1...1 {
+            let index = slide + delta
+            guard gallery.photos.indices.contains(index) else { continue }
+            let slot = ((index % 3) + 3) % 3
+            used.insert(slot)
+            let view = photoViews[slot]
+            view.isHidden = false
+            view.frame = CGRect(x: CGFloat(delta) * w + photoOffset, y: 0, width: w, height: h)
+        }
+        for slot in 0..<3 where !used.contains(slot) {
+            photoViews[slot].isHidden = true
+        }
+    }
+
     @objc private func trim() {
         spares.removeAll()
         audioSpares.removeAll()
         cache.removeAllObjects()
-        let urls = requests.keys.filter { $0 != currentPhoto }
+        let keep = currentPhoto
+        let urls = requests.keys.filter { $0 != keep }
         for url in urls { requests.removeValue(forKey: url)?.cancel() }
     }
 
+    func setCurrent(_ current: Bool) {
+        guard isCurrentRole != current else { return }
+        isCurrentRole = current
+        if current {
+            if let active, !paused, !failed {
+                active.activate(audible: audible)
+            }
+            if activeAudio != nil || gallery != nil {
+                if let audio = activeAudio, !paused, !failed {
+                    audio.activate(audible: audible)
+                } else {
+                    activeAudio?.deactivate()
+                }
+            }
+            reportAudio(needsAudio)
+        } else {
+            reportAudio(false)
+            active?.av.isMuted = true
+            if let active, !paused, !failed {
+                // Keep the neighbouring video playing muted so its first frame is ready when it comes on screen.
+                active.av.play()
+            }
+            if gallery != nil {
+                activeAudio?.deactivate()
+            }
+        }
+    }
+
     func clear(loading: Bool = false, reuse: Bool = false) {
-        image.image = nil
-        gallery = nil
         slide = 0
+        gallery = nil
+        photoOffset = 0
+        photoAnimationID += 1
+        if let animator = swipeAnimator {
+            animator.stopAnimation(true)
+            swipeAnimator = nil
+        }
+        for view in photoViews {
+            view.image = nil
+            view.isHidden = true
+        }
+        slotURLs.removeAll()
+        galleryView.isHidden = true
         dots.numberOfPages = 0
+        reportAudio(false)
         timeout?.cancel()
         displayObservation = nil
         observation = nil
@@ -208,22 +300,39 @@ final class PawlyGramClipsPlayer: UIView {
         for clip in neighbors where clip.id != active?.clip.id && clip.id != gallery?.id {
             if let url = clip.photos.first {
                 fetch(url, session: session)
-                if clip.audio != nil, audioSpares[clip.id] == nil, audioSpares.count < 5,
+                if clip.audio != nil, audioSpares[clip.id] == nil, audioSpares.count < 2,
                    let audio = ClipAudio(clip: clip, preload: true) {
                     audioSpares[clip.id] = audio
                 }
-            } else if spares[clip.id] == nil && spares.count < 5 {
+            } else if spares[clip.id] == nil && spares.count < 3 {
                 spares[clip.id] = ClipPlayback(clip: clip, session: session, preload: true)
+            }
+        }
+    }
+
+    private func assignPhoto(_ photo: UIImage?, for url: URL) {
+        guard let gallery, gallery.photos.contains(url) else { return }
+        var matching = false
+        for (slot, slotURL) in slotURLs where slotURL == url {
+            photoViews[slot].image = photo
+            matching = true
+        }
+        guard matching || currentPhoto == url else { return }
+        if currentPhoto == url {
+            loader.stopAnimating()
+            if let photo {
+                // The current slot is always mapped while the gallery is visible.
+                let slot = ((slide % 3) + 3) % 3
+                photoViews[slot].image = photo
+            } else {
+                fail()
             }
         }
     }
 
     private func fetch(_ url: URL, session: URLSession) {
         if let photo = cache.object(forKey: url as NSURL) {
-            if currentPhoto == url {
-                image.image = photo
-                loader.stopAnimating()
-            }
+            assignPhoto(photo, for: url)
             return
         }
         guard requests[url] == nil else { return }
@@ -234,49 +343,83 @@ final class PawlyGramClipsPlayer: UIView {
                 guard let self else { return }
                 self.requests[url] = nil
                 if let photo { self.cache.setObject(photo, forKey: url as NSURL, cost: Int(photo.size.width * photo.size.height * 4)) }
-                if self.currentPhoto == url {
-                    self.loader.stopAnimating()
-                    self.image.image = photo
-                    if photo == nil { self.fail() }
+                if photo == nil {
+                    for (slot, slotURL) in self.slotURLs where slotURL == url {
+                        self.slotURLs.removeValue(forKey: slot)
+                        if self.gallery?.photos.indices.contains(self.slide) == true {
+                            let slotForCurrent = ((self.slide % 3) + 3) % 3
+                            if slot != slotForCurrent { self.photoViews[slot].image = nil }
+                        }
+                    }
                 }
+                self.assignPhoto(photo, for: url)
             }
         }
         requests[url] = task
         task.resume()
     }
 
-    func advancePhoto(_ step: Int, session: URLSession) {
-        guard let gallery, gallery.photos.indices.contains(slide + step) else { return }
-        let wasFailed = failed
-        slide += step
-        dots.currentPage = slide
-        failed = false
-        state.text = nil
-        image.image = nil
-        loader.startAnimating()
-        for i in [slide, slide + 1, slide - 1] where gallery.photos.indices.contains(i) {
-            fetch(gallery.photos[i], session: session)
+    private func ensurePhotoSlots() {
+        guard let gallery, !gallery.photos.isEmpty else { return }
+        let count = gallery.photos.count
+        let lower = max(0, slide - 1)
+        let upper = min(count - 1, slide + 1)
+        if lower <= upper {
+            for index in lower...upper {
+                let slot = ((index % 3) + 3) % 3
+                let url = gallery.photos[index]
+                if slotURLs[slot] == url, photoViews[slot].image != nil { continue }
+                if slotURLs[slot] != url {
+                    slotURLs[slot] = url
+                    photoViews[slot].image = nil
+                }
+                if let cached = cache.object(forKey: url as NSURL) {
+                    photoViews[slot].image = cached
+                } else if let session = session {
+                    fetch(url, session: session)
+                }
+            }
         }
-        if wasFailed {
-            paused = false
-            badge.isHidden = true
-            resumePhotoAudio()
+        let currentSlot = ((slide % 3) + 3) % 3
+        if photoViews[currentSlot].image == nil {
+            loader.startAnimating()
+        } else {
+            loader.stopAnimating()
         }
     }
 
     func show(_ clip: PawlyGramClip, session: URLSession) {
+        self.session = session
         if gallery?.id == clip.id {
-            if failed { advancePhoto(0, session: session) }
+            if failed { retryCurrentPhoto() }
             return
         }
         if active?.clip.id == clip.id && !failed { return }
         let cached = spares.removeValue(forKey: clip.id)
         let cachedAudio = audioSpares.removeValue(forKey: clip.id)
-        clear(loading: active == nil && loader.isAnimating, reuse: true)
+        let wasAnimating = loader.isAnimating
+        clear(loading: false, reuse: true)
         if !clip.photos.isEmpty {
             gallery = clip
+            galleryView.isHidden = false
+            slide = 0
+            photoOffset = 0
+            slotURLs.removeAll()
+            for view in photoViews {
+                view.image = nil
+                view.isHidden = true
+            }
             dots.numberOfPages = clip.photos.count
-            advancePhoto(0, session: session)
+            dots.currentPage = 0
+            paused = false
+            failed = false
+            state.text = nil
+            badge.isHidden = true
+            ensurePhotoSlots()
+            layoutStrip()
+            if loader.isAnimating || wasAnimating || photoViews[0].image == nil {
+                loader.startAnimating()
+            }
             if clip.audio != nil {
                 let audio: ClipAudio
                 if let cachedAudio, cachedAudio.clip.audio == clip.audio, !cachedAudio.hasFailed {
@@ -284,18 +427,21 @@ final class PawlyGramClipsPlayer: UIView {
                 } else if let fresh = ClipAudio(clip: clip, preload: false) {
                     audio = fresh
                 } else {
-                    audioNeeded?(false)
+                    reportAudio(false)
                     return
                 }
                 activeAudio = audio
                 observeAudio(audio)
-                audioNeeded?(true)
-                audio.activate(audible: audible)
+                if isCurrentRole {
+                    reportAudio(true)
+                    audio.activate(audible: audible)
+                }
             } else {
-                audioNeeded?(false)
+                reportAudio(false)
             }
             return
         }
+        galleryView.isHidden = true
         let slot: ClipPlayback
         if let cached, cached.av.status != .failed, cached.clip.media == clip.media {
             slot = cached
@@ -348,8 +494,121 @@ final class PawlyGramClipsPlayer: UIView {
         }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
-        audioNeeded?(true)
-        slot.activate(audible: audible)
+        if isCurrentRole {
+            reportAudio(true)
+            slot.activate(audible: audible)
+        } else {
+            slot.activate(audible: false)
+        }
+    }
+
+    private func retryCurrentPhoto() {
+        guard let gallery, gallery.photos.indices.contains(slide) else { return }
+        failed = false
+        state.text = nil
+        badge.isHidden = true
+        paused = false
+        let url = gallery.photos[slide]
+        for (slot, slotURL) in slotURLs where slotURL == url {
+            slotURLs.removeValue(forKey: slot)
+            photoViews[slot].image = nil
+        }
+        ensurePhotoSlots()
+        layoutStrip()
+        if activeAudio == nil, gallery.audio != nil, let audio = ClipAudio(clip: gallery, preload: false) {
+            activeAudio = audio
+            observeAudio(audio)
+        }
+        if isCurrentRole {
+            reportAudio(activeAudio != nil)
+            if !paused, let audio = activeAudio {
+                audio.activate(audible: audible)
+            }
+        }
+    }
+
+    func beginPhotoDrag() {
+        guard hasSlides else { return }
+        interruptPhotoAnimation()
+    }
+
+    private func interruptPhotoAnimation() {
+        guard let animator = swipeAnimator else { return }
+        let w = bounds.width
+        let slot = ((slide % 3) + 3) % 3
+        let presentationX = photoViews[slot].layer.presentation()?.frame.minX
+        photoAnimationID += 1
+        animator.stopAnimation(false)
+        animator.finishAnimation(at: .current)
+        swipeAnimator = nil
+        if let presentationX, w > 0 {
+            photoOffset = max(-w, min(w, presentationX))
+            layoutStrip()
+        }
+    }
+
+    func setPhotoOffset(_ offset: CGFloat) {
+        guard let gallery, gallery.photos.count > 1 else { return }
+        let w = bounds.width
+        guard w > 0 else { return }
+        var value = offset
+        if value < 0 {
+            if slide + 1 < gallery.photos.count {
+                value = max(value, -w)
+            } else {
+                value = -min(w * 0.32, -value * 0.32)
+            }
+        } else if value > 0 {
+            if slide > 0 {
+                value = min(value, w)
+            } else {
+                value = min(w * 0.32, value * 0.32)
+            }
+        }
+        photoOffset = value
+        layoutStrip()
+    }
+
+    func completePhotoSwipe(step: Int, session: URLSession) {
+        guard let gallery, gallery.photos.count > 1 else { return }
+        interruptPhotoAnimation()
+        let w = bounds.width
+        guard w > 0 else { return }
+        let target = slide + step
+        if step == 0 || !gallery.photos.indices.contains(target) {
+            animatePhotoOffsetToZero()
+            return
+        }
+        slide = target
+        photoOffset += CGFloat(step) * w
+        dots.currentPage = slide
+        failed = false
+        state.text = nil
+        badge.isHidden = true
+        ensurePhotoSlots()
+        layoutStrip()
+        animatePhotoOffsetToZero()
+    }
+
+    private func animatePhotoOffsetToZero() {
+        photoAnimationID += 1
+        let id = photoAnimationID
+        guard abs(photoOffset) > 0.5, !UIAccessibility.isReduceMotionEnabled, window != nil else {
+            photoOffset = 0
+            layoutStrip()
+            return
+        }
+        let animator = UIViewPropertyAnimator(duration: 0.26, curve: .easeOut) { [weak self] in
+            guard let self else { return }
+            self.photoOffset = 0
+            self.layoutStrip()
+        }
+        swipeAnimator = animator
+        animator.addCompletion { [weak self] _ in
+            guard let self, self.photoAnimationID == id else { return }
+            self.swipeAnimator = nil
+        }
+        animator.startAnimation()
     }
 
     private func stopObservingAudio() {
@@ -387,7 +646,7 @@ final class PawlyGramClipsPlayer: UIView {
             paused = false
             badge.isHidden = true
         }
-        audioNeeded?(false)
+        reportAudio(false)
     }
 
     private func resumePhotoAudio() {
@@ -397,14 +656,18 @@ final class PawlyGramClipsPlayer: UIView {
             observeAudio(audio)
         }
         guard activeAudio != nil else { return }
-        audioNeeded?(true)
-        activeAudio?.activate(audible: audible)
+        if isCurrentRole {
+            reportAudio(!paused)
+            if !paused {
+                activeAudio?.activate(audible: audible)
+            }
+        }
     }
 
     private func fail() {
         guard !failed else { return }
         failed = true
-        audioNeeded?(false)
+        reportAudio(false)
         active?.av.pause()
         activeAudio?.deactivate()
         loader.stopAnimating()
@@ -412,7 +675,7 @@ final class PawlyGramClipsPlayer: UIView {
     }
 
     func boost(_ enabled: Bool) -> Bool {
-        guard let active, !paused, !failed else { return false }
+        guard let active, !paused, !failed, isCurrentRole else { return false }
         active.av.rate = enabled ? 2 : 1
         return true
     }
@@ -421,7 +684,7 @@ final class PawlyGramClipsPlayer: UIView {
         if failed { playbackFailed?(); return }
         guard active != nil || activeAudio != nil else { return }
         paused.toggle()
-        audioNeeded?(!paused)
+        reportAudio(needsAudio)
         badge.isHidden = !paused
         if paused {
             active?.av.pause()

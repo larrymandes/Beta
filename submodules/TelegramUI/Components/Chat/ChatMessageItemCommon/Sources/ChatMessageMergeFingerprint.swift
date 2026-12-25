@@ -41,8 +41,36 @@ public struct ChatMessageSourceAuthorKey: Equatable {
 /// Stores raw *ingredients* rather than resolved values. Three branches of the original
 /// `messagesShouldBeMerged` read only the upper message and apply the answer to both sides, so
 /// resolution has to happen pairwise in `chatMessageMerge(upper:lower:)`.
+private let pawlyClipLinkPattern = try? NSRegularExpression(
+    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
+)
+
+/// Mirrors `pawlyClipPreview` in the text bubble component: a chat message that renders as a standalone
+/// TikTok card, which must never merge into a neighbour's bubble or author run.
+private func chatMessageIsPawlyClip(_ message: EngineRawMessage) -> Bool {
+    guard message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+          message.media.allSatisfy({ $0 is TelegramMediaWebpage }),
+          message.text.contains("tiktok.com/"),
+          !message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) else { return false }
+    for attribute in message.attributes {
+        if let text = attribute as? TextEntitiesMessageAttribute {
+            for entity in text.entities {
+                switch entity.type {
+                case .TextUrl, .Spoiler, .Code, .Pre:
+                    return false
+                default:
+                    break
+                }
+            }
+        }
+    }
+    return pawlyClipLinkPattern?.firstMatch(in: message.text, range: NSRange(location: 0, length: (message.text as NSString).length)) != nil
+}
+
 public struct ChatMessageMergeFingerprint: Equatable {
     let peerId: EnginePeer.Id
+    /// A TikTok clip card keeps full spacing from its neighbours.
+    let isPawlyClip: Bool
     let isEphemeral: Bool
     let isWelcomeMessage: Bool
     let rawAuthorId: EnginePeer.Id?
@@ -149,6 +177,7 @@ public struct ChatMessageMergeFingerprint: Equatable {
         }
         self.hasInlineReplyMarkup = hasInlineReplyMarkup
         self.bubblelessMediaKind = bubbleless ? chatMessageMediaKind(message) : nil
+        self.isPawlyClip = chatMessageIsPawlyClip(message)
     }
     
     /// Bubble mode off: whether the message keeps its bubble, as an outgoing message other than a service one does.
@@ -169,6 +198,9 @@ private func anonymousSignature(_ fingerprint: ChatMessageMergeFingerprint,
 /// by `lower`. Exact replacement for the former `messagesShouldBeMerged(accountPeerId:_:_:)`.
 public func chatMessageMerge(upper: ChatMessageMergeFingerprint,
                              lower: ChatMessageMergeFingerprint) -> ChatMessageMerge {
+    if upper.isPawlyClip || lower.isPawlyClip {
+        return .none
+    }
     if upper.isEphemeral != lower.isEphemeral {
         return .none
     }
@@ -280,6 +312,9 @@ public let chatMessageBubblelessRunInterval: Int32 = 10 * 60
 /// header for the run, separate content.
 public func chatMessageBubblelessMerge(upper: ChatMessageMergeFingerprint,
                                        lower: ChatMessageMergeFingerprint) -> ChatMessageMerge {
+    if upper.isPawlyClip || lower.isPawlyClip {
+        return .none
+    }
     let merge = chatMessageMerge(upper: upper, lower: lower)
     if merge != .none {
         return merge
