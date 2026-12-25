@@ -36,9 +36,49 @@ private final class ClipPlayback {
     }
 }
 
+// Photo posts carry their own sound track, independent from the still images.
+private final class ClipAudio {
+    let clip: PawlyGramClip
+    let av: AVQueuePlayer
+    private let loop: AVPlayerLooper
+
+    init?(clip: PawlyGramClip, preload: Bool) {
+        guard let source = clip.audio else { return nil }
+        self.clip = clip
+        av = AVQueuePlayer()
+        let item = AVPlayerItem(url: source)
+        item.preferredForwardBufferDuration = 3
+        loop = AVPlayerLooper(player: av, templateItem: item)
+        av.isMuted = true
+        if preload { av.currentItem?.preferredForwardBufferDuration = 4 }
+    }
+
+    var hasFailed: Bool {
+        return av.status == .failed || av.currentItem?.status == .failed
+    }
+
+    func activate(audible: Bool) {
+        av.isMuted = !audible
+        av.play()
+    }
+
+    func deactivate() {
+        av.pause()
+        av.isMuted = true
+    }
+
+    deinit {
+        av.pause()
+        loop.disableLooping()
+        av.removeAllItems()
+    }
+}
+
 final class PawlyGramClipsPlayer: UIView {
     private var active: ClipPlayback?
     private var spares: [String: ClipPlayback] = [:]
+    private var activeAudio: ClipAudio?
+    private var audioSpares: [String: ClipAudio] = [:]
     private let image = UIImageView()
     private let dots = UIPageControl()
     private let cache = NSCache<NSURL, UIImage>()
@@ -56,12 +96,17 @@ final class PawlyGramClipsPlayer: UIView {
     private var displayObservation: NSKeyValueObservation?
     private var observation: NSKeyValueObservation?
     private var status: NSKeyValueObservation?
+    private var audioStatus: NSKeyValueObservation?
+    private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
     private var failed = false
     var audioNeeded: ((Bool) -> Void)?
     var audible = false {
-        didSet { active?.av.isMuted = !audible }
+        didSet {
+            active?.av.isMuted = !audible
+            activeAudio?.av.isMuted = !audible
+        }
     }
     var playbackFailed: (() -> Void)?
 
@@ -114,6 +159,7 @@ final class PawlyGramClipsPlayer: UIView {
 
     @objc private func trim() {
         spares.removeAll()
+        audioSpares.removeAll()
         cache.removeAllObjects()
         let urls = requests.keys.filter { $0 != currentPhoto }
         for url in urls { requests.removeValue(forKey: url)?.cancel() }
@@ -128,6 +174,7 @@ final class PawlyGramClipsPlayer: UIView {
         displayObservation = nil
         observation = nil
         status = nil
+        stopObservingAudio()
         active?.av.pause()
         surface?.removeFromSuperlayer()
         if reuse, let active, !failed {
@@ -136,6 +183,11 @@ final class PawlyGramClipsPlayer: UIView {
         } else {
             surface?.player = nil
         }
+        activeAudio?.deactivate()
+        if reuse, let activeAudio, !failed, !activeAudio.hasFailed {
+            audioSpares[activeAudio.clip.id] = activeAudio
+        }
+        activeAudio = nil
         if !reuse { trim() }
         active = nil
         paused = false
@@ -152,9 +204,14 @@ final class PawlyGramClipsPlayer: UIView {
     func prepare(_ neighbors: [PawlyGramClip], session: URLSession) {
         let keep = Set(neighbors.map { $0.id })
         spares = spares.filter { keep.contains($0.key) }
-        for clip in neighbors where clip.id != active?.clip.id {
+        audioSpares = audioSpares.filter { keep.contains($0.key) }
+        for clip in neighbors where clip.id != active?.clip.id && clip.id != gallery?.id {
             if let url = clip.photos.first {
                 fetch(url, session: session)
+                if clip.audio != nil, audioSpares[clip.id] == nil, audioSpares.count < 5,
+                   let audio = ClipAudio(clip: clip, preload: true) {
+                    audioSpares[clip.id] = audio
+                }
             } else if spares[clip.id] == nil && spares.count < 5 {
                 spares[clip.id] = ClipPlayback(clip: clip, session: session, preload: true)
             }
@@ -190,6 +247,7 @@ final class PawlyGramClipsPlayer: UIView {
 
     func advancePhoto(_ step: Int, session: URLSession) {
         guard let gallery, gallery.photos.indices.contains(slide + step) else { return }
+        let wasFailed = failed
         slide += step
         dots.currentPage = slide
         failed = false
@@ -198,6 +256,11 @@ final class PawlyGramClipsPlayer: UIView {
         loader.startAnimating()
         for i in [slide, slide + 1, slide - 1] where gallery.photos.indices.contains(i) {
             fetch(gallery.photos[i], session: session)
+        }
+        if wasFailed {
+            paused = false
+            badge.isHidden = true
+            resumePhotoAudio()
         }
     }
 
@@ -208,12 +271,29 @@ final class PawlyGramClipsPlayer: UIView {
         }
         if active?.clip.id == clip.id && !failed { return }
         let cached = spares.removeValue(forKey: clip.id)
+        let cachedAudio = audioSpares.removeValue(forKey: clip.id)
         clear(loading: active == nil && loader.isAnimating, reuse: true)
         if !clip.photos.isEmpty {
-            audioNeeded?(false)
             gallery = clip
             dots.numberOfPages = clip.photos.count
             advancePhoto(0, session: session)
+            if clip.audio != nil {
+                let audio: ClipAudio
+                if let cachedAudio, cachedAudio.clip.audio == clip.audio, !cachedAudio.hasFailed {
+                    audio = cachedAudio
+                } else if let fresh = ClipAudio(clip: clip, preload: false) {
+                    audio = fresh
+                } else {
+                    audioNeeded?(false)
+                    return
+                }
+                activeAudio = audio
+                observeAudio(audio)
+                audioNeeded?(true)
+                audio.activate(audible: audible)
+            } else {
+                audioNeeded?(false)
+            }
             return
         }
         let slot: ClipPlayback
@@ -272,11 +352,61 @@ final class PawlyGramClipsPlayer: UIView {
         slot.activate(audible: audible)
     }
 
+    private func stopObservingAudio() {
+        audioStatus = nil
+        if let audioFailure {
+            NotificationCenter.default.removeObserver(audioFailure)
+            self.audioFailure = nil
+        }
+    }
+
+    private func observeAudio(_ audio: ClipAudio) {
+        stopObservingAudio()
+        audioStatus = audio.av.observe(\.status, options: [.initial, .new]) { [weak self, weak audio] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let audio, self.activeAudio === audio else { return }
+                if audio.hasFailed {
+                    self.failAudio(audio)
+                }
+            }
+        }
+        audioFailure = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self, weak audio] note in
+            guard let self, let audio, self.activeAudio === audio, let item = note.object as? AVPlayerItem else { return }
+            if audio.av.currentItem === item || audio.av.items().contains(where: { $0 === item }) || audio.hasFailed {
+                self.failAudio(audio)
+            }
+        }
+    }
+
+    private func failAudio(_ audio: ClipAudio) {
+        guard activeAudio === audio else { return }
+        audio.deactivate()
+        activeAudio = nil
+        stopObservingAudio()
+        if paused {
+            paused = false
+            badge.isHidden = true
+        }
+        audioNeeded?(false)
+    }
+
+    private func resumePhotoAudio() {
+        guard let gallery, gallery.audio != nil else { return }
+        if activeAudio == nil, let audio = ClipAudio(clip: gallery, preload: false) {
+            activeAudio = audio
+            observeAudio(audio)
+        }
+        guard activeAudio != nil else { return }
+        audioNeeded?(true)
+        activeAudio?.activate(audible: audible)
+    }
+
     private func fail() {
         guard !failed else { return }
         failed = true
         audioNeeded?(false)
         active?.av.pause()
+        activeAudio?.deactivate()
         loader.stopAnimating()
         state.text = russian ? "Публикация недоступна\nНажмите для повтора" : "Post unavailable\nTap to retry"
     }
@@ -289,15 +419,17 @@ final class PawlyGramClipsPlayer: UIView {
 
     func toggle() {
         if failed { playbackFailed?(); return }
-        guard let active else { return }
+        guard active != nil || activeAudio != nil else { return }
         paused.toggle()
         audioNeeded?(!paused)
         badge.isHidden = !paused
         if paused {
-            active.av.pause()
-            loader.stopAnimating()
+            active?.av.pause()
+            activeAudio?.deactivate()
+            if active != nil { loader.stopAnimating() }
         } else {
-            active.av.play()
+            active?.av.play()
+            activeAudio?.activate(audible: audible)
         }
     }
 }

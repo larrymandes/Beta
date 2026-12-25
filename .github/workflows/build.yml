@@ -116,6 +116,7 @@ jobs:
           }
           let items = parseFixture("webapp.foryou.video", "{\"itemList\":[\(post),{}]}")
           precondition(items.count == 1 && items[0].followers == 25 && items[0].counts[0] == 3)
+          precondition(items[0].audio == nil)
           precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(post)}}").first?.author == "Author")
           precondition(items[0].link.absoluteString == "https://www.tiktok.com/@sample/video/1234567890123456789")
           precondition(items[0].views == 154100 && items[0].posted?.timeIntervalSince1970 == 1700000000)
@@ -135,13 +136,21 @@ jobs:
           precondition(!items[0].matches(channelLink: short, sharedLink: other, knownId: nil))
           precondition(!items[0].matches(channelLink: short, sharedLink: short, knownId: "9999999999999999999"))
           let slide = #"{"imageURL":{"urlList":["https://p16-common-sign.tiktokcdn-eu.com/test.jpg"]}}"#
+          let sound = #"{"playUrl":"https://v45.tiktokcdn-eu.com/test.mp3"}"#
           for n in 1...2 {
               let slides = Array(repeating: slide, count: n).joined(separator: ",")
-              let photo = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slides)]}}"
+              let photo = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slides)]},\"music\":\(sound)}"
               let parsed = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(photo)}}").first
               precondition(parsed?.photos.count == n && parsed?.link.path.contains("/photo/") == true)
+              precondition(parsed?.audio?.absoluteString == "https://v45.tiktokcdn-eu.com/test.mp3")
               precondition(PawlyGramClip.postURL(parsed!.link.absoluteString) == parsed!.link)
           }
+          let silentPhoto = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide)]}}"
+          precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(silentPhoto)}}").first?.audio == nil)
+          let unsafeSound = #"{"playUrl":"https://evil.example/test.mp3"}"#
+          let unsafePhoto = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide)]},\"music\":\(unsafeSound)}"
+          let unsafe = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(unsafePhoto)}}").first
+          precondition(unsafe?.photos.count == 1 && unsafe?.audio == nil)
           precondition(!PawlyGramClip.isPostPath("/login"))
           precondition(!PawlyGramClip.isPostPath("/@sample/video/1234567890123456789?token=bad"))
           for bad in ["http://v16.tiktok.com", "https://tiktok.com.invalid", "https://evil.example"] {

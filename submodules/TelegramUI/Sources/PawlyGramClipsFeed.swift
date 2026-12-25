@@ -24,6 +24,7 @@ struct PawlyGramClipOrder {
 struct PawlyGramClip {
     let media: URL
     let photos: [URL]
+    let audio: URL?
     var channelId: Int32?
     var source: URL?
 
@@ -104,14 +105,17 @@ struct PawlyGramClip {
                 return list.compactMap { Self.mediaURL($0) }.first
             }
             guard slides.count == images.count, let first = slides.first else { return nil }
+            let music = post["music"] as? [String: Any]
             self.photos = slides
             self.media = first
             self.cover = first
+            self.audio = Self.mediaURL(music?["playUrl"]) ?? Self.mediaURL(music?["playUrlV2"])
         } else {
             guard let video = post["video"] as? [String: Any], let media = Self.mediaURL(video["playAddr"]) else { return nil }
             self.photos = []
             self.media = media
             self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
+            self.audio = nil
         }
         self.id = id
         self.handle = handle
