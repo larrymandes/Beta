@@ -383,11 +383,15 @@ private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURL
     if !forceExternal, let clip = PawlyGramClip.postURL(url),
        let root = TelegramRootController.clipRoots.object(forKey: context.account) {
         var sender: EnginePeer.Id?
+        var friendKey: String?
         if case let .chat(peerId, message, _) = urlContext, let message {
             let clipMessage = EngineMessage(message)
+            if clipMessage.effectivelyIncoming(context.account.peerId), clipMessage.author?.id == peerId {
+                friendKey = PawlyGramClipsFeed.friendKey(clipMessage.id)
+            }
             sender = clipMessage.author?.id ?? (clipMessage.effectivelyIncoming(context.account.peerId) ? peerId : context.account.peerId)
         }
-        if root.showTikTokPost(clip, sender: sender) {
+        if root.showTikTokPost(clip, sender: sender, key: friendKey) {
             dismissInput()
             return
         }

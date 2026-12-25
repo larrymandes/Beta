@@ -255,6 +255,10 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
     public var inputPanelBottomSpacing: CGFloat
     private let isCaption: Bool
     private let isAttachment: Bool
+    // Clips uses the same composer and pack picker as Telegram, with stickers but no GIFs.
+    public var commentSticker: ((TelegramMediaFile) -> Bool)?
+    public var commentInputUpdated: (() -> Void)?
+    private let commentMode: Bool
     private let customEmojiAvailable: Bool
 
     private let presentController: (ViewController) -> Void
@@ -419,7 +423,8 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
 
     private var maxCaptionLength: Int32?
 
-    public init(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, glass: Bool = false, isCaption: Bool = false, isAttachment: Bool = false, isScheduledMessages: Bool = false, customEmojiAvailable: Bool, presentController: @escaping (ViewController) -> Void, presentInGlobalOverlay: @escaping (ViewController) -> Void, getNavigationController: @escaping () -> NavigationController?, inputPanelBottomSpacing: CGFloat? = nil) {
+    public init(context: AccountContext, presentationInterfaceState: ChatPresentationInterfaceState, glass: Bool = false, isCaption: Bool = false, isAttachment: Bool = false, isScheduledMessages: Bool = false, customEmojiAvailable: Bool, presentController: @escaping (ViewController) -> Void, presentInGlobalOverlay: @escaping (ViewController) -> Void, getNavigationController: @escaping () -> NavigationController?, inputPanelBottomSpacing: CGFloat? = nil, commentMode: Bool = false) {
+        self.commentMode = commentMode
         self.context = context
         self.presentationInterfaceState = presentationInterfaceState
         self.glass = glass
@@ -470,7 +475,7 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
 
         super.init()
 
-        if !isScheduledMessages {
+        if !isScheduledMessages && !commentMode {
             self.actionButtons.sendButtonLongPressed = { [weak self] node, gesture in
                 self?.interfaceInteraction?.displaySendMessageOptions(node, gesture)
             }
@@ -551,10 +556,11 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
                 context: context,
                 chatPeerId: nil,
                 areCustomEmojiEnabled: customEmojiAvailable,
-                hasTrending: false,
-                hasStickers: false,
+                hasTrending: commentMode,
+                hasStickers: commentMode,
                 hasGifs: false,
                 maskEdge: .clip,
+                forceHasPremium: commentMode,
                 sendGif: nil
             )
         )
@@ -569,10 +575,13 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
             }
         })
         self.inputMediaInteraction = ChatEntityKeyboardInputNode.Interaction(
-            sendSticker: { _, _, _, _, _, _, _, _, _ in
-                return false
+            sendSticker: { [weak self] reference, _, scheduled, _, _, _, _, _, _ in
+                guard !scheduled else { return false }
+                return self?.commentSticker?(reference.media) ?? false
             },
-            sendEmoji: { _, _, _ in
+            sendEmoji: { [weak self] text, attribute, _ in
+                guard let self, self.commentMode else { return }
+                self.insertTextFromInputMedia(NSAttributedString(string: text, attributes: [ChatTextInputAttributes.customEmoji: attribute]))
             },
             sendGif: { _, _, _, _, _ in
                 return false
@@ -1095,11 +1104,12 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
                     useOpaqueTheme: false,
                     interaction: self.inputMediaInteraction,
                     chatPeerId: nil,
-                    stateContext: self.inputMediaNodeStateContext
+                    stateContext: self.inputMediaNodeStateContext,
+                    forceHasPremium: self.commentMode
                 )
                 inputMediaNode.clipsToBounds = true
                 inputMediaNode.externalTopPanelContainerImpl = nil
-                inputMediaNode.useExternalSearchContainer = true
+                inputMediaNode.useExternalSearchContainer = !self.commentMode
                 self.inputMediaNode = inputMediaNode
             }
 
@@ -1485,6 +1495,7 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
 
             }
             self.updateTextNodeText(animated: true)
+            self.commentInputUpdated?()
 
             if let aiButton = self.aiButton {
                 var aiButtonAlpha: CGFloat = self.heightDependentAiButtonAlpha
@@ -1785,6 +1796,11 @@ public class AttachmentTextInputPanelNode: ASDisplayNode, TGCaptionPanelView, AS
             return
         }
 
+        if self.commentMode {
+            self.updateInputTextState(self.inputTextState.replacingFlatRange(textInputNode.selectedRange, with: text), animated: true)
+            self.commentInputUpdated?()
+            return
+        }
         let attributedText = NSMutableAttributedString(attributedString: textInputNode.attributedText ?? NSAttributedString())
         let range = textInputNode.selectedRange
         attributedText.replaceCharacters(in: range, with: text)

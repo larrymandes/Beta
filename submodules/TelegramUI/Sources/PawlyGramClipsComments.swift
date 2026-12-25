@@ -10,25 +10,8 @@ import AppBundle
 import TextFormat
 import TextNodeWithEntities
 import EmojiTextAttachmentView
-import EntityKeyboard
-
-private struct DraftEntity {
-    var range: NSRange
-    let fileId: Int64
-    let packReference: StickerPackReference?
-}
-
-private struct DraftEntitySpec {
-    let fileId: Int64
-    let packReference: StickerPackReference?
-}
-
-private struct ClipPremiumEmoji {
-    let file: TelegramMediaFile
-    let fileId: Int64
-    let alt: String
-    let packReference: StickerPackReference?
-}
+import AttachmentTextInputPanelNode
+import ChatPresentationInterfaceState
 
 private enum ClipCommentBody {
     case text(String, [MessageTextEntity])
@@ -39,12 +22,6 @@ private enum ClipCommentRow {
     case pending
     case comment(EngineMessage, Int)
     case moreReplies(EngineMessage.Id)
-}
-
-private enum ClipPickerTab: Int {
-    case emoji = 0
-    case stickers = 1
-    case premium = 2
 }
 
 private enum ClipCommentStyle {
@@ -63,16 +40,16 @@ private enum ClipCommentStyle {
     }()
     static let fixedFont = UIFont.monospacedSystemFont(ofSize: 15.0, weight: .regular)
 
-    static let heartWidth: CGFloat = 58.0
-    static let topInset: CGFloat = 8.0
+    static let heartWidth: CGFloat = 48.0
+    static let topInset: CGFloat = 6.0
     static let replyButtonHeight: CGFloat = 22.0
 
     static func avatarSize(depth: Int) -> CGFloat {
-        return depth > 0 ? 28.0 : 36.0
+        return depth > 0 ? 25.0 : 36.0
     }
 
     static func avatarX(depth: Int) -> CGFloat {
-        return depth > 0 ? 58.0 : 12.0
+        return depth > 0 ? 60.0 : 14.0
     }
 
     static func textX(depth: Int) -> CGFloat {
@@ -96,7 +73,7 @@ private enum ClipCommentStyle {
         let contentBottom = textY(depth: depth) + bodyHeight
         let avatarBottom = topInset + avatarSize(depth: depth)
         if actionable {
-            return max(avatarBottom + 8.0, contentBottom + 4.0 + replyButtonHeight + 4.0)
+            return max(avatarBottom + 8.0, contentBottom + 1.0 + replyButtonHeight + 4.0)
         }
         return max(avatarBottom + 8.0, contentBottom + 8.0)
     }
@@ -223,9 +200,9 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
 
-        let title = name + (own ? (russian ? " · Вы" : " · You") : "")
+        let title = name
         authorButton.setTitle(title, for: .normal)
-        authorButton.setTitleColor(own ? .systemBlue : UIColor(white: 1.0, alpha: 0.6), for: .normal)
+        authorButton.setTitleColor(own ? .systemBlue : UIColor(white: 1.0, alpha: 0.84), for: .normal)
         authorButton.isEnabled = peer != nil
         authorButton.accessibilityLabel = name
 
@@ -246,6 +223,7 @@ private final class ClipCommentCell: UITableViewCell {
                 placeholderColor: UIColor(white: 1.0, alpha: 0.1),
                 attemptSynchronous: true
             ))
+            node.visibilityRect = CGRect(origin: .zero, size: textContent.layout.size)
             node.textNode.isUserInteractionEnabled = false
             let view = node.textNode.view
             view.isUserInteractionEnabled = false
@@ -291,7 +269,7 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.frame = CGRect(x: avatarX, y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
         authorButton.frame = CGRect(x: textX, y: ClipCommentStyle.topInset, width: textWidth, height: 18.0)
         threadLine.isHidden = depth == 0
-        threadLine.frame = CGRect(x: 48.0, y: 2.0, width: 2.0, height: max(0.0, bounds.height - 4.0))
+        threadLine.frame = CGRect(x: 31.0, y: 0.0, width: 1.0, height: max(0.0, bounds.height - 4.0))
 
         var bodyBottom = textY
         if let textContent = textContent, let textNode = textNode {
@@ -307,89 +285,15 @@ private final class ClipCommentCell: UITableViewCell {
         }
 
         replyButton.isHidden = !actionable
-        replyButton.frame = CGRect(x: textX, y: bodyBottom + 4.0, width: 120.0, height: ClipCommentStyle.replyButtonHeight)
+        replyButton.frame = CGRect(x: textX, y: bodyBottom + 1.0, width: 120.0, height: ClipCommentStyle.replyButtonHeight)
         heartButton.isHidden = !showHeart
         heartButton.frame = CGRect(x: width - ClipCommentStyle.heartWidth, y: ClipCommentStyle.topInset - 8.0, width: ClipCommentStyle.heartWidth, height: 40.0)
     }
 }
 
-private final class ClipPickerCell: UICollectionViewCell {
-    private let label = UILabel()
-    private var emojiView: EmojiTextAttachmentView?
-    private var fileId: Int64?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        contentView.backgroundColor = .clear
-        backgroundColor = .clear
-        label.textAlignment = .center
-        label.font = .systemFont(ofSize: 30.0)
-        label.textColor = .white
-        label.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
-        ])
-    }
-
-    required init?(coder: NSCoder) {
-        return nil
-    }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        label.isHidden = false
-        label.text = nil
-        emojiView?.isHidden = true
-    }
-
-    func showEmoji(_ text: String) {
-        label.isHidden = false
-        label.text = text
-        emojiView?.isHidden = true
-    }
-
-    func showFile(context: AccountContext, file: TelegramMediaFile, pointSize: CGFloat) {
-        label.isHidden = true
-        label.text = nil
-        if let emojiView = emojiView, fileId == file.fileId.id {
-            emojiView.isHidden = false
-            return
-        }
-        emojiView?.removeFromSuperview()
-        let size = CGSize(width: max(24.0, pointSize), height: max(24.0, pointSize))
-        let view = EmojiTextAttachmentView(
-            context: context,
-            userLocation: .other,
-            emoji: ChatTextInputTextCustomEmojiAttribute(
-                interactivelySelectedFromPackId: nil,
-                fileId: file.fileId.id,
-                file: file
-            ),
-            file: file,
-            cache: context.animationCache,
-            renderer: context.animationRenderer,
-            placeholderColor: UIColor(white: 1.0, alpha: 0.08),
-            pointSize: size
-        )
-        view.isUserInteractionEnabled = false
-        view.frame = contentView.bounds.insetBy(dx: 3.0, dy: 3.0)
-        contentView.addSubview(view)
-        emojiView = view
-        fileId = file.fileId.id
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        emojiView?.frame = contentView.bounds.insetBy(dx: 3.0, dy: 3.0)
-    }
-}
-
 // Read replies by channel post. Only write to the matching group thread
 // returned by Telegram, never to the channel or the group's general chat.
-final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate, UICollectionViewDataSource, UICollectionViewDelegate {
+final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let context: AccountContext
     private let hearts: ClipHeartWriter
     private var reactions: [EngineMessage.Id: ClipHeart] = [:]
@@ -399,27 +303,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private let postId: EngineMessage.Id
     private let russian: Bool
     private let table = UITableView(frame: .zero, style: .plain)
-    private let entry = UITextField()
-    private let sendButton = UIButton(type: .custom)
     private let feedback = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let refresh = UIRefreshControl()
     private let resolve = MetaDisposable()
     private let history = MetaDisposable()
-    private let stickerPacksDisposable = MetaDisposable()
-    private let premiumPacksDisposable = MetaDisposable()
-
     private let inputRow = UIView()
-    private let fieldContainer = UIView()
-    private let emojiButton = UIButton(type: .system)
-    private let stickerButton = UIButton(type: .system)
-    private let pickerPanel = UIView()
-    private let pickerContent = UIView()
-    private var pickerTabs = UISegmentedControl(items: [])
-    private let picker = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
-    private var pickerHeight: NSLayoutConstraint?
-    private var pickerTab: ClipPickerTab?
-
+    private let localEmojiNote = UILabel()
     private var root: EngineMessage.Id?
     private var comments: [EngineMessage] = []
     private var displayRows: [ClipCommentRow] = []
@@ -430,23 +320,110 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var posting = false
     private var pendingText: String?
     private var pendingEntities: [MessageTextEntity] = []
-    private var pendingRawText: String?
-    private var pendingRawEntities: [DraftEntity] = []
     private var deleted = Set<EngineMessage.Id>()
     private var retryThread = false
     private var retryPage = false
     var updatedCount: ((Int) -> Void)?
 
-    private var draftEntities: [DraftEntity] = []
-    private let emojiItems: [String] = {
-        let mapped = EmojiPagerContentComponent.staticEmojiMapping.flatMap { $0.1 }
-        if mapped.isEmpty {
-            return ["😀", "😂", "❤️", "👍", "🔥", "😍", "🙏", "🎉", "😎", "🥰", "😭", "🤔"]
+    private lazy var composer: AttachmentTextInputPanelNode = {
+        let presentation = context.sharedContext.currentPresentationData.with { $0 }
+        let state = ChatPresentationInterfaceState(
+            chatWallpaper: .builtin(WallpaperSettings()), theme: defaultDarkPresentationTheme,
+            preferredGlassType: .default, strings: presentation.strings, dateTimeFormat: presentation.dateTimeFormat,
+            nameDisplayOrder: presentation.nameDisplayOrder, limitsConfiguration: context.currentLimitsConfiguration.with { $0 },
+            fontSize: presentation.chatFontSize, bubbleCorners: presentation.chatBubbleCorners,
+            accountPeerId: context.account.peerId, mode: .standard(.default), chatLocation: .peer(id: postId.peerId),
+            subject: nil, greetingData: nil, pendingUnpinnedAllMessages: false, activeGroupCallInfo: nil,
+            hasActiveGroupCall: false, threadData: nil, isGeneralThreadClosed: nil, replyMessage: nil,
+            accountPeerColor: nil, businessIntro: nil
+        )
+        let panel = AttachmentTextInputPanelNode(
+            context: context, presentationInterfaceState: state, glass: true, customEmojiAvailable: true,
+            presentController: { [weak self] screen in self?.showOverlay?(screen) },
+            presentInGlobalOverlay: { [weak self] screen in self?.showOverlay?(screen) },
+            getNavigationController: { [weak self] in self?.telegramNavigation?() },
+            commentMode: true
+        )
+        panel.sendMessage = { [weak self] _, _ in self?.submit() }
+        panel.commentSticker = { [weak self] file in
+            guard let self, self.root != nil, !self.posting else { return false }
+            self.sendSticker(file)
+            return true
         }
-        return mapped
+        panel.commentInputUpdated = { [weak self] in
+            guard let self else { return }
+            self.updateSend()
+            self.view.setNeedsLayout()
+        }
+        panel.focusUpdated = { [weak self] focused in
+            guard focused, let sheet = self?.navigationController?.sheetPresentationController, sheet.selectedDetentIdentifier != .large else { return }
+            sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
+        }
+        panel.heightUpdated = { [weak self] _ in self?.view.setNeedsLayout() }
+        return panel
     }()
-    private var stickerFiles: [TelegramMediaFile] = []
-    private var premiumEmojis: [ClipPremiumEmoji] = []
+
+    var showOverlay: ((ViewController) -> Void)?
+    var telegramNavigation: (() -> NavigationController?)?
+    private var composerHeight: NSLayoutConstraint?
+    private let premiumCheck = MetaDisposable()
+    private let emojiLookup = MetaDisposable()
+    private var premium = false
+    private var pendingState: ChatTextInputState?
+    private var localDecoration: (String, [MessageTextEntity], Int32)?
+    private var initialBatch: Promise<([EngineMessage], Int32)?>?
+    private static var drafts: [String: (ChatTextInputState, EngineMessage.Id?, String?)] = [:]
+    private static var decorations: [String: (String, [MessageTextEntity])] = [:]
+    private var draftKey: String { String(describing: context.account.id) + "." + String(describing: postId) }
+    private func persistDraft() {
+        let state = pendingState ?? composer.inputTextState
+        if Self.drafts.count >= 30, let old = Self.drafts.keys.first { Self.drafts.removeValue(forKey: old) }
+        Self.drafts[draftKey] = state.isEmpty ? nil : (state, replyTarget, replying.title(for: .normal))
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        persistDraft()
+    }
+
+    private func draft() -> (String, [MessageTextEntity])? {
+        let value = composer.inputTextState.inputText
+        let text = value.string as NSString
+        let full = NSRange(location: 0, length: text.length)
+        let first = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: [], range: full)
+        let last = text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted, options: .backwards, range: full)
+        guard first.location != NSNotFound, last.location != NSNotFound else { return nil }
+        let range = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+        var entities: [MessageTextEntity] = []
+        value.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: range) { attribute, span, _ in
+            guard let emoji = attribute as? ChatTextInputTextCustomEmojiAttribute else { return }
+            if let file = emoji.file { self.emojiFiles[file.fileId] = file }
+            let start = span.location - range.location
+            entities.append(MessageTextEntity(range: start ..< (start + span.length), type: .CustomEmoji(stickerPack: nil, fileId: emoji.fileId)))
+        }
+        return (text.substring(with: range), entities)
+    }
+
+    private func resolveEmoji(_ messages: [EngineMessage]) {
+        var ids = Set<Int64>()
+        for message in messages {
+            if case let .text(_, entities) = body(for: message) {
+                for entity in entities {
+                    if case let .CustomEmoji(_, fileId) = entity.type { ids.insert(fileId) }
+                }
+            }
+        }
+        ids.subtract(emojiFiles.values.map { $0.fileId.id })
+        guard !ids.isEmpty else { return }
+        emojiLookup.set((context.engine.stickers.resolveInlineStickers(fileIds: Array(ids.prefix(100)))
+        |> deliverOnMainQueue).start(next: { [weak self] files in
+            guard let self, !files.isEmpty else { return }
+            for file in files.values { self.emojiFiles[file.fileId] = file }
+            self.textCache.removeAll()
+            self.table.reloadData()
+        }))
+    }
+
     private var emojiFiles: [EngineMedia.Id: TelegramMediaFile] = [:]
     private var textCache: [String: ClipCommentTextContent] = [:]
     private var lastLayoutWidth: CGFloat = 0.0
@@ -468,8 +445,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     deinit {
         resolve.dispose()
         history.dispose()
-        stickerPacksDisposable.dispose()
-        premiumPacksDisposable.dispose()
+        premiumCheck.dispose()
+        emojiLookup.dispose()
     }
 
     private func tr(_ ru: String, _ en: String) -> String {
@@ -515,157 +492,28 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         replying.addTarget(self, action: #selector(cancelReply), for: .touchUpInside)
         replying.isHidden = true
 
-        inputRow.backgroundColor = UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1.0)
-        inputRow.translatesAutoresizingMaskIntoConstraints = false
-        let separator = UIView()
-        separator.backgroundColor = UIColor(white: 1.0, alpha: 0.12)
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        inputRow.addSubview(separator)
-
-        fieldContainer.backgroundColor = UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1.0)
-        fieldContainer.layer.cornerRadius = 18.0
-        fieldContainer.clipsToBounds = true
-        fieldContainer.translatesAutoresizingMaskIntoConstraints = false
-        inputRow.addSubview(fieldContainer)
-
-        emojiButton.tintColor = .lightGray
-        let smileImage = UIImage(bundleImageName: "Chat/Context Menu/Smile")?.withRenderingMode(.alwaysTemplate) ?? UIImage(systemName: "face.smiling")?.withRenderingMode(.alwaysTemplate)
-        emojiButton.setImage(smileImage, for: .normal)
-        emojiButton.imageView?.contentMode = .scaleAspectFit
-        emojiButton.accessibilityLabel = tr("Эмодзи", "Emoji")
-        emojiButton.addTarget(self, action: #selector(emojiButtonTapped), for: .touchUpInside)
-        emojiButton.translatesAutoresizingMaskIntoConstraints = false
-        fieldContainer.addSubview(emojiButton)
-
-        entry.delegate = self
-        entry.backgroundColor = .clear
-        entry.borderStyle = .none
-        entry.textColor = .white
-        entry.tintColor = .systemBlue
-        entry.font = UIFont.systemFont(ofSize: 16.0)
-        entry.attributedPlaceholder = NSAttributedString(string: tr("Комментарий в Telegram", "Comment on Telegram"), attributes: [
-            .foregroundColor: UIColor(white: 1.0, alpha: 0.35),
-            .font: UIFont.systemFont(ofSize: 16.0)
-        ])
-        entry.returnKeyType = .send
-        entry.enablesReturnKeyAutomatically = true
-        entry.addTarget(self, action: #selector(updateSend), for: .editingChanged)
-        entry.translatesAutoresizingMaskIntoConstraints = false
-        fieldContainer.addSubview(entry)
-
-        stickerButton.tintColor = .lightGray
-        let stickerImage = UIImage(bundleImageName: "Chat/Context Menu/Sticker")?.withRenderingMode(.alwaysTemplate) ?? UIImage(systemName: "face.smiling")?.withRenderingMode(.alwaysTemplate)
-        stickerButton.setImage(stickerImage, for: .normal)
-        stickerButton.imageView?.contentMode = .scaleAspectFit
-        stickerButton.accessibilityLabel = tr("Стикеры", "Stickers")
-        stickerButton.addTarget(self, action: #selector(stickerButtonTapped), for: .touchUpInside)
-        stickerButton.translatesAutoresizingMaskIntoConstraints = false
-        fieldContainer.addSubview(stickerButton)
-
-        sendButton.backgroundColor = .systemBlue
-        sendButton.layer.cornerRadius = 18.0
-        sendButton.accessibilityLabel = tr("Отправить без звука", "Send silently")
-        sendButton.addTarget(self, action: #selector(submit), for: .touchUpInside)
-        sendButton.translatesAutoresizingMaskIntoConstraints = false
-        inputRow.addSubview(sendButton)
-        let sendIconView = UIImageView(image: (UIImage(bundleImageName: "Chat/Input/Text/SendIcon") ?? UIImage(systemName: "paperplane.fill"))?.withRenderingMode(.alwaysTemplate))
-        sendIconView.tintColor = .white
-        sendIconView.contentMode = .scaleAspectFit
-        sendIconView.isUserInteractionEnabled = false
-        sendIconView.translatesAutoresizingMaskIntoConstraints = false
-        sendButton.addSubview(sendIconView)
-
-        NSLayoutConstraint.activate([
-            inputRow.heightAnchor.constraint(equalToConstant: 52.0),
-            separator.topAnchor.constraint(equalTo: inputRow.topAnchor),
-            separator.leadingAnchor.constraint(equalTo: inputRow.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: inputRow.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 0.5),
-
-            fieldContainer.leadingAnchor.constraint(equalTo: inputRow.leadingAnchor, constant: 10.0),
-            fieldContainer.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8.0),
-            fieldContainer.centerYAnchor.constraint(equalTo: inputRow.centerYAnchor),
-            fieldContainer.heightAnchor.constraint(equalToConstant: 36.0),
-
-            emojiButton.leadingAnchor.constraint(equalTo: fieldContainer.leadingAnchor, constant: 2.0),
-            emojiButton.centerYAnchor.constraint(equalTo: fieldContainer.centerYAnchor),
-            emojiButton.widthAnchor.constraint(equalToConstant: 34.0),
-            emojiButton.heightAnchor.constraint(equalToConstant: 36.0),
-
-            entry.leadingAnchor.constraint(equalTo: emojiButton.trailingAnchor, constant: 2.0),
-            entry.trailingAnchor.constraint(equalTo: stickerButton.leadingAnchor, constant: -2.0),
-            entry.topAnchor.constraint(equalTo: fieldContainer.topAnchor),
-            entry.bottomAnchor.constraint(equalTo: fieldContainer.bottomAnchor),
-
-            stickerButton.trailingAnchor.constraint(equalTo: fieldContainer.trailingAnchor, constant: -2.0),
-            stickerButton.centerYAnchor.constraint(equalTo: fieldContainer.centerYAnchor),
-            stickerButton.widthAnchor.constraint(equalToConstant: 34.0),
-            stickerButton.heightAnchor.constraint(equalToConstant: 36.0),
-
-            sendButton.trailingAnchor.constraint(equalTo: inputRow.trailingAnchor, constant: -10.0),
-            sendButton.centerYAnchor.constraint(equalTo: inputRow.centerYAnchor),
-            sendButton.widthAnchor.constraint(equalToConstant: 36.0),
-            sendButton.heightAnchor.constraint(equalToConstant: 36.0),
-
-            sendIconView.centerXAnchor.constraint(equalTo: sendButton.centerXAnchor),
-            sendIconView.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
-            sendIconView.widthAnchor.constraint(equalToConstant: 22.0),
-            sendIconView.heightAnchor.constraint(equalToConstant: 22.0)
-        ])
-
-        pickerPanel.backgroundColor = UIColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1.0)
-        pickerPanel.clipsToBounds = true
-        pickerPanel.translatesAutoresizingMaskIntoConstraints = false
-        pickerContent.backgroundColor = .clear
-        pickerContent.translatesAutoresizingMaskIntoConstraints = false
-        pickerPanel.addSubview(pickerContent)
-
-        pickerTabs = UISegmentedControl(items: [tr("Эмодзи", "Emoji"), tr("Стикеры", "Stickers"), tr("Премиум", "Premium")])
-        pickerTabs.selectedSegmentIndex = 0
-        pickerTabs.selectedSegmentTintColor = UIColor(white: 1.0, alpha: 0.16)
-        pickerTabs.backgroundColor = UIColor(white: 1.0, alpha: 0.06)
-        pickerTabs.setTitleTextAttributes([
-            .foregroundColor: UIColor(white: 1.0, alpha: 0.6),
-            .font: UIFont.systemFont(ofSize: 13.0, weight: .medium)
-        ], for: .normal)
-        pickerTabs.setTitleTextAttributes([
-            .foregroundColor: UIColor.white,
-            .font: UIFont.systemFont(ofSize: 13.0, weight: .semibold)
-        ], for: .selected)
-        pickerTabs.addTarget(self, action: #selector(pickerTabChanged), for: .valueChanged)
-        pickerTabs.translatesAutoresizingMaskIntoConstraints = false
-        pickerContent.addSubview(pickerTabs)
-
-        picker.backgroundColor = .clear
-        picker.dataSource = self
-        picker.delegate = self
-        picker.alwaysBounceVertical = true
-        picker.showsVerticalScrollIndicator = false
-        picker.register(ClipPickerCell.self, forCellWithReuseIdentifier: "Picker")
-        picker.translatesAutoresizingMaskIntoConstraints = false
-        pickerContent.addSubview(picker)
-
-        NSLayoutConstraint.activate([
-            pickerContent.topAnchor.constraint(equalTo: pickerPanel.topAnchor),
-            pickerContent.leadingAnchor.constraint(equalTo: pickerPanel.leadingAnchor),
-            pickerContent.trailingAnchor.constraint(equalTo: pickerPanel.trailingAnchor),
-            pickerContent.heightAnchor.constraint(equalToConstant: 290.0),
-
-            pickerTabs.topAnchor.constraint(equalTo: pickerContent.topAnchor, constant: 8.0),
-            pickerTabs.leadingAnchor.constraint(equalTo: pickerContent.leadingAnchor, constant: 10.0),
-            pickerTabs.trailingAnchor.constraint(equalTo: pickerContent.trailingAnchor, constant: -10.0),
-            pickerTabs.heightAnchor.constraint(equalToConstant: 34.0),
-
-            picker.topAnchor.constraint(equalTo: pickerTabs.bottomAnchor, constant: 4.0),
-            picker.leadingAnchor.constraint(equalTo: pickerContent.leadingAnchor),
-            picker.trailingAnchor.constraint(equalTo: pickerContent.trailingAnchor),
-            picker.bottomAnchor.constraint(equalTo: pickerContent.bottomAnchor)
-        ])
-        let heightConstraint = pickerPanel.heightAnchor.constraint(equalToConstant: 0.0)
-        heightConstraint.isActive = true
-        pickerHeight = heightConstraint
-
-        let stack = UIStackView(arrangedSubviews: [table, feedback, replying, inputRow, pickerPanel])
+        inputRow.backgroundColor = .black
+        inputRow.addSubview(composer.view)
+        composerHeight = inputRow.heightAnchor.constraint(equalToConstant: 56)
+        composerHeight?.isActive = true
+        premiumCheck.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+        |> deliverOnMainQueue).start(next: { [weak self] peer in
+            self?.premium = peer?.isPremium == true
+            self?.updateSend()
+         }))
+        if let saved = Self.drafts[draftKey] {
+            composer.updateInputTextState(saved.0, animated: false)
+            replyTarget = saved.1
+            replying.setTitle(saved.2, for: .normal)
+            replying.isHidden = saved.1 == nil
+        }
+        localEmojiNote.text = tr("Без Premium другим отправятся обычные эмодзи", "Without Premium, others will see standard emoji")
+        localEmojiNote.font = .preferredFont(forTextStyle: .caption1)
+        localEmojiNote.textColor = .secondaryLabel
+        localEmojiNote.textAlignment = .center
+        localEmojiNote.numberOfLines = 0
+        localEmojiNote.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [table, feedback, replying, localEmojiNote, inputRow])
         stack.axis = .vertical
         stack.spacing = 0.0
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -683,7 +531,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             spinner.centerYAnchor.constraint(equalTo: table.centerYAnchor)
         ])
 
-        loadPickerPacks()
         connect()
     }
 
@@ -699,217 +546,14 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 self?.table.reloadData()
             }
         }
-        if pickerTab != nil {
-            updatePickerLayout()
-        }
-    }
-
-    private func loadPickerPacks() {
-        stickerPacksDisposable.set((context.engine.itemCollections.allItems(namespace: Namespaces.ItemCollection.CloudStickerPacks)
-        |> deliverOnMainQueue).start(next: { [weak self] items in
-            guard let self else { return }
-            var seen = Set<Int64>()
-            var files: [TelegramMediaFile] = []
-            for rawItem in items {
-                guard let item = rawItem as? StickerPackItem else { continue }
-                let file = item.file._parse()
-                guard file.isSticker || file.isAnimatedSticker || file.isVideoSticker else { continue }
-                if seen.insert(file.fileId.id).inserted {
-                    files.append(file)
-                    self.emojiFiles[EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: file.fileId.id)] = file
-                }
+        if width > 0 {
+            let size = CGSize(width: width, height: max(240, view.bounds.height - view.safeAreaInsets.top - 72))
+            let height = composer.updateLayoutSize(size, keyboardHeight: 0, sideInset: 0, animated: false)
+            if let constraint = composerHeight, abs(constraint.constant - height) > 0.5 {
+                constraint.constant = height
             }
-            self.stickerFiles = files
-            if self.pickerTab == .stickers {
-                self.picker.reloadData()
-            }
-        }))
-        premiumPacksDisposable.set((context.engine.itemCollections.allItems(namespace: Namespaces.ItemCollection.CloudEmojiPacks)
-        |> deliverOnMainQueue).start(next: { [weak self] items in
-            guard let self else { return }
-            var seen = Set<Int64>()
-            var emojis: [ClipPremiumEmoji] = []
-            for rawItem in items {
-                guard let item = rawItem as? StickerPackItem else { continue }
-                let file = item.file._parse()
-                var alt: String?
-                var packReference: StickerPackReference?
-                for attribute in file.attributes {
-                    if case let .CustomEmoji(_, _, attributeAlt, attributePack) = attribute {
-                        alt = attributeAlt
-                        packReference = attributePack
-                        break
-                    }
-                }
-                guard let alt = alt, !alt.isEmpty else { continue }
-                if seen.insert(file.fileId.id).inserted {
-                    emojis.append(ClipPremiumEmoji(file: file, fileId: file.fileId.id, alt: alt, packReference: packReference))
-                    self.emojiFiles[EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: file.fileId.id)] = file
-                }
-            }
-            self.premiumEmojis = emojis
-            if self.pickerTab == .premium {
-                self.picker.reloadData()
-            }
-        }))
-    }
-
-    private func updatePickerLayout() {
-        guard let layout = picker.collectionViewLayout as? UICollectionViewFlowLayout else { return }
-        let width = picker.bounds.width > 0.0 ? picker.bounds.width : view.bounds.width
-        guard width > 0.0 else { return }
-        let columns: CGFloat = pickerTab == .emoji ? 6.0 : 4.0
-        let inset: CGFloat = 10.0
-        let spacing: CGFloat = 6.0
-        let available = max(0.0, width - inset * 2.0 - spacing * (columns - 1.0))
-        let item = floor(available / columns)
-        guard item > 0.0 else { return }
-        let itemSize = CGSize(width: item, height: item)
-        let sectionInset = UIEdgeInsets(top: 8.0, left: inset, bottom: 8.0, right: inset)
-        if layout.itemSize != itemSize || layout.minimumInteritemSpacing != spacing || layout.minimumLineSpacing != spacing || layout.sectionInset != sectionInset {
-            layout.itemSize = itemSize
-            layout.minimumInteritemSpacing = spacing
-            layout.minimumLineSpacing = spacing
-            layout.sectionInset = sectionInset
-            layout.invalidateLayout()
+            composer.frame = CGRect(x: 0, y: 0, width: width, height: height)
         }
-    }
-
-    @objc private func pickerTabChanged() {
-        guard let tab = ClipPickerTab(rawValue: pickerTabs.selectedSegmentIndex) else { return }
-        pickerTab = tab
-        picker.reloadData()
-        updatePickerLayout()
-    }
-
-    @objc private func emojiButtonTapped() {
-        setPicker(pickerTab == .emoji ? nil : .emoji, animated: true)
-    }
-
-    @objc private func stickerButtonTapped() {
-        setPicker((pickerTab == .stickers || pickerTab == .premium) ? nil : .stickers, animated: true)
-    }
-
-    private func setPicker(_ tab: ClipPickerTab?, animated: Bool) {
-        if pickerTab == tab && tab == nil {
-            return
-        }
-        pickerTab = tab
-        if let tab = tab {
-            if entry.isFirstResponder {
-                entry.resignFirstResponder()
-            }
-            pickerTabs.selectedSegmentIndex = tab.rawValue
-            pickerHeight?.constant = 290.0
-            picker.reloadData()
-            updatePickerLayout()
-        } else {
-            pickerHeight?.constant = 0.0
-        }
-        let changes: () -> Void = { [weak self] in
-            _ = self?.view.layoutIfNeeded()
-        }
-        if animated {
-            UIView.animate(withDuration: 0.22, delay: 0.0, options: [.beginFromCurrentState, .curveEaseOut], animations: changes, completion: nil)
-        } else {
-            changes()
-        }
-    }
-
-    private func hidePicker(animated: Bool) {
-        guard pickerTab != nil else { return }
-        pickerTab = nil
-        pickerHeight?.constant = 0.0
-        let changes: () -> Void = { [weak self] in
-            _ = self?.view.layoutIfNeeded()
-        }
-        if animated {
-            UIView.animate(withDuration: 0.22, delay: 0.0, options: [.beginFromCurrentState, .curveEaseOut], animations: changes, completion: nil)
-        } else {
-            changes()
-        }
-    }
-
-    // MARK: - Draft editing
-
-    private func currentSelection() -> (location: Int, length: Int) {
-        let ns = (entry.text ?? "") as NSString
-        guard entry.isFirstResponder, let selected = entry.selectedTextRange else {
-            return (ns.length, 0)
-        }
-        let start = entry.offset(from: entry.beginningOfDocument, to: selected.start)
-        let end = entry.offset(from: entry.beginningOfDocument, to: selected.end)
-        let location = max(0, min(start, ns.length))
-        let upper = max(location, min(end, ns.length))
-        return (location, upper - location)
-    }
-
-    private func insertDraftText(_ text: String, entity: DraftEntitySpec?) {
-        guard !posting, !text.isEmpty else { return }
-        let ns = (entry.text ?? "") as NSString
-        let currentLength = ns.length
-        let selection = currentSelection()
-        let location = min(selection.location, currentLength)
-        let length = min(selection.length, currentLength - location)
-        let range = NSRange(location: location, length: length)
-        let insertedLength = text.utf16.count
-        let delta = insertedLength - length
-        let rangeEnd = NSMaxRange(range)
-        var updated: [DraftEntity] = []
-        for existing in draftEntities {
-            let start = existing.range.location
-            let end = NSMaxRange(existing.range)
-            if length > 0 {
-                if start < rangeEnd && end > location {
-                    continue
-                }
-            } else if location > start && location < end {
-                continue
-            }
-            if start >= rangeEnd {
-                updated.append(DraftEntity(range: NSRange(location: start + delta, length: existing.range.length), fileId: existing.fileId, packReference: existing.packReference))
-            } else {
-                updated.append(existing)
-            }
-        }
-        if let entity = entity {
-            updated.append(DraftEntity(range: NSRange(location: location, length: insertedLength), fileId: entity.fileId, packReference: entity.packReference))
-        }
-        updated.sort { $0.range.location < $1.range.location }
-        entry.text = ns.replacingCharacters(in: range, with: text)
-        draftEntities = updated
-        if entry.isFirstResponder {
-            let caret = location + insertedLength
-            if let position = entry.position(from: entry.beginningOfDocument, offset: caret) {
-                entry.selectedTextRange = entry.textRange(from: position, to: position)
-            }
-        }
-        updateSend()
-    }
-
-    private func trimmedDraft() -> (text: String, entities: [MessageTextEntity])? {
-        let raw = entry.text ?? ""
-        let ns = raw as NSString
-        let length = ns.length
-        guard length > 0 else { return nil }
-        let whitespace = CharacterSet.whitespacesAndNewlines
-        let fullRange = NSRange(location: 0, length: length)
-        let first = ns.rangeOfCharacter(from: whitespace.inverted, options: [], range: fullRange)
-        let last = ns.rangeOfCharacter(from: whitespace.inverted, options: [.backwards], range: fullRange)
-        guard first.location != NSNotFound, last.location != NSNotFound else { return nil }
-        let start = first.location
-        let end = NSMaxRange(last)
-        guard end > start else { return nil }
-        let text = ns.substring(with: NSRange(location: start, length: end - start))
-        var entities: [MessageTextEntity] = []
-        for draft in draftEntities.sorted(by: { $0.range.location < $1.range.location }) {
-            let lower = draft.range.location
-            let upper = NSMaxRange(draft.range)
-            guard lower >= start, upper <= end, upper > lower else { continue }
-            let range = (lower - start) ..< (upper - start)
-            entities.append(MessageTextEntity(range: range, type: .CustomEmoji(stickerPack: draft.packReference, fileId: draft.fileId)))
-        }
-        return (text, entities)
     }
 
     private func show(_ message: String?) {
@@ -923,6 +567,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         show(nil)
         updateSend()
         spinner.startAnimating()
+        let initial = Promise<([EngineMessage], Int32)?>()
+        initialBatch = initial
+        initial.set(context.engine.messages.channelPostComments(postId: postId, before: 0))
         resolve.set((context.engine.messages.fetchChannelReplyThreadMessage(messageId: postId, atMessageId: nil)
         |> deliverOnMainQueue).start(next: { [weak self] thread in
             guard let self else { return }
@@ -932,6 +579,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 return
             }
             self.root = id
+            if let target = self.replyTarget, target.peerId != id.peerId { self.cancelReply() }
             self.updateSend()
             self.load(before: 0)
         }, error: { [weak self] _ in self?.unavailable() }))
@@ -973,8 +621,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         if comments.isEmpty && pendingText == nil {
             spinner.startAnimating()
         }
-        history.set((context.engine.messages.channelPostComments(postId: postId, before: before)
-        |> deliverOnMainQueue).start(next: { [weak self] page in
+        let batchRequest = initialBatch
+        let pageSignal = batchRequest?.get() ?? context.engine.messages.channelPostComments(postId: postId, before: before)
+        initialBatch = nil
+        history.set((pageSignal
+        |> take(1)
+        |> deliverOnMainQueue).start(next: { [weak self, batchRequest] page in
+            _ = batchRequest
             guard let self else { return }
             self.spinner.stopAnimating()
             self.refresh.endRefreshing()
@@ -992,7 +645,23 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             for message in batch where !self.hearts.busy(message.id) {
                 self.reactions[message.id] = ClipHeart(message)
             }
-            let previous = firstPage ? [] : self.comments
+            if firstPage {
+                self.textCache.removeAll()
+                if let (text, entities, newest) = self.localDecoration {
+                    let matches = batch.filter { $0.author?.id == self.context.account.peerId && $0.id.id > newest && $0.text == text }
+                    if matches.count == 1, let match = matches.first {
+                        if Self.decorations.count >= 200, let old = Self.decorations.keys.first { Self.decorations[old] = nil }
+                        Self.decorations[self.draftKey + "." + String(match.id.id)] = (text, entities)
+                    }
+                    self.localDecoration = nil
+                }
+            }
+            let previous: [EngineMessage]
+            if firstPage, let oldest = batch.map({ $0.id.id }).min(), count > Int32(batch.count) {
+                previous = self.comments.filter { $0.id.id < oldest }
+            } else {
+                previous = firstPage ? [] : self.comments
+            }
             var knownIds = Set(previous.map { $0.id })
             var combined = previous
             var addedAny = false
@@ -1003,6 +672,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
             combined.sort { $0.id.id > $1.id.id }
             self.comments = combined
+            self.resolveEmoji(combined)
+            self.title = self.tr("Комментарии", "Comments") + " · " + String(count)
             self.more = addedAny && self.comments.count < Int(count)
             self.total = Int(count)
             self.updatedCount?(self.total)
@@ -1084,6 +755,18 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         displayRows = rows
     }
 
+    private func expandTarget() {
+        guard var id = replyTarget else { return }
+        var seen = Set<EngineMessage.Id>()
+        while seen.insert(id).inserted {
+            expandedParents.insert(id)
+            guard let message = comments.first(where: { $0.id == id }),
+                  let item = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first,
+                  item.messageId != root else { break }
+            id = item.messageId
+        }
+    }
+
     @objc private func cancelReply() {
         replyTarget = nil
         replying.isHidden = true
@@ -1094,8 +777,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         replyTarget = message.id
         replying.setTitle(tr("  Ответ для ", "  Replying to ") + name, for: .normal)
         replying.isHidden = false
-        hidePicker(animated: false)
-        entry.becomeFirstResponder()
+        composer.activateInput()
     }
 
     private func like(_ message: EngineMessage, cell: ClipCommentCell) {
@@ -1121,110 +803,40 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
-    @objc private func updateSend() {
+    private func updateSend() {
         replying.isEnabled = !posting
-        entry.isEnabled = !posting
-        emojiButton.isEnabled = !posting
-        stickerButton.isEnabled = !posting
-        pickerTabs.isEnabled = !posting
-        picker.isUserInteractionEnabled = !posting
-        let text = (entry.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        sendButton.isEnabled = root != nil && !posting && !text.isEmpty
-        sendButton.alpha = sendButton.isEnabled ? 1.0 : 0.4
-    }
-
-    func textFieldDidBeginEditing(_ textField: UITextField) {
-        hidePicker(animated: false)
-    }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        submit()
-        return false
-    }
-
-    private func deleteDraftEntity(_ index: Int, ns: NSString) {
-        let entity = draftEntities.remove(at: index)
-        let entityRange = entity.range
-        let result = ns.replacingCharacters(in: entityRange, with: "")
-        draftEntities = draftEntities.map { item in
-            if item.range.location >= NSMaxRange(entityRange) {
-                return DraftEntity(range: NSRange(location: item.range.location - entityRange.length, length: item.range.length), fileId: item.fileId, packReference: item.packReference)
-            }
-            return item
-        }
-        entry.text = result
-        let resultLength = (result as NSString).length
-        let target = max(0, min(entityRange.location, resultLength))
-        if let position = entry.position(from: entry.beginningOfDocument, offset: target) {
-            entry.selectedTextRange = entry.textRange(from: position, to: position)
-        }
-        updateSend()
-    }
-
-    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        let ns = (textField.text ?? "") as NSString
-        let currentLength = ns.length
-        let location = max(0, min(range.location, currentLength))
-        let length = max(0, min(range.length, currentLength - location))
-        let safeRange = NSRange(location: location, length: length)
-        let rangeEnd = NSMaxRange(safeRange)
-
-        // Deleting a tracked custom emoji removes the whole glyph instead of
-        // leaving half of its fallback character behind.
-        if string.isEmpty {
-            if length == 0, let index = draftEntities.firstIndex(where: { NSMaxRange($0.range) == location && $0.range.length > 0 }) {
-                deleteDraftEntity(index, ns: ns)
-                return false
-            }
-            if length > 0, let index = draftEntities.firstIndex(where: { location >= $0.range.location && rangeEnd <= NSMaxRange($0.range) }) {
-                deleteDraftEntity(index, ns: ns)
-                return false
+        composer.view.isUserInteractionEnabled = !posting
+        let state = composer.inputTextState
+        var showNote = false
+        if !premium && !state.isEmpty {
+            let value = state.inputText
+            value.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: value.length)) { attribute, _, stop in
+                if attribute != nil { showNote = true; stop.pointee = true }
             }
         }
-
-        let insertedLength = string.utf16.count
-        let delta = insertedLength - length
-        var updated: [DraftEntity] = []
-        for existing in draftEntities {
-            let start = existing.range.location
-            let end = NSMaxRange(existing.range)
-            if length > 0 {
-                if start < rangeEnd && end > location {
-                    continue
-                }
-            } else if location > start && location < end {
-                continue
-            }
-            if start >= rangeEnd {
-                updated.append(DraftEntity(range: NSRange(location: start + delta, length: existing.range.length), fileId: existing.fileId, packReference: existing.packReference))
-            } else {
-                updated.append(existing)
-            }
-        }
-        draftEntities = updated
-        return true
+        localEmojiNote.isHidden = !showNote
+        composer.updateSendButtonEnabled(root != nil && !posting && !state.isEmpty, animated: false)
     }
 
-    @objc private func submit() {
-        guard let root = root, !posting else { return }
-        guard let draft = trimmedDraft() else { return }
-        guard draft.text.utf16.count <= 4096 else {
+    private func submit() {
+        guard let root, !posting, let (text, entities) = draft() else { return }
+        guard text.utf16.count <= 4096 else {
             show(tr("Комментарий слишком длинный", "Comment is too long"))
             return
         }
-        let rawText = entry.text ?? ""
-        let rawEntities = draftEntities
+        let newest = comments.first?.id.id ?? 0
+        let localOnly = !premium && !entities.isEmpty
+        pendingState = composer.inputTextState
+        persistDraft()
+        let key = draftKey
         // A pre-send page could otherwise overwrite the refreshed first page.
         history.set(nil)
         loading = false
         refresh.endRefreshing()
         posting = true
-        pendingText = draft.text
-        pendingEntities = draft.entities
-        pendingRawText = rawText
-        pendingRawEntities = rawEntities
-        entry.text = nil
-        draftEntities = []
+        pendingText = text
+        pendingEntities = entities
+        composer.updateInputTextState(ChatTextInputState(), animated: false)
         textCache.removeAll()
         rebuildRows()
         updateSend()
@@ -1236,18 +848,20 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let nextTotal = total + 1
         // The network send must survive dismissal of the sheet. No automatic
         // resubmission on refresh, and only the server's .done counts as sent.
-        let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, target: replyTarget, text: draft.text, entities: draft.entities)
+        let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, target: replyTarget, text: text, entities: localOnly ? [] : entities)
         |> deliverOnMainQueue).start(next: { [weak self] event in
             guard case .done = event else { return }
             onCount?(nextTotal)
+            Self.drafts[key] = nil
             guard let self else { return }
+            if localOnly { self.localDecoration = (text, entities, newest) }
+            self.pendingState = nil
+            self.expandTarget()
             self.cancelReply()
             self.total = nextTotal
             self.posting = false
             self.pendingText = nil
             self.pendingEntities = []
-            self.pendingRawText = nil
-            self.pendingRawEntities = []
             self.rebuildRows()
             self.updateSend()
             self.table.reloadData()
@@ -1257,12 +871,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             self.posting = false
             self.pendingText = nil
             self.pendingEntities = []
-            if let rawText = self.pendingRawText {
-                self.entry.text = rawText
-            }
-            self.draftEntities = self.pendingRawEntities
-            self.pendingRawText = nil
-            self.pendingRawEntities = []
+            if let state = self.pendingState { self.composer.updateInputTextState(state, animated: false) }
+            self.pendingState = nil
             self.textCache.removeAll()
             self.rebuildRows()
             self.updateSend()
@@ -1279,8 +889,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         posting = true
         pendingText = tr("Стикер", "Sticker")
         pendingEntities = []
-        pendingRawText = nil
-        pendingRawEntities = []
         textCache.removeAll()
         rebuildRows()
         updateSend()
@@ -1295,6 +903,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             guard case .done = event else { return }
             onCount?(nextTotal)
             guard let self else { return }
+            self.expandTarget()
             self.cancelReply()
             self.total = nextTotal
             self.posting = false
@@ -1336,6 +945,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private func body(for message: EngineMessage) -> ClipCommentBody {
         if !message.text.isEmpty {
             let entities = message.attributes.compactMap { $0 as? TextEntitiesMessageAttribute }.first?.entities ?? []
+            if message.author?.id == context.account.peerId,
+               let local = Self.decorations[draftKey + "." + String(message.id.id)], local.0 == message.text {
+                return .text(message.text, local.1)
+            }
             return .text(message.text, entities)
         }
         if let file = stickerFile(in: message) {
@@ -1442,7 +1055,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             let cell = tableView.dequeueReusableCell(withIdentifier: "Comment", for: indexPath) as? ClipCommentCell ?? ClipCommentCell(style: .default, reuseIdentifier: "Comment")
             let peer = message.author
             let own = peer?.id == context.account.peerId
-            let name = peer?.debugDisplayTitle ?? tr("Пользователь", "User")
+            let stamp = RelativeDateTimeFormatter()
+            stamp.locale = Locale(identifier: russian ? "ru_RU" : "en_US")
+            stamp.unitsStyle = .abbreviated
+            let age = stamp.localizedString(for: Date(timeIntervalSince1970: Double(message.timestamp)), relativeTo: Date())
+            let name = peer?.compactDisplayTitle ?? tr("Пользователь", "User")
             let width = tableView.bounds.width > 0.0 ? tableView.bounds.width : view.bounds.width
             let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: true)
             var content: ClipCommentTextContent?
@@ -1454,7 +1071,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 sticker = file
             }
             let heart = reactions[message.id] ?? ClipHeart(message)
-            cell.display(context: context, peer: peer, name: name, own: own, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
+            cell.display(context: context, peer: peer, name: name + " · " + age, own: own, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
             cell.onProfile = { [weak self] in
                 guard let self, let peer = peer, let open = self.openProfile else { return }
                 self.dismiss(animated: true) { open(peer) }
@@ -1489,90 +1106,66 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard !posting, displayRows.indices.contains(indexPath.row), case let .comment(message, _) = displayRows[indexPath.row], message.author?.id == context.account.peerId,
-              let root = root, message.id.peerId == root.peerId, message.id != root else { return nil }
-        let action = UIContextualAction(style: .destructive, title: tr("Удалить", "Delete")) { [weak self] _, _, done in
-            guard let self, !self.posting, self.comments.contains(where: { $0.id == message.id }) else {
-                done(false)
-                return
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        guard displayRows.indices.contains(indexPath.row), case let .comment(message, _) = displayRows[indexPath.row] else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let self else { return nil }
+            var actions: [UIMenuElement] = [
+                UIAction(title: self.tr("Ответить", "Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                    self?.beginReply(message, name: message.author?.compactDisplayTitle ?? "")
+                }
+            ]
+            if !message.text.isEmpty {
+                actions.append(UIAction(title: self.tr("Скопировать", "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = message.text
+                })
             }
-            if self.replyTarget == message.id {
-                self.cancelReply()
+            if let peer = message.author {
+                actions.append(UIAction(title: self.tr("Профиль", "Profile"), image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
+                    guard let self, let open = self.openProfile else { return }
+                    self.dismiss(animated: true) { open(peer) }
+                })
+                if peer.id == self.context.account.peerId {
+                    actions.append(UIAction(title: self.tr("Удалить", "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                        self?.removeComment(message)
+                    })
+                }
             }
-            self.deleted.insert(message.id)
-            self.comments.removeAll(where: { $0.id == message.id })
-            self.reactions.removeValue(forKey: message.id)
-            self.total = max(0, self.total - 1)
-            self.updatedCount?(self.total)
-            self.rebuildRows()
-            done(true)
-            self.table.reloadData()
-            if self.comments.isEmpty && self.pendingText == nil {
-                self.show(self.tr("Комментариев пока нет", "No comments yet"))
-            }
-            let _ = self.context.engine.messages.deleteMessagesInteractively(messageIds: [message.id], type: .forEveryone).start()
-        }
-        let config = UISwipeActionsConfiguration(actions: [action])
-        config.performsFirstActionWithFullSwipe = false
-        return config
-    }
-
-    // MARK: - Picker collection view
-
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        switch pickerTab {
-        case .emoji:
-            return emojiItems.count
-        case .stickers:
-            return stickerFiles.count
-        case .premium:
-            return premiumEmojis.count
-        case .none:
-            return 0
+            return UIMenu(children: actions)
         }
     }
 
-    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "Picker", for: indexPath) as? ClipPickerCell ?? ClipPickerCell(frame: .zero)
-        let itemSize = (collectionView.collectionViewLayout as? UICollectionViewFlowLayout)?.itemSize ?? CGSize(width: 48.0, height: 48.0)
-        let point = max(32.0, min(itemSize.width, itemSize.height))
-        switch pickerTab {
-        case .emoji:
-            if emojiItems.indices.contains(indexPath.item) {
-                cell.showEmoji(emojiItems[indexPath.item])
+    private func removeComment(_ message: EngineMessage) {
+        guard !posting, let root, message.author?.id == context.account.peerId,
+              message.id.peerId == root.peerId, message.id != root, !deleted.contains(message.id) else { return }
+        if replyTarget == message.id { cancelReply() }
+        deleted.insert(message.id)
+        rebuildRows()
+        table.reloadData()
+        let _ = (context.engine.messages.deleteMessagesInteractively(messageIds: [message.id], type: .forEveryone)
+        |> deliverOnMainQueue).start(completed: { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self else { return }
+                let _ = (self.context.engine.messages.getMessagesLoadIfNecessary([message.id], strategy: .cloud(skipLocal: true))
+                |> deliverOnMainQueue).start(next: { [weak self] result in
+                    guard let self, case let .result(list) = result else { return }
+                    self.deleted.remove(message.id)
+                    if list.contains(where: { $0.id == message.id }) {
+                        self.show(self.tr("Удаление не подтверждено", "Deletion not confirmed"))
+                    } else {
+                        self.comments.removeAll { $0.id == message.id }
+                        self.reactions[message.id] = nil
+                        self.total = max(0, self.total - 1)
+                        self.updatedCount?(self.total)
+                    }
+                    self.rebuildRows()
+                    self.table.reloadData()
+                }, error: { [weak self] _ in
+                    self?.deleted.remove(message.id)
+                    self?.rebuildRows()
+                    self?.table.reloadData()
+                })
             }
-        case .stickers:
-            if stickerFiles.indices.contains(indexPath.item) {
-                cell.showFile(context: context, file: stickerFiles[indexPath.item], pointSize: point)
-            }
-        case .premium:
-            if premiumEmojis.indices.contains(indexPath.item) {
-                cell.showFile(context: context, file: premiumEmojis[indexPath.item].file, pointSize: point)
-            }
-        case .none:
-            break
-        }
-        return cell
-    }
-
-    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
-        switch pickerTab {
-        case .emoji:
-            if emojiItems.indices.contains(indexPath.item) {
-                insertDraftText(emojiItems[indexPath.item], entity: nil)
-            }
-        case .stickers:
-            if stickerFiles.indices.contains(indexPath.item) {
-                sendSticker(stickerFiles[indexPath.item])
-            }
-        case .premium:
-            if premiumEmojis.indices.contains(indexPath.item) {
-                let item = premiumEmojis[indexPath.item]
-                insertDraftText(item.alt, entity: DraftEntitySpec(fileId: item.fileId, packReference: item.packReference))
-            }
-        case .none:
-            break
-        }
+        })
     }
 }

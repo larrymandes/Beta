@@ -89,12 +89,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     private var clipsController: PawlyGramClipsController?
     static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
 
-    func showTikTokPost(_ url: URL, sender: EnginePeer.Id? = nil) -> Bool {
+    func showTikTokPost(_ url: URL, sender: EnginePeer.Id? = nil, key: String? = nil) -> Bool {
         guard let clipsController = self.clipsController, let tabs = self.rootTabController,
               let index = tabs.controllers.firstIndex(where: { $0 === clipsController }) else { return false }
         self.popToRoot(animated: false)
         tabs.selectedIndex = index
-        clipsController.openPost(url, sender: sender)
+        clipsController.openPost(url, sender: sender, key: key)
         return true
     }
     
@@ -251,6 +251,17 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
                 DispatchQueue.main.async { update(false) }
                 return .single(Void())
             })
+        }
+        clipsController.openHistoryClip = { [weak self] url in
+            _ = self?.showTikTokPost(url)
+        }
+        clipsController.showClipSettings = { [weak self] in
+            guard let self else { return }
+            self.pushViewController(pawlyGramClipsSettingsController(context: self.context))
+        }
+        clipsController.openFriendMessage = { [weak self] message in
+            guard let self, let author = message.author else { return }
+            self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: self, context: self.context, chatLocation: .peer(author), subject: .message(id: .id(message.id), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false)))
         }
         clipsController.shareLink = { [weak self, weak clipsController] url in
             guard let self, let clipsController else { return }

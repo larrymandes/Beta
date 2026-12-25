@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           src=submodules/TelegramUI/Sources
           python3 build-system/Make/PostboxImportCheck.py
-          xcrun swiftc -frontend -parse "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+          xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           peer=submodules/TelegramUI/Components/PeerInfo
           xcrun swiftc -frontend -parse submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift \
             "$peer"/PeerInfoScreen/Sources/{PeerInfoScreen,PeerInfoScreenSettingsActions,PeerInfoSettingsItems}.swift \
@@ -114,6 +114,10 @@ jobs:
               let html = "<script id='__UNIVERSAL_DATA_FOR_REHYDRATION__' type='application/json'>{\"__DEFAULT_SCOPE__\":{\"\(key)\":\(body)}}</script>"
               return PawlyGramClip.parse(Data(html.utf8))
           }
+          let variants = #"{"id":"1234567890123456789","author":{"uniqueId":"sample"},"video":{"playAddr":"https://v16-webapp.tiktokcdn-eu.com/test.mp4","bitrate":800,"bitrateInfo":[{"Bitrate":5000,"CodecType":"h265","PlayAddr":{"UrlList":["https://v16-webapp.tiktokcdn-eu.com/unsupported.mp4"]}},{"Bitrate":4000,"CodecType":"h264","PlayAddr":{"UrlList":["https://example.com/invalid.mp4"]}},{"Bitrate":2000,"CodecType":"h264","PlayAddr":{"UrlList":["https://v16-webapp.tiktokcdn-eu.com/hd.mp4"]}}]}}"#
+          let hdSample = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(variants)}}").first
+          precondition(hdSample?.quality(true).media.lastPathComponent == "hd.mp4")
+          precondition(hdSample?.quality(true).quality(false).media.lastPathComponent == "test.mp4")
           let items = parseFixture("webapp.foryou.video", "{\"itemList\":[\(post),{}]}")
           precondition(items.count == 1 && items[0].followers == 25 && items[0].counts[0] == 3)
           precondition(items[0].audio == nil)

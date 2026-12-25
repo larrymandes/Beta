@@ -9,6 +9,15 @@ import PresentationDataUtils
 import AccountContext
 
 public struct PawlyGramClipsSettings: Equatable {
+    public var showFriends = true
+    public var includeSeen = false
+    public var scrub = false
+    public var preferHD = false
+    public var doubleTap = true
+    public var haptics = true
+    public var startMuted = false
+    public var smallCache = false
+    public var saveHistory = true
     public var shuffle = false
     public var showLikes = true
     public var showComments = true
@@ -16,6 +25,10 @@ public struct PawlyGramClipsSettings: Equatable {
     public var preload = true
     public var holdToSpeed = true
 
+    public static func storage(_ context: AccountContext) -> String {
+        "PawlyGram.Clips.library." + String(describing: context.account.id)
+    }
+    public static let actionNotification = Notification.Name("PawlyGram.Clips.libraryAction")
     private static func key(_ context: AccountContext) -> String {
         return "PawlyGram.Clips.preferences." + String(describing: context.account.id)
     }
@@ -45,10 +58,19 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
-    case shuffle, likes, comments, counts, preload, speed
+    case friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
+        case .friends: return \.showFriends
+        case .seen: return \.includeSeen
+        case .scrub: return \.scrub
+        case .hd: return \.preferHD
+        case .doubleTap: return \.doubleTap
+        case .haptics: return \.haptics
+        case .mute: return \.startMuted
+        case .smallCache: return \.smallCache
+        case .history: return \.saveHistory
         case .shuffle: return \.shuffle
         case .likes: return \.showLikes
         case .comments: return \.showComments
@@ -63,6 +85,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
     enum Content: Equatable {
         case header(String)
         case toggle(ClipsOption, String, Bool)
+        case action(String, String, String)
         case footer(String)
     }
 
@@ -80,6 +103,10 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             let update = arguments as! (ClipsOption, Bool) -> Void
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, sectionId: section, style: .blocks, updated: { value in
                 update(option, value)
+            })
+        case let .action(title, key, command):
+            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: command == "history" ? .generic : .destructive, alignment: .natural, sectionId: section, style: .blocks, action: {
+                NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
             })
         case let .footer(text):
             return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: section)
@@ -116,7 +143,21 @@ public func pawlyGramClipsSettingsController(context: AccountContext) -> ViewCon
         row(2, .header(ru ? "Просмотр" : "Playback"))
         row(2, .toggle(.speed, ru ? "Ускорение 2× при удержании" : "Hold for 2× speed", settings.holdToSpeed))
         row(2, .toggle(.preload, ru ? "Предзагрузка клипов" : "Preload clips", settings.preload))
-        row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Отключите предзагрузку, чтобы экономить трафик. При перелистывании может появиться пауза." : "Hold above the buttons on the right to speed up. Turn off preloading to save data. Switching clips may take longer."))
+        row(2, .toggle(.scrub, ru ? "Перемотка на паузе" : "Seek while paused", settings.scrub))
+        row(2, .toggle(.hd, ru ? "Высокое качество, если доступно" : "Prefer HD when available", settings.preferHD))
+        row(2, .toggle(.doubleTap, ru ? "Лайк двойным касанием" : "Double tap to like", settings.doubleTap))
+        row(2, .toggle(.haptics, ru ? "Тактильный отклик" : "Haptic feedback", settings.haptics))
+        row(2, .toggle(.mute, ru ? "Начинать без звука" : "Start muted", settings.startMuted))
+        row(2, .toggle(.smallCache, ru ? "Уменьшить кэш фото" : "Reduce photo cache", settings.smallCache))
+        row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Отключите предзагрузку, чтобы экономить трафик. В мини-плеере двойное касание ставит на паузу, одинарное возвращает в клипы." : "Hold above the buttons on the right to speed up. Turn off preloading to save data. In the mini player, double tap to pause or tap once to return to Clips."))
+        row(3, .header(ru ? "Личные чаты и история" : "Private chats and history"))
+        row(3, .toggle(.friends, ru ? "Вкладка «Друзья»" : "Friends tab", settings.showFriends))
+        row(3, .toggle(.seen, ru ? "Показывать просмотренные" : "Include watched clips", settings.includeSeen))
+        row(3, .toggle(.history, ru ? "Сохранять историю" : "Save watch history", settings.saveHistory))
+        let key = PawlyGramClipsSettings.storage(context)
+        row(3, .action(ru ? "История просмотров" : "Watch history", key, "history"))
+        row(3, .action(ru ? "Сбросить просмотренные у друзей" : "Reset watched in Friends", key, "reset"))
+        row(3, .footer(ru ? "При открытии вкладки «Друзья» ищутся входящие ссылки TikTok в личных чатах. Клипы загружаются напрямую с TikTok. История и отметки просмотров хранятся на этом устройстве." : "Opening Friends searches private chats for incoming TikTok links. Clips load directly from TikTok. Watch history and watched marks are stored on this device."))
         let controller = ItemListControllerState(presentationData: data, title: .text(PawlyGramClipsSettings.title(language)), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
         let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false)
         return (controller, (list, update))

@@ -22,7 +22,32 @@ struct PawlyGramClipOrder {
 
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
-    let media: URL
+    var media: URL
+    private var hd: URL?
+    private var original: URL?
+    var friendKey: String?
+    func quality(_ high: Bool) -> Self {
+        var copy = self
+        if let original { copy.media = high ? (hd ?? original) : original }
+        return copy
+    }
+
+    // Only progressive MP4 variants. The resource loader cannot play HEVC-only or HLS playlists here.
+    private static func higherQuality(_ video: [String: Any]) -> URL? {
+        let options = video["bitrateInfo"] as? [[String: Any]] ?? video["bitrate_info"] as? [[String: Any]] ?? []
+        var best = video["bitrate"] as? Int ?? 0
+        var result: URL?
+        for option in options {
+            guard let bitrate = option["Bitrate"] as? Int, bitrate > best,
+                  (option["CodecType"] as? String ?? "h264").lowercased() == "h264",
+                  let source = option["PlayAddr"] as? [String: Any],
+                  let urls = source["UrlList"] as? [String],
+                  let url = urls.compactMap({ mediaURL($0) }).first(where: { !$0.path.hasSuffix(".m3u8") }) else { continue }
+            best = bitrate
+            result = url
+        }
+        return result
+    }
     let photos: [URL]
     let audio: URL?
     var channelId: Int32?
@@ -113,6 +138,8 @@ struct PawlyGramClip {
         } else {
             guard let video = post["video"] as? [String: Any], let media = Self.mediaURL(video["playAddr"]) else { return nil }
             self.photos = []
+            self.original = media
+            self.hd = Self.higherQuality(video)
             self.media = media
             self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
             self.audio = nil

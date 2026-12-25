@@ -94,6 +94,7 @@ final class PawlyGramClipsPlayer: UIView {
     private var isCurrentRole = true
     private var reportedAudio = false
     var russian = false
+    var imageBudget = 16 { didSet { cache.totalCostLimit = imageBudget * 1024 * 1024 } }
     var hasSlides: Bool { (gallery?.photos.count ?? 0) > 1 }
     private var currentPhoto: URL? {
         guard let gallery, gallery.photos.indices.contains(slide) else { return nil }
@@ -111,7 +112,43 @@ final class PawlyGramClipsPlayer: UIView {
     private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
+    var isPausedVideo: Bool { paused && active != nil && !failed }
+    var hasFrame: Bool {
+        guard isCurrentRole, !failed else { return false }
+        if gallery != nil { return photoViews[slide % 3].image != nil }
+        return surface?.isReadyForDisplay == true
+    }
+    var progress: (Double, Double)? {
+        guard let av = active?.av, let duration = av.currentItem?.duration.seconds,
+              duration.isFinite, duration > 0 else { return nil }
+        let seconds = av.currentTime().seconds
+        return (seconds.isFinite ? seconds : 0, duration)
+    }
+
+    func seek(to seconds: Double) {
+        guard isCurrentRole, isPausedVideo, let (_, duration) = progress, seconds.isFinite else { return }
+        active?.av.seek(to: CMTime(seconds: min(max(seconds, 0), max(0, duration - 0.05)), preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func startVideo(_ slot: ClipPlayback) {
+        guard isCurrentRole, !paused, !failed else { return }
+        timeout?.cancel()
+        if !slot.surface.isReadyForDisplay {
+            loader.startAnimating()
+            let work = DispatchWorkItem { [weak self, weak slot] in
+                guard let self, let slot, self.active === slot, self.isCurrentRole,
+                      !self.paused, !slot.surface.isReadyForDisplay else { return }
+                self.fail()
+            }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
+        }
+        slot.activate(audible: audible)
+    }
     private var failed = false
+    var needsRetry: Bool { failed }
+    var highQualityFailed: (() -> Void)?
     var audioNeeded: ((Bool) -> Void)?
     var audible = false {
         didSet {
@@ -137,7 +174,7 @@ final class PawlyGramClipsPlayer: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
-        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.totalCostLimit = imageBudget * 1024 * 1024
         galleryView.clipsToBounds = true
         galleryView.isHidden = true
         addSubview(galleryView)
@@ -161,7 +198,7 @@ final class PawlyGramClipsPlayer: UIView {
         badge.isUserInteractionEnabled = false
         badge.clipsToBounds = true
         badge.isHidden = true
-        playIcon.image = (UIImage(named: "GlobalMusicPlayer/Play") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate)
+        playIcon.image = (UIImage(named: "Media Gallery/PlayButton") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate)
         playIcon.tintColor = .white
         playIcon.contentMode = .scaleAspectFit
         badge.contentView.addSubview(playIcon)
@@ -221,8 +258,14 @@ final class PawlyGramClipsPlayer: UIView {
         guard isCurrentRole != current else { return }
         isCurrentRole = current
         if current {
+            if failed, let slot = active, slot.clip.quality(false).media != slot.clip.media {
+                DispatchQueue.main.async { [weak self, weak slot] in
+                    guard let self, let slot, self.active === slot, self.failed, self.isCurrentRole else { return }
+                    self.highQualityFailed?()
+                }
+            }
             if let active, !paused, !failed {
-                active.activate(audible: audible)
+                startVideo(active)
             }
             if activeAudio != nil || gallery != nil {
                 if let audio = activeAudio, !paused, !failed {
@@ -234,14 +277,14 @@ final class PawlyGramClipsPlayer: UIView {
             reportAudio(needsAudio)
         } else {
             reportAudio(false)
+            timeout?.cancel()
+            paused = false
+            badge.isHidden = true
             active?.av.isMuted = true
-            if let active, !paused, !failed {
-                // Keep the neighbouring video playing muted so its first frame is ready when it comes on screen.
-                active.av.play()
-            }
-            if gallery != nil {
-                activeAudio?.deactivate()
-            }
+            active?.av.pause()
+            active?.av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            activeAudio?.deactivate()
+            activeAudio?.av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         }
     }
 
@@ -271,12 +314,14 @@ final class PawlyGramClipsPlayer: UIView {
         surface?.removeFromSuperlayer()
         if reuse, let active, !failed {
             active.av.isMuted = true
+            active.av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
             spares[active.clip.id] = active
         } else {
             surface?.player = nil
         }
         activeAudio?.deactivate()
         if reuse, let activeAudio, !failed, !activeAudio.hasFailed {
+            activeAudio.av.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
             audioSpares[activeAudio.clip.id] = activeAudio
         }
         activeAudio = nil
@@ -390,14 +435,13 @@ final class PawlyGramClipsPlayer: UIView {
 
     func show(_ clip: PawlyGramClip, session: URLSession) {
         self.session = session
-        if gallery?.id == clip.id {
+        if gallery?.id == clip.id, gallery?.photos == clip.photos {
             if failed { retryCurrentPhoto() }
             return
         }
-        if active?.clip.id == clip.id && !failed { return }
+        if active?.clip.id == clip.id && active?.clip.media == clip.media && !failed { return }
         let cached = spares.removeValue(forKey: clip.id)
         let cachedAudio = audioSpares.removeValue(forKey: clip.id)
-        let wasAnimating = loader.isAnimating
         clear(loading: false, reuse: true)
         if !clip.photos.isEmpty {
             gallery = clip
@@ -417,7 +461,7 @@ final class PawlyGramClipsPlayer: UIView {
             badge.isHidden = true
             ensurePhotoSlots()
             layoutStrip()
-            if loader.isAnimating || wasAnimating || photoViews[0].image == nil {
+            if photoViews[0].image == nil {
                 loader.startAnimating()
             }
             if clip.audio != nil {
@@ -487,18 +531,11 @@ final class PawlyGramClipsPlayer: UIView {
             self.clear(loading: true)
             self.show(clip, session: session)
         }
-        let work = DispatchWorkItem { [weak self, weak slot] in
-            guard let self, let slot, self.active === slot, !self.paused,
-                  !slot.surface.isReadyForDisplay else { return }
-            self.fail()
-        }
-        timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
         if isCurrentRole {
             reportAudio(true)
-            slot.activate(audible: audible)
+            startVideo(slot)
         } else {
-            slot.activate(audible: false)
+            slot.av.pause()
         }
     }
 
@@ -584,7 +621,7 @@ final class PawlyGramClipsPlayer: UIView {
         dots.currentPage = slide
         failed = false
         state.text = nil
-        badge.isHidden = true
+        badge.isHidden = !paused
         ensurePhotoSlots()
         layoutStrip()
         animatePhotoOffsetToZero()
@@ -671,6 +708,12 @@ final class PawlyGramClipsPlayer: UIView {
         active?.av.pause()
         activeAudio?.deactivate()
         loader.stopAnimating()
+        if isCurrentRole, let slot = active, slot.clip.quality(false).media != slot.clip.media {
+            DispatchQueue.main.async { [weak self, weak slot] in
+                guard let self, let slot, self.active === slot, self.failed, self.isCurrentRole else { return }
+                self.highQualityFailed?()
+            }
+        }
         state.text = russian ? "Публикация недоступна\nНажмите для повтора" : "Post unavailable\nTap to retry"
     }
 
@@ -687,11 +730,12 @@ final class PawlyGramClipsPlayer: UIView {
         reportAudio(needsAudio)
         badge.isHidden = !paused
         if paused {
+            timeout?.cancel()
             active?.av.pause()
             activeAudio?.deactivate()
             if active != nil { loader.stopAnimating() }
         } else {
-            active?.av.play()
+            if let active { startVideo(active) }
             activeAudio?.activate(audible: audible)
         }
     }

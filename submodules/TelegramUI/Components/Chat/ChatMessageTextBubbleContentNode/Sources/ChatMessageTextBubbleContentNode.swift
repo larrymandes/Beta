@@ -81,7 +81,7 @@ public func pawlyClipPreview(_ message: EngineMessage) -> String? {
 private final class ClipLinkCard: UIView {
     let cover = UIImageView()
     private let disk = UIView()
-    private let play = UIImageView(image: UIImage(systemName: "play.fill"))
+    private let play = UIImageView(image: (UIImage(named: "Media Gallery/PlayButton") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate))
     private let fetch = MetaDisposable()
     private let data = MetaDisposable()
     private(set) var link = ""
@@ -157,7 +157,7 @@ private final class ClipLinkCard: UIView {
         super.layoutSubviews()
         cover.frame = bounds
         disk.frame = CGRect(x: bounds.midX - 23, y: bounds.midY - 23, width: 46, height: 46)
-        play.frame = CGRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
+        play.frame = CGRect(x: bounds.midX - 9, y: bounds.midY - 11, width: 22, height: 22)
     }
 }
 
@@ -923,7 +923,9 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 return (suggestedBoundingWidth, { [weak self] boundingWidth in
                     var boundingSize: CGSize
                     
-                    let statusSizeAndApply = statusSuggestedWidthAndContinue?.1(boundingWidth - sideInsets)
+                    // Media timestamps draw their own plate at x = 0. Give them only their intrinsic width.
+                    let statusWidth = bareClip ? min(boundingWidth, statusSuggestedWidthAndContinue?.0 ?? boundingWidth) : boundingWidth - sideInsets
+                    let statusSizeAndApply = statusSuggestedWidthAndContinue?.1(statusWidth)
                     
                     boundingSize = textFrameWithoutInsets.size
                     if let statusSizeAndApply = statusSizeAndApply, !hasDraft {

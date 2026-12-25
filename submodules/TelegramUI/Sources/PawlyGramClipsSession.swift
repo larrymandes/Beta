@@ -1,5 +1,6 @@
 import UIKit
 import Display
+import SettingsUI
 import AccountContext
 import TelegramCore
 import SwiftSignalKit
@@ -136,6 +137,130 @@ final class PawlyGramClipsFeed {
     private var previewTasks: [URL: URLSessionDataTask] = [:]
     private var skipped = Set<URL>()
     private var standalone: URL?
+    private var friendState: SearchMessagesState?
+    private var friendRows: [(String, URL)] = []
+    private var friendMessages: [String: EngineMessage] = [:]
+    private var friendSeen = Set<String>()
+    private var friendEnd = false
+    private var pageBudget = 4
+    private var hd = false
+    private var downgraded = Set<String>()
+    private(set) var friends = false
+    private var libraryKey: String { PawlyGramClipsSettings.storage(context) }
+    var hasOlder: Bool { (friends || likedOnly) && pageBudget == 0 && !(friends ? friendEnd : exhausted) }
+    func morePages() { pageBudget = 4; pump() }
+
+    static func friendKey(_ id: EngineMessage.Id) -> String {
+        String(id.peerId.toInt64()) + "." + String(id.id)
+    }
+
+    func sender(_ clip: PawlyGramClip) -> EngineMessage? {
+        clip.friendKey.flatMap { friendMessages[$0] }
+    }
+
+    func markSeen(_ key: String) {
+        let path = libraryKey + ".seen"
+        var ids = UserDefaults.standard.stringArray(forKey: path) ?? []
+        guard !ids.contains(key) else { return }
+        ids.insert(key, at: 0)
+        UserDefaults.standard.set(Array(ids.prefix(5000)), forKey: path)
+    }
+
+    // Search results can be absent from Postbox. Load the original before updating
+    // reactions and verify the resulting selection instead of assuming success.
+    private var friendWrites: [EngineMessage.Id: MetaDisposable] = [:]
+    func react(to id: EngineMessage.Id, emoji: String, completion: @escaping (Bool?) -> Void) {
+        guard friendMessages[Self.friendKey(id)]?.author?.id == id.peerId, friendWrites[id] == nil else { return }
+        let write = MetaDisposable()
+        friendWrites[id] = write
+        func finish(_ result: Bool?) {
+            guard self.friendWrites[id] === write else { return }
+            self.friendWrites.removeValue(forKey: id)?.dispose()
+            completion(result)
+        }
+        func request(_ expected: Bool?) {
+            guard self.friendWrites[id] === write else { return }
+            write.set((self.context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+            |> deliverOnMainQueue).start(next: { value in
+                guard case let .result(list) = value else { return }
+                guard let raw = list.first(where: { $0.id == id }) else { finish(nil); return }
+                let message = EngineMessage(raw)
+                let heart = ClipHeart(message)
+                var selected = heart.others
+                if heart.liked { selected.append(.builtin("❤")) }
+                let had = selected.contains { $0.reaction == .builtin(emoji) }
+                if let expected {
+                    let key = Self.friendKey(id)
+                    if self.friendMessages[key] != nil { self.friendMessages[key] = message }
+                    finish(had == expected ? had : nil)
+                    return
+                }
+                if had { selected.removeAll { $0.reaction == .builtin(emoji) } }
+                else { selected.append(.builtin(emoji)) }
+                self.context.engine.messages.setMessageReactions(ids: [id], reactions: selected)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { request(!had) }
+            }, error: { _ in finish(nil) }))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak write] in
+            guard let self, let write, self.friendWrites[id] === write else { return }
+            self.friendWrites.removeValue(forKey: id)?.dispose()
+            completion(nil)
+        }
+        request(nil)
+    }
+
+    private func readFriends() {
+        guard !reading, !friendEnd, pageBudget > 0 else { return }
+        reading = true
+        pageBudget -= 1
+        let token = generation
+        let location = SearchMessagesLocation.general(scope: .privateChats, groupId: nil, tags: nil, minDate: nil, maxDate: nil, folderId: nil, communityId: nil)
+        page.set((context.engine.messages.searchMessages(location: location, query: "tiktok", state: friendState, limit: 50)
+        |> deliverOnMainQueue).start(next: { [weak self] result in
+            let (batch, cursor) = result
+            guard let self, token == self.generation else { return }
+            self.reading = false
+            self.friendEnd = batch.completed || batch.messages.isEmpty || self.friendState == cursor
+            self.friendState = cursor
+            for raw in batch.messages {
+                let message = EngineMessage(raw)
+                guard message.id.peerId != self.context.account.peerId, message.effectivelyIncoming(self.context.account.peerId),
+                      let peer = message.author, peer.id == message.id.peerId,
+                      case let .user(user) = peer, user.botInfo == nil, !peer.isDeleted,
+                      let link = PawlyGramClip.firstPost(in: message.text) else { continue }
+                let key = Self.friendKey(message.id)
+                guard !self.friendSeen.contains(key), self.friendMessages[key] == nil else { continue }
+                self.friendMessages[key] = message
+                self.friendRows.append((key, link))
+            }
+            self.pump()
+        }))
+    }
+
+    func resumeAfterNetwork(at index: Int) {
+        failures = 0
+        failed = false
+        exhausted = false
+        friendEnd = false
+        if index + 1 >= items.count { skipped.removeAll() }
+        open(at: index)
+    }
+
+    func preferHighQuality(_ value: Bool) { hd = value }
+
+    func retry(_ clip: PawlyGramClip) {
+        let url = clip.source ?? clip.link
+        if clip.quality(false).media != clip.media {
+            downgraded.insert(clip.id)
+            pump()
+            return
+        }
+        guard tasks[url] == nil else { return }
+        failures = 0
+        skipped.remove(url)
+        // Keep the failed slot in place while refreshing its expiring address.
+        resolve(url)
+    }
     private var limit = 7
     private var generation = 0
     private(set) var items: [PawlyGramClip] = []
@@ -205,7 +330,14 @@ final class PawlyGramClipsFeed {
         limit = index + lookAhead
     }
 
-    func reset(liked: Bool, link: URL? = nil, reload: Bool = false) {
+    func reset(liked: Bool, link: URL? = nil, reload: Bool = false, friends: Bool = false) {
+        self.friends = friends
+        friendRows.removeAll()
+        friendMessages.removeAll()
+        friendState = nil
+        friendEnd = false
+        pageBudget = 4
+        friendSeen = PawlyGramClipsSettings(context: context).includeSeen ? [] : Set(UserDefaults.standard.stringArray(forKey: libraryKey + ".seen") ?? [])
         generation += 1
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
@@ -232,6 +364,8 @@ final class PawlyGramClipsFeed {
     }
 
     func open(at index: Int = 0) {
+        if failures >= 5 { failures = 0 }
+        if hasOlder && index + 1 >= items.count && !items.isEmpty { pageBudget = 4 }
         limit = max(limit, index + lookAhead)
         pump()
     }
@@ -251,6 +385,7 @@ final class PawlyGramClipsFeed {
             }))
             return
         }
+        if likedOnly { pageBudget -= 1 }
         let location = SearchMessagesLocation.peer(peerId: peerId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
         page.set((context.engine.messages.searchMessages(location: location, query: "", state: state, limit: 32)
         |> deliverOnMainQueue).start(next: { [weak self] result in
@@ -322,10 +457,10 @@ final class PawlyGramClipsFeed {
     // Only publish a contiguous prefix. A fast response for an older post
     // must not move the item currently under the user's finger.
     private func pump() {
-        var queue: [(Int32?, URL)] = []
+        var queue: [(Int32?, URL, String?)] = []
         if let standalone {
             if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
-            queue.append((match, standalone))
+            queue.append((match, standalone, nil))
         }
         let mixing = shuffle && !likedOnly
         var seenIds = Set<String>()
@@ -334,7 +469,14 @@ final class PawlyGramClipsFeed {
             seenLinks.insert(standalone)
             if let clip = resolved[standalone]?.1 { seenIds.insert(clip.id) }
         }
+        if friends {
+            for (key, url) in friendRows where !skipped.contains(url) {
+                queue.append((nil, url, key))
+                if queue.count >= limit { break }
+            }
+        }
         for id in order.ids(shuffle: shuffle, likedOnly: likedOnly) {
+            if friends { break }
             guard let post = posts[id], !likedOnly || post.liked else { continue }
             if !skipped.contains(post.url) {
                 if match == id || standalone == post.url { continue }
@@ -342,17 +484,29 @@ final class PawlyGramClipsFeed {
                     guard seenLinks.insert(post.url).inserted else { continue }
                     if let clipId = resolved[post.url]?.1.id, !seenIds.insert(clipId).inserted { continue }
                 }
-                queue.append((id, post.url))
+                queue.append((id, post.url, nil))
             }
             if queue.count >= limit + 1 { break }
         }
-        if queue.count < limit && !exhausted && failures < 5 { readPage() }
+        if queue.count < limit && failures < 5 {
+            if friends { readFriends() }
+            else if !exhausted && (!likedOnly || pageBudget > 0) { readPage() }
+        }
         var result: [PawlyGramClip] = []
         var blocked = false
-        for (id, url) in queue.prefix(limit) {
+        for (id, url, friend) in queue.prefix(limit) {
             if var clip = resolved[url]?.1 {
                 if !blocked {
+                    clip = clip.quality(hd && !downgraded.contains(clip.id))
+                    clip.friendKey = friend
                     clip.channelId = id
+                    if friend != nil {
+                        let matchedPost = order.recent.first(where: { key in
+                            guard let post = posts[key] else { return false }
+                            return matches(post, clip: clip, link: url)
+                        })
+                        clip.channelId = matchedPost
+                    }
                     clip.source = url
                     if standalone != nil, id != nil, result.first?.id == clip.id {
                         if result[0].channelId == nil { result[0].channelId = id }
@@ -423,6 +577,7 @@ final class PawlyGramClipsFeed {
         } else {
             failed = true
             failures += 1
+            if resolved[url] != nil { changed?(); return }
             skipped.insert(url)
             if standalone == url { standalone = nil; match = nil; lookup.set(nil); postError?() }
         }
