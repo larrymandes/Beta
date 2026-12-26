@@ -925,6 +925,14 @@ static const CGFloat outerCircleMinScale = innerCircleRadius / outerCircleRadius
                 return false;
             }
             
+            if (self.cancelOnTrackingLoss && distanceX <= -82.0f && -distanceX >= -distanceY * 0.8f) {
+                _processCurrentTouch = false;
+                _targetTranslation = 0.0f;
+                _cancelTargetTranslation = 0.0f;
+                if ([delegate respondsToSelector:@selector(micButtonInteractionCancelled:)])
+                    [delegate micButtonInteractionCancelled:velocity];
+                return false;
+            }
             if (distanceX < -150.0f) {
                 id<TGModernConversationInputMicButtonDelegate> delegate = _delegate;
                 if ([delegate respondsToSelector:@selector(micButtonInteractionCancelled:)])
@@ -940,6 +948,8 @@ static const CGFloat outerCircleMinScale = innerCircleRadius / outerCircleRadius
             }
             
             if (distanceY < -110.0f) {
+                if (self.cancelOnTrackingLoss)
+                    _processCurrentTouch = false;
                 [self _commitLocked];
 
                 return false;
@@ -961,6 +971,15 @@ static const CGFloat outerCircleMinScale = innerCircleRadius / outerCircleRadius
 
 - (void)cancelTrackingWithEvent:(UIEvent *)event
 {
+    if (self.cancelOnTrackingLoss && _processCurrentTouch) {
+        _processCurrentTouch = false;
+        _currentTranslation = 0.0f;
+        _targetTranslation = 0.0f;
+        _cancelTargetTranslation = 0.0f;
+        id<TGModernConversationInputMicButtonDelegate> delegate = _delegate;
+        if (!_locked && [delegate respondsToSelector:@selector(micButtonInteractionCancelled:)])
+            [delegate micButtonInteractionCancelled:_lastVelocity];
+    }
     if (_processCurrentTouch)
     {
         _currentTranslation = 0.0f;
@@ -991,7 +1010,18 @@ static const CGFloat outerCircleMinScale = innerCircleRadius / outerCircleRadius
         
         CGPoint velocity = _lastVelocity;
         id<TGModernConversationInputMicButtonDelegate> delegate = _delegate;
-        if ([self _offersDictation])
+        if (self.cancelOnTrackingLoss) {
+            _processCurrentTouch = false;
+            if ((distanceX <= -55.0f && -distanceX >= -distanceY * 0.8f) || (velocity.x < -400.0f && velocity.x < velocity.y)) {
+                if ([delegate respondsToSelector:@selector(micButtonInteractionCancelled:)])
+                    [delegate micButtonInteractionCancelled:velocity];
+            } else if (distanceY < -60.0f && distanceY < distanceX) {
+                [self _commitLocked];
+            } else {
+                [self _commitCompleted];
+            }
+        }
+        else if ([self _offersDictation])
         {
             CGFloat dictationDistance = [self resolveDragDirectionWithDistanceX:&distanceX distanceY:&distanceY];
             // A flick says where to by itself, whichever way the drag was heading before it: a recording flicked

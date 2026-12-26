@@ -3,10 +3,13 @@ import AsyncDisplayKit
 import Display
 import AccountContext
 import TelegramCore
+import LocalizedPeerData
 import TelegramPresentationData
 import SwiftSignalKit
 import AvatarNode
 import AppBundle
+import StickerPackPreviewUI
+import SettingsUI
 import TextFormat
 import TextNodeWithEntities
 import EmojiTextAttachmentView
@@ -92,7 +95,7 @@ private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
     private let authorButton = UIButton(type: .custom)
     private let replyButton = UIButton(type: .system)
-    private let heartButton = UIButton(type: .system)
+    private let heartButton = UIButton(type: .custom)
     let ageLabel = UILabel()
     private(set) var voiceRow: ClipVoiceRow?
     private var textNode: TextNodeWithEntities?
@@ -103,6 +106,8 @@ private final class ClipCommentCell: UITableViewCell {
     private var heart: ClipHeart?
 
     var onProfile: (() -> Void)?
+    var onSticker: (() -> Void)?
+    @objc private func stickerTapped() { onSticker?() }
     var onReply: (() -> Void)?
     var onLike: (() -> Void)?
 
@@ -147,6 +152,7 @@ private final class ClipCommentCell: UITableViewCell {
         replyButton.addTarget(self, action: #selector(replyTapped), for: .touchUpInside)
         contentView.addSubview(replyButton)
 
+        heartButton.imageView?.contentMode = .scaleAspectFit
         heartButton.titleLabel?.font = .systemFont(ofSize: 12.0, weight: .medium)
         heartButton.titleLabel?.adjustsFontSizeToFitWidth = true
         heartButton.titleLabel?.minimumScaleFactor = 0.7
@@ -161,6 +167,7 @@ private final class ClipCommentCell: UITableViewCell {
     }
 
     private func clearContent() {
+        heartButton.imageView?.layer.removeAnimation(forKey: "reaction")
         ageLabel.text = nil
         voiceRow?.stop()
         voiceRow?.removeFromSuperview()
@@ -175,6 +182,7 @@ private final class ClipCommentCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         clearContent()
+        onSticker = nil
         onProfile = nil
         onReply = nil
         onLike = nil
@@ -194,13 +202,15 @@ private final class ClipCommentCell: UITableViewCell {
         heart = value
         heartButton.tintColor = value.liked ? .systemPink : .secondaryLabel
         heartButton.setTitleColor(heartButton.tintColor, for: .normal)
-        heartButton.setImage(UIImage(systemName: value.liked ? "heart.fill" : "heart"), for: .normal)
+        let icon = UIImage(systemName: value.liked ? "heart.fill" : "heart", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular, scale: .medium))
+        heartButton.setImage(icon?.withRenderingMode(.alwaysTemplate), for: .normal)
         heartButton.setTitle(value.count > 0 ? " " + String(value.count) : nil, for: .normal)
         heartButton.accessibilityValue = String(value.count)
         heartButton.accessibilityTraits = value.liked ? [.button, .selected] : .button
     }
 
     func display(context: AccountContext, peer: EnginePeer?, name: String, depth: Int, russian: Bool, textContent: ClipCommentTextContent?, stickerFile: TelegramMediaFile?, heart: ClipHeart?, actionable: Bool) {
+        onSticker = nil
         onProfile = nil
         onReply = nil
         onLike = nil
@@ -266,7 +276,8 @@ private final class ClipCommentCell: UITableViewCell {
                 placeholderColor: UIColor(white: 1.0, alpha: 0.1),
                 pointSize: CGSize(width: size, height: size)
             )
-            view.isUserInteractionEnabled = false
+            view.isUserInteractionEnabled = actionable
+            view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(stickerTapped)))
             contentView.insertSubview(view, at: 0)
             self.stickerView = view
         }
@@ -314,7 +325,7 @@ private final class ClipCommentCell: UITableViewCell {
 
 // Read replies by channel post. Only write to the matching group thread
 // returned by Telegram, never to the channel or the group's general chat.
-final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITableViewDelegate {
+final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITableViewDelegate, UIGestureRecognizerDelegate {
     private let context: AccountContext
     private let hearts: ClipHeartWriter
     private var reactions: [EngineMessage.Id: ClipHeart] = [:]
@@ -350,6 +361,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var total: Int
     private var loading = false
     private var more = false
+    private var automaticPagesLeft = 0
     private var posting = false
     private var pendingText: String?
     private var pendingEntities: [MessageTextEntity] = []
@@ -362,6 +374,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     var standardKeyboardHeight: (() -> CGFloat?)?
     private weak var playing: ClipVoiceRow?
     private var recording = false
+    private let popularFirst: Bool
+    private var ranking: [EngineMessage.Id: Int] = [:]
+    private var stickerPresentation: PresentationContext?
     private var threadCounts: [EngineMessage.Id: Int] = [:]
     private lazy var composer: ClipComposer = {
         let panel = ClipComposer(context: context, peer: postId.peerId, placeholder: tr("Добавить комментарий…", "Add a comment…"))
@@ -371,7 +386,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         panel.media = { [weak self] file, voice in self?.sendMedia(file, voice: voice) }
         panel.preview = { [weak self] file in self?.previewRecording(file) }
         panel.onChange = { [weak self] in self?.updateSend() }
-        panel.presentPanel = { [weak self] screen in self?.showOverlay?(screen) }
+        panel.presentPanel = { [weak self] screen in self?.presentAboveSheet(screen) }
         panel.navigation = { [weak self] in self?.telegramNavigation?() }
         panel.error = { [weak self] ru, en in
             guard let self else { return }
@@ -389,7 +404,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return panel
     }()
 
-    var showOverlay: ((ViewController) -> Void)?
     var telegramNavigation: (() -> NavigationController?)?
     private var composerHeight: NSLayoutConstraint?
     private let premiumCheck = MetaDisposable()
@@ -407,10 +421,46 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         Self.drafts[draftKey] = state.isEmpty ? nil : (state, replyTarget, replyName)
     }
 
+    private func presentAboveSheet(_ screen: ViewController) {
+        guard let container = navigationController?.presentationController?.containerView, let window = view.window else { return }
+        let presentation = stickerPresentation ?? PresentationContext()
+        stickerPresentation = presentation
+        presentation.view = container
+        presentation.controllersUpdated = { [weak self, weak presentation] list in
+            guard list.isEmpty, let self, self.stickerPresentation === presentation else { return }
+            presentation?.view = nil
+            self.stickerPresentation = nil
+        }
+        let metrics = DeviceMetrics(screenSize: window.bounds.size, scale: window.traitCollection.displayScale, statusBarHeight: window.safeAreaInsets.top, onScreenNavigationHeight: window.safeAreaInsets.bottom)
+        presentation.containerLayoutUpdated(ContainerViewLayout(size: container.bounds.size, metrics: LayoutMetrics(), deviceMetrics: metrics, intrinsicInsets: .zero, safeInsets: container.safeAreaInsets, reservedCorners: .none, division: nil, additionalInsets: .zero, statusBarHeight: window.safeAreaInsets.top, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: UIAccessibility.isVoiceOverRunning, presentedInFormSheet: true), transition: .immediate)
+        presentation.present(screen, on: .root, completion: {})
+    }
+
+    private func openPack(_ file: TelegramMediaFile) {
+        guard !recording else { return }
+        for attribute in file.attributes {
+            let reference: StickerPackReference?
+            switch attribute {
+            case let .Sticker(_, pack, _): reference = pack
+            case let .CustomEmoji(_, _, _, pack): reference = pack
+            default: continue
+            }
+            guard let reference else { continue }
+            composer.dismissInput()
+            let controller = StickerPackScreen(context: context, mainStickerPack: reference, stickerPacks: [reference], previewIconFile: file, parentNavigationController: telegramNavigation?())
+            presentAboveSheet(controller)
+            return
+        }
+        show(tr("У стикера нет доступного набора", "No sticker pack available"))
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stickerPresentation?.view = nil
+        stickerPresentation = nil
         composer.cancelVoice()
         playing?.stop()
+        audioFocus?(false)
         persistDraft()
     }
 
@@ -459,6 +509,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     init(context: AccountContext, hearts: ClipHeartWriter, postId: EngineMessage.Id, count: Int, russian: Bool) {
         self.context = context
         self.hearts = hearts
+        self.popularFirst = PawlyGramClipsSettings(context: context).popularFirst
         self.postId = postId
         self.total = count
         self.russian = russian
@@ -493,6 +544,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         table.dataSource = self
         table.delegate = self
         table.keyboardDismissMode = .interactive
+        let tapBackground = UITapGestureRecognizer(target: self, action: #selector(clearBackgroundReply(_:)))
+        tapBackground.cancelsTouchesInView = false
+        tapBackground.delegate = self
+        table.addGestureRecognizer(tapBackground)
         table.contentInsetAdjustmentBehavior = .never
         table.estimatedRowHeight = 72.0
         table.rowHeight = 72.0
@@ -555,16 +610,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     private func updateNavigation() {
         title = tr("Комментарии", "Comments") + (total > 0 ? " · " + String(total) : "")
-        if recording {
-            let discard = UIBarButtonItem(barButtonSystemItem: .trash, target: composer, action: #selector(ClipComposer.cancelVoice))
-            discard.tintColor = .systemRed
-            navigationItem.leftBarButtonItem = discard
-        } else if replyTarget != nil {
-            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelReply))
-            navigationItem.leftBarButtonItem?.isEnabled = !posting
-        } else {
-            navigationItem.leftBarButtonItem = nil
-        }
         let placeholder = replyName.map { tr("Ответ пользователю ", "Reply to ") + $0 } ?? tr("Добавить комментарий…", "Add a comment…")
         composer.placeholder = placeholder
         view.setNeedsLayout()
@@ -677,6 +722,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     private func load(before: Int32) {
         guard let root else { return }
+        if before == 0 { automaticPagesLeft = popularFirst ? 2 : 0 }
         loading = true
         retryPage = false
         show(nil)
@@ -702,7 +748,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             let batch = messages.filter { $0.id.peerId == root.peerId && $0.id != root && !self.deleted.contains($0.id) }
             let firstPage = before == 0
             if firstPage {
-                self.reactions = self.reactions.filter { self.hearts.busy($0.key) }
+                var retained = Set(self.comments.map { $0.id })
+                retained.subtract(batch.map { $0.id })
+                self.reactions = self.reactions.filter { retained.contains($0.key) || self.hearts.busy($0.key) }
             }
             for message in batch where !self.hearts.busy(message.id) {
                 self.reactions[message.id] = ClipHeart(message)
@@ -733,7 +781,19 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 addedAny = true
             }
             combined.sort { $0.id.id > $1.id.id }
+            let anchor = self.table.indexPathsForVisibleRows?.sorted().first.flatMap { path -> (EngineMessage.Id, CGFloat)? in
+                guard !firstPage, self.popularFirst, self.table.contentOffset.y > 4, self.displayRows.indices.contains(path.row),
+                      case let .comment(message, _) = self.displayRows[path.row] else { return nil }
+                return (message.id, self.table.rectForRow(at: path).minY - self.table.contentOffset.y)
+            }
             self.comments = combined
+            // Freeze the order between page loads: reacting should never move a row under the finger.
+            if self.popularFirst {
+                self.ranking.removeAll(keepingCapacity: true)
+                for message in combined {
+                    self.ranking[message.id] = (self.reactions[message.id] ?? ClipHeart(message)).count
+                }
+            }
             self.resolveEmoji(combined)
             self.more = addedAny && self.comments.count < Int(count)
             self.total = Int(count)
@@ -747,6 +807,25 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
             self.rebuildRows()
             self.table.reloadData()
+            if let (id, offset) = anchor, let index = self.displayRows.firstIndex(where: { row in
+                if case let .comment(message, _) = row { return message.id == id }
+                return false
+            }) {
+                self.table.layoutIfNeeded()
+                let y = self.table.rectForRow(at: IndexPath(row: index, section: 0)).minY - offset
+                self.table.contentOffset.y = min(max(0, y), max(0, self.table.contentSize.height + self.table.contentInset.bottom - self.table.bounds.height))
+            }
+            // Telegram pages replies by date. Sample up to three pages for the first
+            // ranking, then load on demand. Never move a row during a gesture.
+            if self.automaticPagesLeft > 0, self.more, !self.loading, self.comments.count < 120,
+               !self.posting, !self.recording, self.playing == nil,
+               !self.table.isDragging, !self.table.isDecelerating, self.table.contentOffset.y <= 4,
+               let last = self.comments.last, last.id.id != before {
+                self.automaticPagesLeft -= 1
+                self.load(before: last.id.id)
+            } else {
+                self.automaticPagesLeft = 0
+            }
         }))
     }
 
@@ -792,7 +871,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 topLevel.append(message)
             }
         }
-        topLevel.sort { $0.id.id > $1.id.id }
+        topLevel.sort { lhs, rhs in
+            let a = ranking[lhs.id] ?? 0
+            let b = ranking[rhs.id] ?? 0
+            return a == b ? lhs.id.id > rhs.id.id : a > b
+        }
         threadCounts.removeAll()
         var rows: [ClipCommentRow] = []
         let pendingParent = pendingTarget.flatMap { byId[$0] }.map { topLevelParentId(of: $0) ?? $0.id }
@@ -836,7 +919,17 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
-    @objc private func cancelReply() {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        table.indexPathForRow(at: touch.location(in: table)) == nil
+    }
+
+    @objc private func clearBackgroundReply(_ tap: UITapGestureRecognizer) {
+        guard !recording, !posting, table.indexPathForRow(at: tap.location(in: table)) == nil else { return }
+        composer.dismissInput()
+        if replyTarget != nil { cancelReply() }
+    }
+
+    private func cancelReply() {
         replyTarget = nil
         replyName = nil
         updateNavigation()
@@ -876,7 +969,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func updateSend() {
-        if !recording { navigationItem.leftBarButtonItem?.isEnabled = !posting }
         composer.configure(enabled: root != nil && !posting)
         let state = composer.inputTextState
         var showNote = false
@@ -1244,6 +1336,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             let heart = reactions[message.id] ?? ClipHeart(message)
             cell.display(context: context, peer: peer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
             cell.ageLabel.text = age
+            if let sticker, !sticker.isVoice {
+                cell.onSticker = { [weak self] in self?.openPack(sticker) }
+            }
             if let row = cell.voiceRow {
                 configurePlayback(row)
             }
@@ -1265,8 +1360,14 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard !tableView.hasUncommittedUpdates, displayRows.indices.contains(indexPath.row),
-              case let .moreReplies(parentId) = displayRows[indexPath.row] else { return }
+        guard !tableView.hasUncommittedUpdates, displayRows.indices.contains(indexPath.row) else { return }
+        guard case let .moreReplies(parentId) = displayRows[indexPath.row] else {
+            if !recording && !posting {
+                composer.dismissInput()
+                if replyTarget != nil { cancelReply() }
+            }
+            return
+        }
         let cell = tableView.cellForRow(at: indexPath)
         let previouslyExpanded = expandedParents.contains(parentId)
         if previouslyExpanded { expandedParents.remove(parentId) } else { expandedParents.insert(parentId) }

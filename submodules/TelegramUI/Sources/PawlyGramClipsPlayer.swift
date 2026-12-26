@@ -165,7 +165,7 @@ final class PawlyGramClipsPlayer: UIView {
     private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
-    var isPausedVideo: Bool { paused && active != nil && !failed }
+    var isPausedVideo: Bool { paused && !resumeAfterVoice && active != nil && !failed }
     var hasFrame: Bool {
         guard isCurrentRole, !failed else { return false }
         if gallery != nil { return photoViews[slide % 3].image != nil }
@@ -250,6 +250,10 @@ final class PawlyGramClipsPlayer: UIView {
             view.isHidden = true
             galleryView.addSubview(view)
         }
+        dots.layer.shadowColor = UIColor.black.cgColor
+        dots.layer.shadowOffset = CGSize(width: 0, height: 1)
+        dots.layer.shadowOpacity = 0.85
+        dots.layer.shadowRadius = 2.5
         dots.hidesForSinglePage = true
         dots.isUserInteractionEnabled = false
         addSubview(dots)
@@ -308,7 +312,7 @@ final class PawlyGramClipsPlayer: UIView {
         }
     }
 
-    @objc private func trim() {
+    @objc func trim() {
         spares.removeAll()
         audioSpares.removeAll()
         cache.removeAllObjects()
@@ -499,7 +503,13 @@ final class PawlyGramClipsPlayer: UIView {
         }
     }
 
-    func show(_ clip: PawlyGramClip, session: URLSession) {
+    func holds(_ clip: PawlyGramClip) -> Bool {
+        if let gallery { return gallery.id == clip.id && gallery.photos == clip.photos }
+        guard let active else { return false }
+        return active.clip.id == clip.id && active.clip.media == clip.media && active.surface.superlayer === layer
+    }
+
+    func show(_ clip: PawlyGramClip, session: URLSession, allowRecovery: Bool = true) {
         self.session = session
         if gallery?.id == clip.id, gallery?.photos == clip.photos {
             if failed { retryCurrentPhoto() }
@@ -590,13 +600,17 @@ final class PawlyGramClipsPlayer: UIView {
                   !slot.surface.isReadyForDisplay else { return }
             self.loader.startAnimating()
         }
-        let wasPrefetched = cached != nil
-        // Retry once with a fresh unbuffered item if only audio has started.
-        DispatchQueue.main.asyncAfter(deadline: .now()+2) { [weak self, weak slot] in
-            guard let self, let slot, self.active === slot, wasPrefetched, !self.paused,
-                  !self.failed, !slot.surface.isReadyForDisplay, slot.av.timeControlStatus == .playing else { return }
-            self.clear(loading: true)
-            self.show(clip, session: session)
+        // A tab transition can leave an AVPlayer running without a drawable first
+        // frame, including on cold start. Never restart a user pause or a slow fetch.
+        if allowRecovery {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self, weak slot] in
+                guard let self, let slot, self.active === slot, self.isCurrentRole,
+                      !self.paused, !self.failed, self.window != nil,
+                      UIApplication.shared.applicationState == .active,
+                      !slot.surface.isReadyForDisplay, slot.av.timeControlStatus != .waitingToPlayAtSpecifiedRate else { return }
+                self.clear(loading: true)
+                self.show(clip, session: session, allowRecovery: false)
+            }
         }
         if isCurrentRole {
             reportAudio(true)

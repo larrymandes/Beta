@@ -89,6 +89,8 @@
 @property (nonatomic, assign) bool blocking;
 @property (nonatomic, readonly) bool locked;
 @property (nonatomic) bool fadeDisabled;
+/// A sheet gesture may take the touch. In embedded composers only an explicit upward drag locks.
+@property (nonatomic) bool cancelOnTrackingLoss;
 // Set while the host animates the decoration out itself (flying it into the sent message): -animateOut: then
 // leaves the decoration alone and does not dismiss the presentation; the host calls -dismiss when it is done.
 @property (nonatomic) bool decorationAnimatesOutExternally;

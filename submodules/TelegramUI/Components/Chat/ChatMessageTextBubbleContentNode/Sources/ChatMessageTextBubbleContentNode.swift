@@ -79,7 +79,9 @@ public func pawlyClipPreview(_ message: EngineMessage) -> String? {
 }
 
 public func pawlyStandaloneClip(_ message: EngineMessage, link: String?) -> Bool {
-    guard let link else { return false }
+    // Channel, group, reply and forwarded messages need the normal header and insets.
+    guard let link, message.id.peerId.namespace == Namespaces.Peer.CloudUser,
+          message.forwardInfo == nil, !message.attributes.contains(where: { $0 is ReplyMessageAttribute }) else { return false }
     let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard text.hasPrefix(link) else { return false }
     let suffix = text.dropFirst(link.count)
@@ -88,8 +90,23 @@ public func pawlyStandaloneClip(_ message: EngineMessage, link: String?) -> Bool
 
 private final class ClipLinkCard: UIView {
     let cover = UIImageView()
-    private let disk = UIView()
-    private let play = UIImageView(image: (UIImage(named: "Media Gallery/PlayButton") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate))
+    private let play: UIButton = {
+        var config: UIButton.Configuration
+        if #available(iOS 26.0, *) {
+            config = .glass()
+        } else {
+            config = .filled()
+            config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.44)
+        }
+        config.cornerStyle = .capsule
+        config.baseForegroundColor = .white
+        config.contentInsets = .zero
+        config.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))
+        let button = UIButton(configuration: config)
+        button.isUserInteractionEnabled = false
+        button.overrideUserInterfaceStyle = .dark
+        return button
+    }()
     private let fetch = MetaDisposable()
     private let data = MetaDisposable()
     private(set) var link = ""
@@ -142,11 +159,6 @@ private final class ClipLinkCard: UIView {
         cover.contentMode = .scaleAspectFill
         cover.clipsToBounds = true
         addSubview(cover)
-        disk.backgroundColor = UIColor.black.withAlphaComponent(0.48)
-        disk.layer.cornerRadius = 23
-        addSubview(disk)
-        play.tintColor = .white
-        play.contentMode = .scaleAspectFit
         addSubview(play)
         NotificationCenter.default.addObserver(self, selector: #selector(coverChanged(_:)), name: PawlyGramClipCovers.changed, object: nil)
     }
@@ -164,8 +176,7 @@ private final class ClipLinkCard: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         cover.frame = bounds
-        disk.frame = CGRect(x: bounds.midX - 23, y: bounds.midY - 23, width: 46, height: 46)
-        play.frame = CGRect(x: bounds.midX - 9, y: bounds.midY - 11, width: 22, height: 22)
+        play.frame = CGRect(x: bounds.midX - 25, y: bounds.midY - 25, width: 50, height: 50)
     }
 }
 
@@ -337,7 +348,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
         return { [weak self] item, layoutConstants, _, _, _, _ in
             let previewLink = pawlyClipPreview(EngineMessage(item.message))
             let bareClip = pawlyStandaloneClip(EngineMessage(item.message), link: previewLink)
-            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: bareClip ? .always : .never, forceFullCorners: bareClip, forceAlignment: .none)
+            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: previewLink == nil ? 0 : 6, hidesBackground: bareClip ? .always : .never, forceFullCorners: bareClip, forceAlignment: .none)
             
             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 var topInset: CGFloat = 0.0
@@ -1320,13 +1331,18 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
     }
 
     override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
-        if case .tap = gesture {
-            if let card = self.clipCard, card.frame.contains(point) {
-                return ChatMessageBubbleContentTapAction(content: .url(ChatMessageBubbleContentTapAction.Url(url: card.link, concealed: false)))
-            }
-        } else {
-            if let item = self.item, let subject = item.associatedData.subject, case .messageOptions = subject {
+        if let card = self.clipCard, card.frame.contains(point) {
+            switch gesture {
+            case .tap, .longTap:
+                return ChatMessageBubbleContentTapAction(content: .url(ChatMessageBubbleContentTapAction.Url(url: card.link, concealed: false)), hasLongTapAction: false)
+            default:
                 return ChatMessageBubbleContentTapAction(content: .none)
+            }
+        }
+        if let item = self.item, let subject = item.associatedData.subject, case .messageOptions = subject {
+            switch gesture {
+            case .tap: break
+            default: return ChatMessageBubbleContentTapAction(content: .none)
             }
         }
         

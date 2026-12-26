@@ -13,6 +13,8 @@ public enum PawlyGramClipCovers {
     public static var request: ((String) -> Void)?
     public static let changed = Notification.Name("PawlyGramClipCoverAvailable")
 
+    public static func clear() { images.removeAllObjects() }
+
     public static func image(for key: String) -> UIImage? {
         return images.object(forKey: key as NSString)
     }

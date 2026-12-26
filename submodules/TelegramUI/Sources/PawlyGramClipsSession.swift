@@ -142,6 +142,69 @@ final class PawlyGramClipsFeed {
     private var friendMessages: [String: EngineMessage] = [:]
     private var friendSeen = Set<String>()
     private var friendEnd = false
+    private var friendFilter: PawlyGramClipsSettings?
+    private var friendSince: Int32?
+    private var warmingStartup = false
+    var videoCache: PawlyGramVideoCache { PawlyGramVideoCache.forSession(details) }
+    var hasWatchedMatches = false
+    var hasFriendSources: Bool {
+        guard let f = friendFilter else { return true }
+        return !f.selectedChats.isEmpty || (!f.selectedOnly && (f.privateClips || f.groupClips || f.channelClips || f.botClips))
+    }
+    func friendSourcesChanged(_ next: PawlyGramClipsSettings) -> Bool {
+        guard let old = friendFilter else { return true }
+        return old.friendDays != next.friendDays || old.includeSeen != next.includeSeen ||
+            old.privateClips != next.privateClips || old.groupClips != next.groupClips ||
+            old.channelClips != next.channelClips || old.botClips != next.botClips ||
+            old.selectedOnly != next.selectedOnly || old.selectedChats != next.selectedChats ||
+            old.excludedChats != next.excludedChats
+    }
+
+    func warmStartup(_ preferences: PawlyGramClipsSettings) {
+        videoCache.configure(megabytes: preferences.videoCacheMB)
+        guard preferences.preload, preferences.startupPreload, preferences.videoCacheMB > 0 else { return }
+        warmingStartup = true
+        shuffle = preferences.shuffle
+        hd = preferences.preferHD
+        limit = 2
+        pump()
+    }
+
+    func stopWarmup() {
+        warmingStartup = false
+        videoCache.cancelWarmup()
+    }
+
+    private var coverGeneration = 0
+    func clearCache() {
+        coverGeneration += 1
+        stopWarmup()
+        videoCache.clear()
+        PawlyGramClipCovers.clear()
+        for task in previewTasks.values { task.cancel() }
+        previewTasks.removeAll()
+        // Preserve the active list, its pagination cursor and the current position.
+        // These are links and metadata, not media buffers.
+    }
+
+    private func accepts(_ message: EngineMessage, filter: PawlyGramClipsSettings) -> Bool {
+        guard message.id.peerId != context.account.peerId, message.id.peerId.namespace != Namespaces.Peer.SecretChat,
+              message.effectivelyIncoming(context.account.peerId), message.author?.id != context.account.peerId,
+              let peer = message.enginePeers[message.id.peerId] ?? message.author, peer.id == message.id.peerId, !peer.isDeleted else { return false }
+        let chat = String(peer.id.toInt64())
+        if filter.excludedChats[chat] != nil { return false }
+        if let author = message.author, filter.excludedChats[String(author.id.toInt64())] != nil { return false }
+        if filter.selectedChats[chat] != nil { return true }
+        if filter.selectedOnly { return false }
+        switch peer {
+        case let .user(user): return user.botInfo == nil ? filter.privateClips : filter.botClips
+        case .legacyGroup: return filter.groupClips
+        case let .channel(channel):
+            if case .broadcast = channel.info { return filter.channelClips }
+            return filter.groupClips
+        case .community, .secretChat: return false
+        }
+    }
     private var pageBudget = 4
     private var hd = false
     private var downgraded = Set<String>()
@@ -210,11 +273,13 @@ final class PawlyGramClipsFeed {
     }
 
     private func readFriends() {
-        guard !reading, !friendEnd, pageBudget > 0 else { return }
+        guard !reading, !friendEnd, pageBudget > 0, let filter = friendFilter else { return }
+        guard hasFriendSources else { friendEnd = true; return }
         reading = true
         pageBudget -= 1
         let token = generation
-        let location = SearchMessagesLocation.general(scope: .privateChats, groupId: nil, tags: nil, minDate: nil, maxDate: nil, folderId: nil, communityId: nil)
+        let narrow = !filter.groupClips && !filter.channelClips && filter.selectedChats.isEmpty
+        let location = SearchMessagesLocation.general(scope: narrow ? .privateChats : .everywhere, groupId: nil, tags: nil, minDate: friendSince, maxDate: nil, folderId: nil, communityId: nil)
         page.set((context.engine.messages.searchMessages(location: location, query: "tiktok", state: friendState, limit: 50)
         |> deliverOnMainQueue).start(next: { [weak self] result in
             let (batch, cursor) = result
@@ -224,12 +289,11 @@ final class PawlyGramClipsFeed {
             self.friendState = cursor
             for raw in batch.messages {
                 let message = EngineMessage(raw)
-                guard message.id.peerId != self.context.account.peerId, message.effectivelyIncoming(self.context.account.peerId),
-                      let peer = message.author, peer.id == message.id.peerId,
-                      case let .user(user) = peer, user.botInfo == nil, !peer.isDeleted,
+                guard message.timestamp >= (self.friendSince ?? 0), self.accepts(message, filter: filter),
                       let link = PawlyGramClip.firstPost(in: message.text) else { continue }
                 let key = Self.friendKey(message.id)
-                guard !self.friendSeen.contains(key), self.friendMessages[key] == nil else { continue }
+                if self.friendSeen.contains(key) { self.hasWatchedMatches = true; continue }
+                guard self.friendMessages[key] == nil else { continue }
                 self.friendMessages[key] = message
                 self.friendRows.append((key, link))
             }
@@ -291,10 +355,12 @@ final class PawlyGramClipsFeed {
 
     private func loadCover(_ clip: PawlyGramClip, for url: URL) {
         guard let cover = clip.cover else { return }
+        let token = coverGeneration
         let task = details.dataTask(with: cover) { [weak self] data, _, _ in
             let thumbnail = data.flatMap { $0.count < 5000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 360, height: 480))
             DispatchQueue.main.async {
-                self?.previewTasks[url] = nil
+                guard let self, self.coverGeneration == token else { return }
+                self.previewTasks[url] = nil
                 guard let thumbnail else { return }
                 PawlyGramClipCovers.save(thumbnail, for: url.absoluteString)
                 if clip.link != url { PawlyGramClipCovers.save(thumbnail, for: clip.link.absoluteString) }
@@ -328,19 +394,25 @@ final class PawlyGramClipsFeed {
     }
 
     func configure(shuffle: Bool, preload: Bool, index: Int) {
+        warmingStartup = false
         self.shuffle = shuffle
         lookAhead = preload ? 7 : 2
         limit = index + lookAhead
     }
 
     func reset(liked: Bool, link: URL? = nil, reload: Bool = false, friends: Bool = false) {
+        warmingStartup = false
         self.friends = friends
         friendRows.removeAll()
         friendMessages.removeAll()
         friendState = nil
         friendEnd = false
         pageBudget = 4
-        friendSeen = PawlyGramClipsSettings(context: context).includeSeen ? [] : Set(UserDefaults.standard.stringArray(forKey: libraryKey + ".seen") ?? [])
+        let filter = PawlyGramClipsSettings(context: context)
+        friendFilter = friends ? filter : nil
+        friendSince = filter.friendDays > 0 ? Int32(clamping: Int(Date().timeIntervalSince1970) - filter.friendDays * 86400) : nil
+        hasWatchedMatches = false
+        friendSeen = !friends || filter.includeSeen ? [] : Set(UserDefaults.standard.stringArray(forKey: libraryKey + ".seen") ?? [])
         generation += 1
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
@@ -356,7 +428,7 @@ final class PawlyGramClipsFeed {
         items.removeAll()
         limit = lookAhead
         failed = false
-        if reload {
+        if reload && !friends {
             state = nil
             exhausted = false
             order = PawlyGramClipOrder()
@@ -525,15 +597,20 @@ final class PawlyGramClipsFeed {
         }
         loading = reading || blocked || !tasks.isEmpty
         items = result
+        if warmingStartup {
+            for clip in result.prefix(2) where clip.photos.isEmpty {
+                videoCache.warm(clip.media, session: details)
+            }
+        }
         changed?()
     }
 
     private func resolve(_ url: URL, preview: Bool = false) {
         if PawlyGramClip.isPostPath(url.path) { fetch(url, canonical: url, preview: preview); return }
-        let token = generation
+        let token = preview ? coverGeneration : generation
         let task = details.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] _, response, _ in
             DispatchQueue.main.async {
-                guard let self, preview || token == self.generation else { return }
+                guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
                 guard let raw = response?.url, let link = PawlyGramClip.postURL(raw.absoluteString),
                       PawlyGramClip.isPostPath(link.path) else { self.finish(url, nil, preview: preview); return }
                 self.fetch(url, canonical: link, preview: preview)
@@ -548,12 +625,12 @@ final class PawlyGramClipsFeed {
         guard let endpoint = URL(string: "https://www.tiktok.com" + path + "?lang=ru-RU&region=US") else { return }
         var request = URLRequest(url: endpoint, timeoutInterval: 12)
         request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
-        let token = generation
+        let token = preview ? coverGeneration : generation
         let task = details.dataTask(with: request) { [weak self] data, response, _ in
             let valid = (response as? HTTPURLResponse)?.statusCode == 200
             let clip = valid ? data.flatMap { PawlyGramClip.parse($0).first(where: { path.hasSuffix("/" + $0.id) }) } : nil
             DispatchQueue.main.async {
-                guard let self, preview || token == self.generation else { return }
+                guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
                 self.finish(url, clip, preview: preview)
             }
         }

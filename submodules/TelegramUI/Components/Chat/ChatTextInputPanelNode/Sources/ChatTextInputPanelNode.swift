@@ -2973,6 +2973,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             attachmentButtonX = -8.0 - leftButtonsWidth
         }
         
+        self.mediaActionButtons.micButton.cancelOnTrackingLoss = self.embeddedVoiceOnly
         self.mediaActionButtons.micButton.updateMode(mode: self.embeddedVoiceOnly ? .audio : interfaceState.interfaceState.mediaRecordingMode, animated: transition.isAnimated)
         
         // The layout below reserves the send slot and scales the send button in on exactly this condition.
@@ -3237,6 +3238,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                     guard let self else {
                         return
                     }
+                    if self.embeddedVoiceOnly { self.mediaActionButtons.micButton.cancelInteraction() }
                     self.viewOnce = false
                     self.audioRecordingRemoveAnimationState = .recordingToAttachButton
                     self.dictationStorage?.liveRecordingWillFinish()
@@ -3295,7 +3297,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             
             let cancelTransformThreshold: CGFloat = 8.0
             
-            let indicatorTranslation = max(0.0, self.mediaActionButtons.micButton.cancelTranslation - cancelTransformThreshold)
+            let indicatorTranslation = self.embeddedVoiceOnly && isLocked ? 0.0 : max(0.0, self.mediaActionButtons.micButton.cancelTranslation - cancelTransformThreshold)
             
             let audioRecordingCancelIndicatorFrame = CGRect(
                 origin: CGPoint(
@@ -3303,7 +3305,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                     y: (accessoryPanel != nil ? 52.0 : 0.0) + panelHeight - minimalHeight + floor((minimalHeight - audioRecordingCancelIndicator.bounds.size.height) / 2.0)),
                 size: audioRecordingCancelIndicator.bounds.size)
             audioRecordingCancelIndicator.frame = audioRecordingCancelIndicatorFrame
-            if self.mediaActionButtons.micButton.cancelTranslation > cancelTransformThreshold {
+            if indicatorTranslation > 0.0 {
                 let progress: CGFloat = max(0.0, min(1.0, (audioRecordingCancelIndicatorFrame.minX - 100.0) / 10.0))
                 audioRecordingCancelIndicator.alpha = progress
             } else {

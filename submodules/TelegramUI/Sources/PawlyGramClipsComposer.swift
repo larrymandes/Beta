@@ -25,16 +25,16 @@ private final class ClipEntityKeyboard: UIInputView {
     init(context: AccountContext, peer: EnginePeer.Id, height: CGFloat, data: Promise<ChatEntityKeyboardInputNode.InputData>, interaction: ChatEntityKeyboardInputNode.Interaction) {
         self.context = context
         self.peer = peer
-        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: height), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: height), inputViewStyle: .default)
         autoresizingMask = [.flexibleWidth]
         clipsToBounds = true
-        backgroundColor = .secondarySystemBackground
+        backgroundColor = .clear
         interaction.forceTheme = defaultDarkColorPresentationTheme
         ready.set((data.get() |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self else { return }
             let node = ChatEntityKeyboardInputNode(
                 context: context, currentInputData: value, updatedInputData: data.get(),
-                defaultToEmojiTab: false, opaqueTopPanelBackground: true, useOpaqueTheme: true,
+                defaultToEmojiTab: false, opaqueTopPanelBackground: false, useOpaqueTheme: false,
                 interaction: interaction, chatPeerId: peer, stateContext: ChatEntityKeyboardInputNode.StateContext(), forceHasPremium: true
             )
             node.externalTopPanelContainerImpl = nil
@@ -43,6 +43,11 @@ private final class ClipEntityKeyboard: UIInputView {
             self.node = node
             self.addSubview(node.view)
             self.setNeedsLayout()
+            if !UIAccessibility.isReduceMotionEnabled {
+                // Keep the keyboard's height fixed while UIKit swaps input views.
+                node.layer.animatePosition(from: CGPoint(x: 0, y: 12), to: .zero, duration: 0.21, timingFunction: CAMediaTimingFunctionName.easeOut.rawValue, additive: true)
+                node.layer.animateAlpha(from: 0, to: 1, duration: 0.16)
+            }
         }))
     }
 

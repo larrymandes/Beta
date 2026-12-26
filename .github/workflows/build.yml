@@ -87,7 +87,7 @@ jobs:
           sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
           xcodebuild -version
 
-      - name: Check Clips sources and public metadata parser
+      - name: Check Clips sources, metadata and video cache
         run: |
           set -euo pipefail
           src=submodules/TelegramUI/Sources
@@ -170,6 +170,37 @@ jobs:
           precondition(PawlyGramClip.parse(Data("no data".utf8)).isEmpty)
           SWIFT
           xcrun swift "$RUNNER_TEMP/main.swift"
+
+          # Exercise the production cache against synthetic ranges without a network connection.
+          awk '/^final class PawlyGramClipResource:/ {exit} {print}' "$src/PawlyGramClipResource.swift" > "$RUNNER_TEMP/cache.swift"
+          cat >> "$RUNNER_TEMP/cache.swift" <<'SWIFT'
+          let cache = PawlyGramVideoCache()
+          let a = URL(string: "https://example.invalid/clip?key=a")!
+          let b = URL(string: "https://example.invalid/clip?key=b")!
+          let bytes = Data([0, 1, 2, 3])
+          let token = cache.generation
+          cache.configure(megabytes: 1)
+          cache.insert(a, start: 5, bytes: bytes, total: 10, generation: token)
+          precondition(cache.lookup(a, from: 6, through: 7)?.0 == Data([1, 2]))
+          precondition(cache.lookup(a, from: 8, through: 20)?.0 == Data([3]))
+          precondition(cache.lookup(a, from: 9, through: 9) == nil)
+          precondition(cache.lookup(b, from: 6, through: 7) == nil)
+          cache.insert(a, start: 5, bytes: bytes, total: 10, generation: token)
+          precondition(cache.byteCount == 4 && cache.clipCount == 1)
+          let response = HTTPURLResponse(url: a, statusCode: 206, httpVersion: nil, headerFields: ["Content-Type": "video/mp4", "Content-Range": "bytes 5-8/10"])
+          precondition(PawlyGramVideoCache.validated(bytes, response: response, start: 5, end: 8)?.1 == 10)
+          precondition(PawlyGramVideoCache.validated(bytes, response: response, start: 4, end: 8) == nil)
+          let large = Data(repeating: 1, count: 1048576)
+          cache.insert(b, start: 0, bytes: large, total: 1048576, generation: token)
+          precondition(cache.byteCount == 1048576 && cache.lookup(a, from: 6, through: 7) == nil)
+          cache.clear()
+          cache.insert(a, start: 5, bytes: bytes, total: 10, generation: token)
+          precondition(cache.byteCount == 0)
+          cache.configure(megabytes: 0)
+          cache.insert(b, start: 0, bytes: bytes, total: 4, generation: cache.generation)
+          precondition(cache.clipCount == 0)
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/cache.swift"
 
       - name: Backport iOS 27.1 reserved-region APIs for older SDKs
         shell: bash
