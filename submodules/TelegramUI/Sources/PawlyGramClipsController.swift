@@ -93,12 +93,15 @@ final class PawlyGramClipsController: ViewController {
     var openProfile: ((EnginePeer) -> Void)?
     private var resetFriends = false
     private let senderPill = UIButton(type: .custom)
-    private let quickReply = UIButton(type: .system)
+    private var sharedPost: (url: URL, message: EngineMessage)?
+    private var returningFromMessage = false
+    private weak var activeComments: PawlyGramClipComments?
     private let seekPanel = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let seekLeft = UILabel()
     private let seekRight = UILabel()
     private let scrubber = ClipSeekSlider(frame: .zero)
     private var lastBurst: TimeInterval = -10
+    private var delayedTap: DispatchWorkItem?
     private var sessionActive = false
     private var muted = false
     private var clean = false
@@ -118,7 +121,7 @@ final class PawlyGramClipsController: ViewController {
     private let senderDisposable = MetaDisposable()
     private var senderId: EnginePeer.Id?
     private var senderPeer: EnginePeer?
-    private var pendingOpen: (url: URL, sender: EnginePeer.Id?, key: String?)?
+    private var pendingOpen: (url: URL, message: EngineMessage?, key: String?)?
     private let senderAvatar = AvatarNode(font: .systemFont(ofSize: 12, weight: .medium))
     private let senderLabel = UILabel()
     private var likeIcon: UIImageView?
@@ -235,6 +238,7 @@ final class PawlyGramClipsController: ViewController {
             guard let self else { return }
             self.clearSender()
             self.sourceKey = nil
+            self.sharedPost = nil
             self.notice(self.tr("Не удалось открыть публикацию", "Could not open this post"))
         }
         feed.reactionFailed = { [weak self] in
@@ -331,11 +335,6 @@ final class PawlyGramClipsController: ViewController {
             gesture.delegate = gestureFilter
             stage.addGestureRecognizer(gesture)
         }
-        let twice = UITapGestureRecognizer(target: self, action: #selector(doubleTapped(_:)))
-        twice.numberOfTapsRequired = 2
-        twice.delegate = gestureFilter
-        stage.addGestureRecognizer(twice)
-        tapGesture.require(toFail: twice)
         let boost = UILongPressGestureRecognizer(target: self, action: #selector(boostSpeed(_:)))
         boost.minimumPressDuration = 0.32
         boost.delegate = gestureFilter
@@ -455,15 +454,6 @@ final class PawlyGramClipsController: ViewController {
         senderPill.layer.cornerRadius = 14
         senderPill.addTarget(self, action: #selector(jumpToFriend), for: .touchUpInside)
         info.addSubview(senderPill)
-        quickReply.setTitle(tr("Ответить…", "Reply…"), for: .normal)
-        quickReply.setTitleColor(.white, for: .normal)
-        quickReply.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        quickReply.backgroundColor = UIColor(white: 0.1, alpha: 0.65)
-        quickReply.layer.cornerRadius = 14
-        quickReply.layer.borderWidth = 0.5
-        quickReply.layer.borderColor = UIColor.white.withAlphaComponent(0.38).cgColor
-        quickReply.addTarget(self, action: #selector(replyToFriend), for: .touchUpInside)
-        info.addSubview(quickReply)
         senderLabel.textColor = .black
         senderLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         senderLabel.isHidden = true
@@ -575,7 +565,8 @@ final class PawlyGramClipsController: ViewController {
     private func setSender(_ id: EnginePeer.Id?) {
         senderDisposable.set(nil)
         senderId = id
-        senderPeer = current.flatMap { feed.sender($0)?.author }.flatMap { $0.id == id ? $0 : nil }
+        let author = sharedPost?.message.author ?? current.flatMap { feed.sender($0)?.author }
+        senderPeer = author?.id == id ? author : nil
         if let id {
             senderDisposable.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id))
             |> deliverOnMainQueue).start(next: { [weak self] peer in
@@ -627,14 +618,12 @@ final class PawlyGramClipsController: ViewController {
         senderAvatar.view.isHidden = !senderShown
         senderLabel.isHidden = !senderShown
         senderPill.isHidden = !senderShown
-        quickReply.isHidden = !senderShown || !feed.friends
         if senderShown {
-            let width = min(w - (feed.friends ? 95 : 0), ceil(senderLabel.intrinsicContentSize.width) + 40)
+            let width = min(w, ceil(senderLabel.intrinsicContentSize.width) + 40)
             senderPill.frame = CGRect(x: 0, y: y, width: width, height: 28)
             senderAvatar.frame = CGRect(x: 2, y: y + 2, width: 24, height: 24)
             senderAvatar.view.layer.zPosition = 1
             senderLabel.frame = CGRect(x: 30, y: y, width: max(0, width - 38), height: 28)
-            quickReply.frame = CGRect(x: width + 6, y: y, width: 88, height: 28)
         }
         let authorY = y + senderHeight
         metadata.frame = CGRect(x: 0, y: authorY + h + 50, width: w, height: 18)
@@ -759,6 +748,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func resetStage() {
+        cancelTaps()
         avatarTask?.cancel()
         stopBoost()
         pendingNext = false
@@ -775,6 +765,10 @@ final class PawlyGramClipsController: ViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         showing = true
+        if returningFromMessage {
+            returningFromMessage = false
+            if players.count == 3 && pendingOpen == nil { currentPlayer.restoreAfterVoice() }
+        }
         if mini { restore() }
         let previous = preferences
         preferences = PawlyGramClipsSettings(context: context)
@@ -796,7 +790,7 @@ final class PawlyGramClipsController: ViewController {
         feed.configure(shuffle: preferences.shuffle, preload: preferences.preload, index: index)
         if let pending = pendingOpen {
             pendingOpen = nil
-            openPost(pending.url, sender: pending.sender, key: pending.key)
+            openPost(pending.url, message: pending.message, key: pending.key)
             return
         }
         if leaveLiked || changeOrder || refreshFriends {
@@ -811,7 +805,12 @@ final class PawlyGramClipsController: ViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         showing = false
-        if !mini { suspend() }
+        cancelTaps()
+        if returningFromMessage && !mini && players.count == 3 {
+            watchTimer?.invalidate()
+            watchTimer = nil
+            currentPlayer.suspendForVoice()
+        } else if !mini { suspend() }
     }
 
     private func suspend() {
@@ -903,14 +902,11 @@ final class PawlyGramClipsController: ViewController {
         stageLoading = false
         lastPostId = clip.channelId
         lastFriendKey = clip.friendKey
-        if feed.friends {
-            let message = feed.sender(clip)
-            if senderId != message?.author?.id { setSender(message?.author?.id) }
-            quickReply.setTitle(tr("Ответить…", "Reply…"), for: .normal)
-            quickReply.accessibilityLabel = tr("Ответить другу", "Reply to friend")
-        }
+        let origin = sourceMessage(for: clip)
+        let originId = origin?.author?.id ?? origin?.id.peerId
+        if senderId != originId { setSender(originId) }
         if lastRendered != clip.id {
-            lastBurst = -10
+            cancelTaps()
             stopBoost()
             expanded = false
             lastRendered = clip.id
@@ -974,12 +970,37 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func singleTap(_ gesture: UITapGestureRecognizer) {
-        // The odd tap at the end of a rapid like burst must not pause playback.
-        if !mini && !clean && preferences.doubleTap && preferences.showLikes && CACurrentMediaTime() - lastBurst < 0.68 {
+        let now = CACurrentMediaTime()
+        guard mini || (!clean && preferences.doubleTap && preferences.showLikes && current != nil) else {
+            cancelTaps()
+            tap()
+            return
+        }
+        // Only the first tap waits. Every subsequent touch in a burst
+        // animates immediately, without scheduling another pause.
+        if delayedTap != nil || (!mini && now - lastBurst < 0.48) {
+            delayedTap?.cancel()
+            delayedTap = nil
             doubleTapped(gesture)
             return
         }
-        tap()
+        let clipId = current?.id
+        let inMini = mini
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.delayedTap = nil
+            guard self.current?.id == clipId, self.mini == inMini, self.showing || self.mini,
+                  self.pagingAnimator == nil, self.pagingOffset == 0, self.activeComments == nil, self.presentedViewController == nil else { return }
+            self.tap()
+        }
+        delayedTap = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func cancelTaps() {
+        delayedTap?.cancel()
+        delayedTap = nil
+        lastBurst = -10
     }
 
     @objc private func tap() {
@@ -1055,6 +1076,7 @@ final class PawlyGramClipsController: ViewController {
         let velocity = gesture.velocity(in: reference)
         switch gesture.state {
         case .began:
+            cancelTaps()
             panMode = .undecided
             panStartLocation = gesture.location(in: stage)
             panBaseOffset = 0
@@ -1292,6 +1314,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func finishStep(_ step: Int) {
+        cancelTaps()
         guard current != nil else { return }
         stopBoost()
         let oldCurrent = players[1]
@@ -1307,7 +1330,7 @@ final class PawlyGramClipsController: ViewController {
             slotClips = [oldSlots[2], oldSlots[0], oldSlots[1]]
         }
         index = min(max(0, index + step), max(0, feed.items.count - 1))
-        if index != 0 && !feed.friends { clearSender(); sourceKey = nil }
+        if index != 0 && !feed.friends { clearSender() }
         lastWatched = nil
         seekPanel.alpha = 1
         pagingOffset = 0
@@ -1325,6 +1348,7 @@ final class PawlyGramClipsController: ViewController {
     @objc private func refresh() {
         guard !refreshing else { return }
         if feed.hasOlder && feed.items.isEmpty { feed.morePages(); return }
+        sharedPost = nil
         sourceKey = nil
         lastWatched = nil
         refreshing = true
@@ -1339,6 +1363,7 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func boostSpeed(_ gesture: UILongPressGestureRecognizer) {
         if gesture.state == .began {
+            cancelTaps()
             let at = gesture.location(in: stage)
             guard preferences.holdToSpeed, !mini, current != nil, at.x >= stage.bounds.width * 0.65,
                   at.y < rail.frame.minY, at.y > tabs.frame.maxY else { return }
@@ -1357,9 +1382,9 @@ final class PawlyGramClipsController: ViewController {
         _ = players[1].boost(false)
     }
 
-    func openPost(_ url: URL, sender: EnginePeer.Id? = nil, key: String? = nil) {
+    func openPost(_ url: URL, message: EngineMessage? = nil, key: String? = nil) {
         guard showing else {
-            pendingOpen = (url, sender, key)
+            pendingOpen = (url, message, key)
             return
         }
         if mini { restore() }
@@ -1367,7 +1392,8 @@ final class PawlyGramClipsController: ViewController {
         tabs.selectedSegmentIndex = 0
         index = 0
         pendingNext = false
-        setSender(sender)
+        sharedPost = message.map { (url, $0) }
+        setSender(message?.author?.id ?? message?.id.peerId)
         sourceKey = key
         lastWatched = nil
         resetStage()
@@ -1390,6 +1416,7 @@ final class PawlyGramClipsController: ViewController {
         pullRaw = 0
         updateRefreshIndicator()
         resetFriends = false
+        sharedPost = nil
         sourceKey = nil
         lastWatched = nil
         feed.reset(liked: isLiked, friends: isFriends)
@@ -1454,15 +1481,12 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func comments() {
         guard preferences.showComments, let clip = current, let id = feed.messageId(clip) else { return }
-        guard !mini, presentedViewController == nil else { return }
-        showConversation(id: id, friend: nil)
-    }
-
-    private func showConversation(id: EngineMessage.Id, friend: EngineMessage?) {
-        guard presentedViewController == nil else { return }
+        guard !mini, activeComments == nil, presentedViewController == nil else { return }
+        cancelTaps()
         let count = current.flatMap { feed.comments($0) } ?? 0
         let comments = PawlyGramClipComments(context: context, hearts: feed.hearts, postId: id, count: count, russian: russian)
-        comments.friend = friend
+        activeComments = comments
+        comments.standardKeyboardHeight = { [weak self] in self?.currentlyAppliedLayout?.standardInputHeight }
         comments.audioFocus = { [weak self] busy in
             guard let self, self.showing else { return }
             if busy {
@@ -1474,15 +1498,22 @@ final class PawlyGramClipsController: ViewController {
         comments.openProfile = openProfile
         comments.showOverlay = { [weak self] screen in self?.present(screen, in: .window(.root)) }
         comments.telegramNavigation = { [weak self] in self?.navigationController as? NavigationController }
-        if friend == nil {
-            comments.updatedCount = { [weak self] total in
-                self?.feed.updateComments(id: id, count: total)
-            }
+        comments.updatedCount = { [weak self] total in
+            self?.feed.updateComments(id: id, count: total)
         }
-        comments.modalPresentationStyle = .overFullScreen
-        comments.modalTransitionStyle = .crossDissolve
-        comments.overrideUserInterfaceStyle = .dark
-        present(comments, animated: true)
+        let navigation = UINavigationController(rootViewController: comments)
+        navigation.overrideUserInterfaceStyle = .dark
+        navigation.modalPresentationStyle = .pageSheet
+        if let sheet = navigation.sheetPresentationController {
+            if #available(iOS 16.0, *) {
+                sheet.detents = [.custom { $0.maximumDetentValue * 0.67 }, .large()]
+            } else {
+                sheet.detents = [.medium(), .large()]
+            }
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+        }
+        present(navigation, animated: true)
     }
 
     @objc private func shareClip() {
@@ -1552,14 +1583,17 @@ final class PawlyGramClipsController: ViewController {
         lastBurst = CACurrentMediaTime()
         if !feed.liked(clip) { likeClip() }
         let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
+        heart.isUserInteractionEnabled = false
         heart.tintColor = .systemPink
         heart.contentMode = .scaleAspectFit
         heart.bounds.size = CGSize(width: 86, height: 86)
-        heart.center = gesture.location(in: stage)
+        let location = gesture.location(in: stage)
+        heart.center = CGPoint(x: location.x + CGFloat.random(in: -12...12), y: location.y)
+        let rotation = CGAffineTransform(rotationAngle: CGFloat.random(in: -0.26...0.26))
         stage.addSubview(heart)
-        heart.transform = CGAffineTransform(scaleX: 0.45, y: 0.45)
+        heart.transform = rotation.scaledBy(x: 0.45, y: 0.45)
         UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.64, initialSpringVelocity: 0, options: []) {
-            heart.transform = .identity
+            heart.transform = rotation
         } completion: { _ in
             UIView.animate(withDuration: 0.24, delay: 0.08, options: [.curveEaseOut]) {
                 heart.alpha = 0
@@ -1568,14 +1602,18 @@ final class PawlyGramClipsController: ViewController {
         }
     }
 
-    @objc private func jumpToFriend() {
-        if let clip = current, let message = feed.sender(clip) { openFriendMessage?(message) }
-        else if let senderPeer { openProfile?(senderPeer) }
+    private func sourceMessage(for clip: PawlyGramClip) -> EngineMessage? {
+        if feed.friends { return feed.sender(clip) }
+        guard index == 0, let sharedPost, clip.source == sharedPost.url else { return nil }
+        return sharedPost.message
     }
 
-    @objc private func replyToFriend() {
-        guard !mini, let current, let message = feed.sender(current), message.id.peerId == message.author?.id else { return }
-        showConversation(id: message.id, friend: message)
+    @objc private func jumpToFriend() {
+        guard !mini, let clip = current, let message = sourceMessage(for: clip),
+              message.id.peerId != context.account.peerId, let openFriendMessage else { return }
+        cancelTaps()
+        returningFromMessage = true
+        openFriendMessage(message)
     }
 
     private var watchCandidate: String?
@@ -1585,24 +1623,18 @@ final class PawlyGramClipsController: ViewController {
         watchTimer = Foundation.Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.trackVisible() }
     }
 
-    private var lastSize: CGSize = .zero
     private func trackVisible() {
         guard players.count == 3 else { return }
-        let size = currentPlayer.actualSize ?? .zero
-        if size != lastSize {
-            lastSize = size
-            buttons.last?.menu = menu()
-        }
         // Duration can arrive after an early pause, before the first frame.
         if showing && !mini && !clean && preferences.scrub && seekPanel.isHidden &&
             currentPlayer.isPausedVideo && currentPlayer.progress != nil {
             syncTime(nil)
             layoutInfo()
         }
-        guard (mini || showing), UIApplication.shared.applicationState == .active, presentedViewController == nil,
+        guard (mini || showing), !returningFromMessage, UIApplication.shared.applicationState == .active, activeComments == nil, presentedViewController == nil,
               pagingAnimator == nil, pagingOffset == 0, let clip = current,
               currentPlayer.hasFrame, !currentPlayer.isPausedVideo else { watchTicks = 0; return }
-        let key = clip.friendKey ?? (index == 0 ? sourceKey : nil)
+        let key = clip.friendKey ?? (index == 0 && sharedPost?.url == clip.source ? sourceKey : nil)
         let identity = key ?? clip.id
         guard identity != lastWatched else { return }
         if watchCandidate != identity { watchCandidate = identity; watchTicks = 0 }
@@ -1663,14 +1695,7 @@ final class PawlyGramClipsController: ViewController {
             UIAction(title: tr("Чистый экран", "Clear display"), image: UIImage(systemName: "viewfinder")) { [weak self] _ in self?.setClean(true) },
             UIAction(title: tr("Настройки клипов", "Clips settings"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.showClipSettings?() }
         ])
-        var quality: String
-        if let clip = current, clip.photos.isEmpty {
-            quality = clip.quality(false).media != clip.media ? tr("Повышенный битрейт", "Higher bitrate") : tr("Исходное качество", "Original quality")
-            if players.count == 3, let size = currentPlayer.actualSize {
-                quality += " · \(Int(size.width))×\(Int(size.height))"
-            }
-        } else { quality = "" }
-        return UIMenu(title: quality, children: [share, feedback, controls])
+        return UIMenu(children: [share, feedback, controls])
     }
 
     private func watchInChats() {

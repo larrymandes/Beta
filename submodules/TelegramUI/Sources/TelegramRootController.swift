@@ -89,12 +89,12 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     private var clipsController: PawlyGramClipsController?
     static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
 
-    func showTikTokPost(_ url: URL, sender: EnginePeer.Id? = nil, key: String? = nil) -> Bool {
+    func showTikTokPost(_ url: URL, message: EngineMessage? = nil, key: String? = nil) -> Bool {
         guard let clipsController = self.clipsController, let tabs = self.rootTabController,
               let index = tabs.controllers.firstIndex(where: { $0 === clipsController }) else { return false }
         self.popToRoot(animated: false)
         tabs.selectedIndex = index
-        clipsController.openPost(url, sender: sender, key: key)
+        clipsController.openPost(url, message: message, key: key)
         return true
     }
     
@@ -260,8 +260,14 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
             self.pushViewController(pawlyGramClipsSettingsController(context: self.context))
         }
         clipsController.openFriendMessage = { [weak self] message in
-            guard let self, let author = message.author else { return }
-            self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: self, context: self.context, chatLocation: .peer(author), subject: .message(id: .id(message.id), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false)))
+            guard let self, let peer = message.enginePeers[message.id.peerId] ?? message.author,
+                  peer.id == message.id.peerId else { return }
+            var reply = PawlyGramClipsSettings(context: self.context).prepareReply && canSendMessagesToPeer(peer)
+            if case let .channel(channel) = peer, case .broadcast = channel.info { reply = false }
+            self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
+                navigationController: self, context: self.context, chatLocation: forumAwareNavigateLocation(peer: peer, threadId: message.threadId),
+                subject: .message(id: .id(message.id), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: reply)
+            ))
         }
         clipsController.shareLink = { [weak self, weak clipsController] url in
             guard let self, let clipsController else { return }

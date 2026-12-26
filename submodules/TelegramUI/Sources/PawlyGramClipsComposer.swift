@@ -22,25 +22,24 @@ private final class ClipEntityKeyboard: UIInputView {
     private var node: ChatEntityKeyboardInputNode?
     private let ready = MetaDisposable()
 
-    init(context: AccountContext, peer: EnginePeer.Id, interaction: ChatEntityKeyboardInputNode.Interaction) {
+    init(context: AccountContext, peer: EnginePeer.Id, height: CGFloat, data: Promise<ChatEntityKeyboardInputNode.InputData>, interaction: ChatEntityKeyboardInputNode.Interaction) {
         self.context = context
         self.peer = peer
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 300), inputViewStyle: .keyboard)
-        autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backgroundColor = UIColor(white: 0.12, alpha: 1)
-        let data = ChatEntityKeyboardInputNode.inputData(
-            context: context, chatPeerId: peer, areCustomEmojiEnabled: true, hasTrending: true,
-            hasStickers: true, hasGifs: false, maskEdge: .clip, forceHasPremium: true, sendGif: nil
-        )
+        super.init(frame: CGRect(x: 0, y: 0, width: 0, height: height), inputViewStyle: .keyboard)
+        autoresizingMask = [.flexibleWidth]
+        clipsToBounds = true
+        backgroundColor = .secondarySystemBackground
         interaction.forceTheme = defaultDarkColorPresentationTheme
-        ready.set((data |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
+        ready.set((data.get() |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self else { return }
             let node = ChatEntityKeyboardInputNode(
-                context: context, currentInputData: value, updatedInputData: data,
-                defaultToEmojiTab: true, opaqueTopPanelBackground: true, useOpaqueTheme: true,
+                context: context, currentInputData: value, updatedInputData: data.get(),
+                defaultToEmojiTab: false, opaqueTopPanelBackground: true, useOpaqueTheme: true,
                 interaction: interaction, chatPeerId: peer, stateContext: ChatEntityKeyboardInputNode.StateContext(), forceHasPremium: true
             )
             node.externalTopPanelContainerImpl = nil
+            node.clipsToBounds = true
+            node.clipContentToTopPanel = true
             self.node = node
             self.addSubview(node.view)
             self.setNeedsLayout()
@@ -65,10 +64,10 @@ private final class ClipEntityKeyboard: UIInputView {
         )
         let _ = node.updateLayout(
             width: bounds.width, leftInset: safeAreaInsets.left, rightInset: safeAreaInsets.right,
-            bottomInset: safeAreaInsets.bottom, standardInputHeight: bounds.height, inputHeight: bounds.height,
+            bottomInset: safeAreaInsets.bottom, standardInputHeight: bounds.height, inputHeight: 0,
             maximumHeight: bounds.height, inputPanelHeight: 0, transition: .immediate,
             interfaceState: state, layoutMetrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil),
-            deviceMetrics: DeviceMetrics.iPhone12, isVisible: true, isExpanded: false
+            deviceMetrics: DeviceMetrics.iPhone12, isVisible: true, isExpanded: !node.followsDefaultHeight
         )
         node.frame = bounds
     }
@@ -77,11 +76,18 @@ private final class ClipEntityKeyboard: UIInputView {
 final class ClipComposer: UIView {
     let context: AccountContext
     let peer: EnginePeer.Id
-    let placeholder: String
+    var placeholder: String
     let state = ChatTextInputPanelComponent.ExternalState()
     private let host = ComponentView<Empty>()
     private var panel: ChatTextInputPanelComponent.View? { host.view as? ChatTextInputPanelComponent.View }
-    private var keyboard: ClipEntityKeyboard?
+    private let keyboardData = Promise<ChatEntityKeyboardInputNode.InputData>()
+    private var hasKeyboardData = false
+    private var systemHeight: (width: CGFloat, height: CGFloat)?
+    private var lastControls: (stickers: Bool, recording: Bool, send: Bool)?
+    var standardKeyboardHeight: (() -> CGFloat?)?
+    var applyKeyboardLayout: (() -> Void)?
+    var usingStickers: Bool { state.embeddedKeyboard != nil }
+    private var mayInsert: Bool { enabled && !encoding && !holding && usingStickers }
     private var enabled = true
     private let request = MetaDisposable()
     private let result = MetaDisposable()
@@ -146,10 +152,10 @@ final class ClipComposer: UIView {
         let p = context.sharedContext.currentPresentationData.with { $0 }
         let control = ChatTextInputPanelComponent(
             externalState: state, context: context, theme: defaultDarkColorPresentationTheme, strings: p.strings, chatPeerId: peer,
-            inlineActions: [.init(kind: .inputMode(state.embeddedKeyboard == nil ? .emoji : .text), action: { [weak self] in self?.toggleKeyboard() })],
+            inlineActions: [.init(kind: .inputMode(state.embeddedKeyboard == nil ? .stickers : .text), action: { [weak self] in self?.toggleKeyboard() })],
             leftAction: .init(kind: .empty, action: {}), secondaryLeftAction: nil, rightAction: nil,
             secondaryRightAction: nil, sendAsConfiguration: nil, placeholder: placeholder, isEnabled: enabled,
-            paidMessagePrice: nil, sendColor: .systemBlue, isSendDisabled: !enabled,
+            paidMessagePrice: nil, sendColor: nil, isSendDisabled: !enabled,
             hideKeyboard: false, insets: .zero, maxHeight: min(154, maximum), maxLength: 4096, allowConsecutiveNewlines: true,
             sendAction: { [weak self] in
                 guard let self else { return }
@@ -157,7 +163,15 @@ final class ClipComposer: UIView {
                 else if self.enabled && !self.encoding { self.send?() }
             }, sendContextAction: nil
         )
-        let size = host.update(transition: .immediate, component: AnyComponent(control), environment: {}, forceUpdate: true, containerSize: CGSize(width: width, height: maximum))
+        let controls = (stickers: usingStickers, recording: state.embeddedRecording != nil, send: !inputTextState.isEmpty)
+        let transition: ComponentTransition
+        if let previous = lastControls, previous != controls, !UIAccessibility.isReduceMotionEnabled {
+            transition = .spring(duration: 0.4)
+        } else {
+            transition = .immediate
+        }
+        lastControls = controls
+        let size = host.update(transition: transition, component: AnyComponent(control), environment: {}, forceUpdate: true, containerSize: CGSize(width: width, height: maximum))
         if let view = host.view {
             if view.superview == nil { addSubview(view) }
             view.frame = CGRect(x: 0, y: 0, width: width, height: size.height)
@@ -165,38 +179,72 @@ final class ClipComposer: UIView {
         return max(48, size.height)
     }
 
-    private func toggleKeyboard() {
-        if state.embeddedKeyboard != nil {
-            state.embeddedKeyboard = nil
-        } else {
-            if keyboard == nil {
-                let interaction = ChatEntityKeyboardInputNode.Interaction(
-                    sendSticker: { [weak self] reference, _, scheduled, _, _, _, _, _, _ in
-                        guard let self, self.enabled, !scheduled, !self.holding else { return false }
-                        self.media?(reference.media, false)
-                        return true
-                    },
-                    sendEmoji: { [weak self] text, attribute, _ in
-                        self?.panel?.insertText(text: NSAttributedString(string: text, attributes: [ChatTextInputAttributes.customEmoji: attribute]))
-                    },
-                    sendGif: { _, _, _, _, _ in false }, sendBotContextResultAsGif: { _, _, _, _, _, _ in false },
-                    editGif: { _, _ in }, updateChoosingSticker: { _ in },
-                    switchToTextInput: { [weak self] in self?.state.embeddedKeyboard = nil; self?.invalidatePanel() },
-                    dismissTextInput: { [weak self] in self?.panel?.deactivateInput() },
-                    insertText: { [weak self] text in self?.panel?.insertText(text: text) },
-                    backwardsDeleteText: { [weak self] in self?.panel?.deleteBackward() }, openStickerEditor: {},
-                    presentController: { [weak self] screen, _ in self?.presentPanel?(screen) },
-                    presentGlobalOverlayController: { [weak self] screen, _ in self?.presentPanel?(screen) },
-                    getNavigationController: { [weak self] in self?.navigation?() },
-                    requestLayout: { [weak self] _ in self?.keyboard?.setNeedsLayout() }
-                )
-                keyboard = ClipEntityKeyboard(context: context, peer: peer, interaction: interaction)
-            }
-            state.embeddedKeyboard = keyboard
-        }
+    func prepareKeyboard() {
+        guard !hasKeyboardData else { return }
+        hasKeyboardData = true
+        keyboardData.set(ChatEntityKeyboardInputNode.inputData(
+            context: context, chatPeerId: peer, areCustomEmojiEnabled: true, hasTrending: true,
+            hasStickers: true, hasGifs: false, maskEdge: .clip, forceHasPremium: true, sendGif: nil
+        ))
+    }
+
+    func rememberKeyboardHeight(_ height: CGFloat) {
+        guard panel?.isActive == true, !usingStickers, bounds.width > 0 else { return }
+        systemHeight = (bounds.width, height)
+    }
+
+    func dismissInput() {
+        panel?.deactivateInput()
+        endEditing(true)
+        state.embeddedKeyboard = nil
+        invalidatePanel()
+    }
+
+    private func switchToText() {
+        guard usingStickers else { return }
+        state.embeddedKeyboard = nil
         onChange?()
-        superview?.superview?.layoutIfNeeded()
-        DispatchQueue.main.async { [weak self] in self?.activateInput() }
+        applyKeyboardLayout?()
+    }
+
+    private func toggleKeyboard() {
+        guard enabled, !holding, !encoding else { return }
+        if usingStickers {
+            switchToText()
+        } else {
+            prepareKeyboard()
+            let height: CGFloat
+            if let systemHeight, abs(systemHeight.width - bounds.width) < 1 {
+                height = systemHeight.height
+            } else {
+                height = standardKeyboardHeight?() ?? DeviceMetrics.iPhone12.standardInputHeight(inLandscape: bounds.width > (window?.bounds.height ?? 800))
+            }
+            let interaction = ChatEntityKeyboardInputNode.Interaction(
+                sendSticker: { [weak self] reference, _, scheduled, _, _, _, _, _, _ in
+                    guard let self, self.mayInsert, !scheduled else { return false }
+                    self.media?(reference.media, false)
+                    return true
+                },
+                sendEmoji: { [weak self] text, attribute, _ in
+                    guard let self, self.mayInsert else { return }
+                    self.panel?.insertText(text: NSAttributedString(string: text, attributes: [ChatTextInputAttributes.customEmoji: attribute]))
+                },
+                sendGif: { _, _, _, _, _ in false }, sendBotContextResultAsGif: { _, _, _, _, _, _ in false },
+                editGif: { _, _ in }, updateChoosingSticker: { _ in },
+                switchToTextInput: { [weak self] in self?.switchToText() },
+                dismissTextInput: { [weak self] in self?.dismissInput() },
+                insertText: { [weak self] text in if self?.mayInsert == true { self?.panel?.insertText(text: text) } },
+                backwardsDeleteText: { [weak self] in if self?.mayInsert == true { self?.panel?.deleteBackward() } }, openStickerEditor: {},
+                presentController: { [weak self] screen, _ in self?.presentPanel?(screen) },
+                presentGlobalOverlayController: { [weak self] screen, _ in self?.presentPanel?(screen) },
+                getNavigationController: { [weak self] in self?.navigation?() },
+                requestLayout: { [weak self] _ in self?.state.embeddedKeyboard?.setNeedsLayout() }
+            )
+            state.embeddedKeyboard = ClipEntityKeyboard(context: context, peer: peer, height: height, data: keyboardData, interaction: interaction)
+            onChange?()
+            applyKeyboardLayout?()
+        }
+        if panel?.isActive == false { activateInput() }
     }
 
     private func begin() {
@@ -299,14 +347,15 @@ final class ClipVoiceRow: UIView {
             samples = AudioWaveform(bitstream: data, bitsPerSample: 5)
         } else { samples = nil }
         super.init(frame: .zero)
-        backgroundColor = UIColor.systemBlue.withAlphaComponent(0.14)
-        layer.cornerRadius = 19
+        backgroundColor = .clear
+        let accent = defaultDarkColorPresentationTheme.chat.inputPanel.panelControlAccentColor
+        tintColor = accent
         control.tintColor = .white
-        control.backgroundColor = .systemBlue
-        control.layer.cornerRadius = 17
+        control.backgroundColor = accent
+        control.layer.cornerRadius = 20
         control.setImage(UIImage(systemName: "play.fill"), for: .normal)
         control.addTarget(self, action: #selector(toggleVoice), for: .touchUpInside)
-        speed.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        speed.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         speed.setTitle("1×", for: .normal)
         speed.addTarget(self, action: #selector(changeSpeed), for: .touchUpInside)
         time.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -322,12 +371,12 @@ final class ClipVoiceRow: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        control.frame = CGRect(x: 7, y: 8, width: 34, height: 34)
+        control.frame = CGRect(x: 0, y: 5, width: 40, height: 40)
         speed.frame = CGRect(x: bounds.width - 44, y: 3, width: 44, height: 44)
         time.frame = CGRect(x: 49, y: 31, width: 66, height: 14)
         let size = CGSize(width: max(10, bounds.width - 94), height: 24)
         let _ = waveform.update(transition: .immediate, component: AnyComponent(AudioWaveformComponent(
-            backgroundColor: UIColor.systemBlue.withAlphaComponent(0.36), foregroundColor: .systemBlue,
+            backgroundColor: tintColor.withAlphaComponent(0.36), foregroundColor: tintColor,
             shimmerColor: nil, style: .middle, samples: samples?.samples ?? Data(), peak: samples?.peak ?? 0,
             status: progress.get(), isViewOnceMessage: false,
             seek: { [weak self] timestamp in

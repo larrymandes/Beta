@@ -1063,7 +1063,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                     case .video:
                         isVideo = true
                 }
-                interfaceInteraction.beginMediaRecording(isVideo)
+                interfaceInteraction.beginMediaRecording(!strongSelf.embeddedVoiceOnly && isVideo)
             }
         }
         self.mediaActionButtons.micButton.endRecording = { [weak self] sendMedia in
@@ -1082,7 +1082,9 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                     }
                 } else {
                     // A release can precede permission or recorder startup.
-                    if strongSelf.embeddedVoiceOnly { interfaceInteraction.finishMediaRecording(.dismiss) }
+                    if strongSelf.embeddedVoiceOnly {
+                        interfaceInteraction.finishMediaRecording(sendMedia ? .send(viewOnce: false) : .dismiss)
+                    }
                 }
                 strongSelf.viewOnce = false
                 strongSelf.tooltipController?.dismiss()
@@ -1121,7 +1123,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             }
         }
         self.mediaActionButtons.micButton.switchMode = { [weak self] in
-            if let strongSelf = self, let interfaceInteraction = strongSelf.interfaceInteraction {
+            if let strongSelf = self, !strongSelf.embeddedVoiceOnly, let interfaceInteraction = strongSelf.interfaceInteraction {
                 interfaceInteraction.switchMediaRecordingMode()
             }
         }
@@ -2200,7 +2202,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         let inputHasText = !isRecording && (inputHasActualText || isDictating)
         
         // A drag from the microphone up and to the left turns a voice recording into dictation.
-        let couldDictate = !sendingTextDisabled && self.dictation.canDictate(interfaceState: interfaceState)
+        let couldDictate = !self.embeddedVoiceOnly && !sendingTextDisabled && self.dictation.canDictate(interfaceState: interfaceState)
         let canDictate = couldDictate && ChatInputDictationModels.isAvailable
         self.dictationStorage?.chatLocationUpdated(interfaceState.chatLocation)
         if canDictate {
@@ -2215,7 +2217,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         // Once a recording is locked its words are written out live over the chat (the drag-to-dictate target is off,
         // `ChatTextInputMediaRecordingButton.offersDictationDrag`), so a target would not stay.
         self.mediaActionButtons.micButton.transcribesWhenLocked = canDictate
-        if case let .audio(recorder, isLocked) = interfaceState.inputTextPanelState.mediaRecordingState {
+        if !self.embeddedVoiceOnly, case let .audio(recorder, isLocked) = interfaceState.inputTextPanelState.mediaRecordingState {
             if couldDictate {
                 self.dictation.prepareLanguageModel(recorder: recorder)
             }
@@ -2971,7 +2973,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             attachmentButtonX = -8.0 - leftButtonsWidth
         }
         
-        self.mediaActionButtons.micButton.updateMode(mode: interfaceState.interfaceState.mediaRecordingMode, animated: transition.isAnimated)
+        self.mediaActionButtons.micButton.updateMode(mode: self.embeddedVoiceOnly ? .audio : interfaceState.interfaceState.mediaRecordingMode, animated: transition.isAnimated)
         
         // The layout below reserves the send slot and scales the send button in on exactly this condition.
         let sendButtonIsLaidOut = inputHasText || hasMediaDraft || hasForward || isEditingMedia
@@ -3948,6 +3950,11 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         let textPlaceholderSize: CGSize
         let textPlaceholderMaxWidth: CGFloat = isAgentLayout ? max(1.0, textInputContainerBackgroundFrame.width - actualTextInputViewInternalInsets.left - actualTextInputViewInternalInsets.right - (isAgentCollapsed ? self.agentTextRightReserve : 0.0)) : chatTextInputPlaceholderMaxWidth(textLeftInset: actualTextInputViewInternalInsets.left, buttonsMinX: nextButtonTopRight.x)
         
+        // An embedded reply can change its addressee without changing chat state.
+        if self.embeddedVoiceOnly, let customPlaceholder = self.customPlaceholder, self.basePlaceholder?.text != customPlaceholder {
+            updatedPlaceholder = customPlaceholder
+            placeholderHasStar = false
+        }
         if let updatedPlaceholder {
             self.basePlaceholder = (updatedPlaceholder, placeholderHasStar)
         }

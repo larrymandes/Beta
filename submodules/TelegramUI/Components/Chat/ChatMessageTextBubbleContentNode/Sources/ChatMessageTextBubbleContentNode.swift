@@ -78,6 +78,14 @@ public func pawlyClipPreview(_ message: EngineMessage) -> String? {
     return (message.text as NSString).substring(with: match.range)
 }
 
+public func pawlyStandaloneClip(_ message: EngineMessage, link: String?) -> Bool {
+    guard let link else { return false }
+    let text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.hasPrefix(link) else { return false }
+    let suffix = text.dropFirst(link.count)
+    return suffix.isEmpty || ((suffix.first == "?" || suffix.first == "#") && !suffix.contains(where: { $0.isWhitespace }))
+}
+
 private final class ClipLinkCard: UIView {
     let cover = UIImageView()
     private let disk = UIView()
@@ -328,12 +336,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
         
         return { [weak self] item, layoutConstants, _, _, _, _ in
             let previewLink = pawlyClipPreview(EngineMessage(item.message))
-            let bareClip = previewLink.map { link -> Bool in
-                let text = item.message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard text.hasPrefix(link) else { return false }
-                let suffix = text.dropFirst(link.count)
-                return suffix.isEmpty || ((suffix.first == "?" || suffix.first == "#") && !suffix.contains(where: { $0.isWhitespace }))
-            } ?? false
+            let bareClip = pawlyStandaloneClip(EngineMessage(item.message), link: previewLink)
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: bareClip ? .always : .never, forceFullCorners: bareClip, forceAlignment: .none)
             
             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
@@ -404,7 +407,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                 var dateReplies = 0
                 var starsCount: Int64?
                 var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.topMessage)
-                if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                if bareClip || item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                     dateReactionsAndPeers = ([], [])
                 }
                 

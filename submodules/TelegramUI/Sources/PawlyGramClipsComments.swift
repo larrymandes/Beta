@@ -18,7 +18,7 @@ private enum ClipCommentBody {
 }
 
 private enum ClipCommentRow {
-    case pending
+    case pending(Int)
     case comment(EngineMessage, Int)
     case moreReplies(EngineMessage.Id)
 }
@@ -39,16 +39,16 @@ private enum ClipCommentStyle {
     }()
     static let fixedFont = UIFont.monospacedSystemFont(ofSize: 15.0, weight: .regular)
 
-    static let heartWidth: CGFloat = 66.0
+    static let heartWidth: CGFloat = 60.0
     static let topInset: CGFloat = 9.0
-    static let replyButtonHeight: CGFloat = 32.0
+    static let replyButtonHeight: CGFloat = 34.0
 
     static func avatarSize(depth: Int) -> CGFloat {
-        return depth > 0 ? 25.0 : 36.0
+        return depth > 0 ? 26.0 : 36.0
     }
 
     static func avatarX(depth: Int) -> CGFloat {
-        return depth > 0 ? 60.0 : 14.0
+        return depth > 0 ? 62.0 : 16.0
     }
 
     static func textX(depth: Int) -> CGFloat {
@@ -64,7 +64,7 @@ private enum ClipCommentStyle {
     }
 
     static func textWidth(totalWidth: CGFloat, depth: Int, showHeart: Bool) -> CGFloat {
-        let trailing: CGFloat = 14.0
+        let trailing: CGFloat = 16.0
         return max(60.0, totalWidth - textX(depth: depth) - trailing)
     }
 
@@ -72,7 +72,7 @@ private enum ClipCommentStyle {
         let contentBottom = textY(depth: depth) + bodyHeight
         let avatarBottom = topInset + avatarSize(depth: depth)
         if actionable {
-            return max(avatarBottom + 8.0, contentBottom + 1.0 + replyButtonHeight + 4.0)
+            return max(avatarBottom + 8.0, contentBottom + 1.0 + replyButtonHeight + (depth > 0 ? 0 : 2))
         }
         return max(avatarBottom + 8.0, contentBottom + 8.0)
     }
@@ -125,7 +125,7 @@ private final class ClipCommentCell: UITableViewCell {
         contentView.backgroundColor = .clear
         contentView.clipsToBounds = true
 
-        ageLabel.font = .systemFont(ofSize: 12)
+        ageLabel.font = .systemFont(ofSize: 13)
         ageLabel.textColor = .secondaryLabel
         contentView.addSubview(ageLabel)
 
@@ -135,20 +135,23 @@ private final class ClipCommentCell: UITableViewCell {
 
         authorButton.contentHorizontalAlignment = .left
         authorButton.titleLabel?.lineBreakMode = .byTruncatingTail
-        authorButton.titleLabel?.font = .systemFont(ofSize: 13.0, weight: .semibold)
+        authorButton.titleLabel?.font = .systemFont(ofSize: 14.0, weight: .medium)
         authorButton.addTarget(self, action: #selector(profileTapped), for: .touchUpInside)
         contentView.addSubview(authorButton)
 
         replyButton.titleLabel?.font = .systemFont(ofSize: 13.0, weight: .semibold)
+        replyButton.titleLabel?.adjustsFontSizeToFitWidth = true
+        replyButton.titleLabel?.minimumScaleFactor = 0.83
         replyButton.contentHorizontalAlignment = .left
-        replyButton.setTitleColor(.lightGray, for: .normal)
+        replyButton.setTitleColor(.secondaryLabel, for: .normal)
         replyButton.addTarget(self, action: #selector(replyTapped), for: .touchUpInside)
         contentView.addSubview(replyButton)
 
         heartButton.titleLabel?.font = .systemFont(ofSize: 12.0, weight: .medium)
         heartButton.titleLabel?.adjustsFontSizeToFitWidth = true
         heartButton.titleLabel?.minimumScaleFactor = 0.7
-        heartButton.setTitleColor(.lightGray, for: .normal)
+        heartButton.contentHorizontalAlignment = .trailing
+        heartButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 17, weight: .regular), forImageIn: .normal)
         heartButton.addTarget(self, action: #selector(likeTapped), for: .touchUpInside)
         contentView.addSubview(heartButton)
     }
@@ -180,16 +183,24 @@ private final class ClipCommentCell: UITableViewCell {
         actionable = false
     }
 
+    func animateHeart() {
+        let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+        scale.values = [0.85, 1.28, 0.96, 1.0]
+        scale.duration = 0.28
+        heartButton.imageView?.layer.add(scale, forKey: "reaction")
+    }
+
     func showHeart(_ value: ClipHeart) {
         heart = value
-        heartButton.tintColor = value.liked ? .systemPink : .lightGray
+        heartButton.tintColor = value.liked ? .systemPink : .secondaryLabel
+        heartButton.setTitleColor(heartButton.tintColor, for: .normal)
         heartButton.setImage(UIImage(systemName: value.liked ? "heart.fill" : "heart"), for: .normal)
         heartButton.setTitle(value.count > 0 ? " " + String(value.count) : nil, for: .normal)
         heartButton.accessibilityValue = String(value.count)
         heartButton.accessibilityTraits = value.liked ? [.button, .selected] : .button
     }
 
-    func display(context: AccountContext, peer: EnginePeer?, name: String, own: Bool, depth: Int, russian: Bool, textContent: ClipCommentTextContent?, stickerFile: TelegramMediaFile?, heart: ClipHeart?, actionable: Bool) {
+    func display(context: AccountContext, peer: EnginePeer?, name: String, depth: Int, russian: Bool, textContent: ClipCommentTextContent?, stickerFile: TelegramMediaFile?, heart: ClipHeart?, actionable: Bool) {
         onProfile = nil
         onReply = nil
         onLike = nil
@@ -200,12 +211,12 @@ private final class ClipCommentCell: UITableViewCell {
 
         let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
         let avatarSize = ClipCommentStyle.avatarSize(depth: depth)
+        avatar.frame = CGRect(x: ClipCommentStyle.avatarX(depth: depth), y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
 
-        let title = name
-        authorButton.setTitle(title, for: .normal)
-        authorButton.setTitleColor(own ? .systemBlue : UIColor(white: 1.0, alpha: 0.84), for: .normal)
+        authorButton.setTitle(name, for: .normal)
+        authorButton.setTitleColor(.secondaryLabel, for: .normal)
         authorButton.isEnabled = peer != nil
         authorButton.accessibilityLabel = name
 
@@ -297,7 +308,7 @@ private final class ClipCommentCell: UITableViewCell {
         ageLabel.frame = CGRect(x: textX, y: bodyBottom + 1, width: ageWidth, height: ClipCommentStyle.replyButtonHeight)
         replyButton.frame = CGRect(x: textX + ageWidth + 12, y: bodyBottom + 1, width: min(96, max(0, textWidth - ageWidth - 68)), height: ClipCommentStyle.replyButtonHeight)
         heartButton.isHidden = !showHeart
-        heartButton.frame = CGRect(x: width - ClipCommentStyle.heartWidth - 4, y: bodyBottom - 3, width: ClipCommentStyle.heartWidth, height: 40)
+        heartButton.frame = CGRect(x: width - ClipCommentStyle.heartWidth - 16, y: bodyBottom - 3, width: ClipCommentStyle.heartWidth, height: 40)
     }
 }
 
@@ -308,7 +319,18 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private let hearts: ClipHeartWriter
     private var reactions: [EngineMessage.Id: ClipHeart] = [:]
     private var replyTarget: EngineMessage.Id?
-    private let replying = UIButton(type: .system)
+    private var replyName: String?
+    private var accountPeer: EnginePeer?
+    private var pendingMedia: TelegramMediaFile?
+    private var pendingTarget: EngineMessage.Id?
+    private lazy var emptyLabel: UILabel = {
+        let label = UILabel()
+        label.textColor = .secondaryLabel
+        label.textAlignment = .center
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.text = tr("Оставьте первый комментарий", "Be the first to comment")
+        return label
+    }()
     var openProfile: ((EnginePeer) -> Void)?
     private let postId: EngineMessage.Id
     private let russian: Bool
@@ -336,14 +358,15 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var retryPage = false
     var updatedCount: ((Int) -> Void)?
 
-    var friend: EngineMessage?
     var audioFocus: ((Bool) -> Void)?
+    var standardKeyboardHeight: (() -> CGFloat?)?
     private weak var playing: ClipVoiceRow?
     private var recording = false
     private var threadCounts: [EngineMessage.Id: Int] = [:]
-    private let heading = UILabel()
     private lazy var composer: ClipComposer = {
-        let panel = ClipComposer(context: context, peer: postId.peerId, placeholder: friend == nil ? tr("Добавить комментарий…", "Add a comment…") : tr("Сообщение", "Message"))
+        let panel = ClipComposer(context: context, peer: postId.peerId, placeholder: tr("Добавить комментарий…", "Add a comment…"))
+        panel.standardKeyboardHeight = standardKeyboardHeight
+        panel.applyKeyboardLayout = { [weak self] in self?.view.layoutIfNeeded() }
         panel.send = { [weak self] in self?.submit() }
         panel.media = { [weak self] file, voice in self?.sendMedia(file, voice: voice) }
         panel.preview = { [weak self] file in self?.previewRecording(file) }
@@ -359,6 +382,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             self.recording = busy
             if busy { self.playing?.stop() }
             self.table.isUserInteractionEnabled = !busy
+            self.navigationController?.isModalInPresentation = busy
+            self.updateNavigation()
             self.audioFocus?(busy)
         }
         return panel
@@ -379,7 +404,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private func persistDraft() {
         let state = pendingState ?? composer.inputTextState
         if Self.drafts.count >= 30, let old = Self.drafts.keys.first { Self.drafts.removeValue(forKey: old) }
-        Self.drafts[draftKey] = state.isEmpty ? nil : (state, replyTarget, replying.title(for: .normal))
+        Self.drafts[draftKey] = state.isEmpty ? nil : (state, replyTarget, replyName)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -459,52 +484,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.32)
-        let closeAction = UIAction { [weak self] _ in
-            self?.view.endEditing(true)
-            self?.dismiss(animated: true)
-        }
-        let backdrop = UIButton(frame: view.bounds)
-        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdrop.addAction(closeAction, for: .touchUpInside)
-        backdrop.accessibilityLabel = tr("Закрыть", "Close")
-        view.addSubview(backdrop)
-
-        let sheet = UIView()
-        sheet.backgroundColor = UIColor(white: 0.115, alpha: 1)
-        sheet.layer.cornerRadius = 19
-        sheet.layer.cornerCurve = .continuous
-        sheet.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        sheet.clipsToBounds = true
-        sheet.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(sheet)
-        heading.text = tr("Комментарии", "Comments") + " · " + String(total)
-        if let friend {
-            heading.text = tr("Личный ответ · ", "Private reply · ") + (friend.author?.compactDisplayTitle ?? "")
-        }
-        heading.font = .systemFont(ofSize: 16, weight: .semibold)
-        heading.textColor = .white
-        heading.textAlignment = .center
-        heading.translatesAutoresizingMaskIntoConstraints = false
-        sheet.addSubview(heading)
-        let close = UIButton(type: .system)
-        close.addAction(closeAction, for: .touchUpInside)
-        close.accessibilityLabel = backdrop.accessibilityLabel
-        close.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24)), for: .normal)
-        close.tintColor = .secondaryLabel
-        close.translatesAutoresizingMaskIntoConstraints = false
-        sheet.addSubview(close)
-        let grip = UIView()
-        grip.backgroundColor = .systemGray3
-        grip.layer.cornerRadius = 2
-        grip.translatesAutoresizingMaskIntoConstraints = false
-        sheet.addSubview(grip)
-        let down = UISwipeGestureRecognizer(target: self, action: #selector(closeSheet))
-        down.direction = .down
-        heading.isUserInteractionEnabled = true
-        heading.addGestureRecognizer(down)
-
-        table.isHidden = friend != nil
+        view.backgroundColor = .secondarySystemBackground
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.dataSource = self
@@ -513,6 +496,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         table.contentInsetAdjustmentBehavior = .never
         table.estimatedRowHeight = 72.0
         table.rowHeight = 72.0
+        table.contentInset.bottom = 6
         table.register(ClipCommentCell.self, forCellReuseIdentifier: "Comment")
         table.register(UITableViewCell.self, forCellReuseIdentifier: "More")
         table.refreshControl = refresh
@@ -527,33 +511,21 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         feedback.addTarget(self, action: #selector(retry), for: .touchUpInside)
         feedback.isHidden = true
 
-        replying.titleLabel?.font = .systemFont(ofSize: 14.0, weight: .medium)
-        replying.titleLabel?.lineBreakMode = .byTruncatingTail
-        replying.setTitleColor(.lightGray, for: .normal)
-        replying.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        replying.tintColor = .systemBlue
-        replying.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.12)
-        replying.contentHorizontalAlignment = .center
-        let replyHeight = replying.heightAnchor.constraint(equalToConstant: 38)
-        replyHeight.priority = .defaultHigh
-        replyHeight.isActive = true
-        replying.addTarget(self, action: #selector(cancelReply), for: .touchUpInside)
-        replying.isHidden = true
-
-        inputRow.backgroundColor = UIColor(white: 0.18, alpha: 1)
+        inputRow.backgroundColor = .clear
         inputRow.addSubview(composer)
         composerHeight = inputRow.heightAnchor.constraint(equalToConstant: 56)
         composerHeight?.isActive = true
         premiumCheck.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
         |> deliverOnMainQueue).start(next: { [weak self] peer in
+            self?.accountPeer = peer
             self?.premium = peer?.isPremium == true
+            if self?.pendingText != nil { self?.table.reloadData() }
             self?.updateSend()
          }))
         if let saved = Self.drafts[draftKey] {
             composer.restore(saved.0)
             replyTarget = saved.1
-            replying.setTitle(saved.2, for: .normal)
-            replying.isHidden = saved.1 == nil
+            replyName = saved.2
         }
         localEmojiNote.text = tr("Без Premium другим отправятся обычные эмодзи", "Without Premium, others will see standard emoji")
         localEmojiNote.font = .preferredFont(forTextStyle: .caption1)
@@ -561,67 +533,68 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         localEmojiNote.textAlignment = .center
         localEmojiNote.numberOfLines = 0
         localEmojiNote.isHidden = true
-        let stack = UIStackView(arrangedSubviews: [table, feedback, replying, localEmojiNote, inputRow])
+        updateNavigation()
+        let stack = UIStackView(arrangedSubviews: [table, feedback, localEmojiNote, inputRow])
         stack.axis = .vertical
         stack.spacing = 0.0
         stack.translatesAutoresizingMaskIntoConstraints = false
-        sheet.addSubview(stack)
-
+        view.addSubview(stack)
         spinner.hidesWhenStopped = true
         spinner.translatesAutoresizingMaskIntoConstraints = false
-        sheet.addSubview(spinner)
+        view.addSubview(spinner)
         NSLayoutConstraint.activate([
-            sheet.leftAnchor.constraint(equalTo: view.leftAnchor),
-            sheet.rightAnchor.constraint(equalTo: view.rightAnchor),
-            sheet.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            sheet.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor),
-            grip.topAnchor.constraint(equalTo: sheet.topAnchor, constant: 6),
-            grip.centerXAnchor.constraint(equalTo: sheet.centerXAnchor),
-            grip.widthAnchor.constraint(equalToConstant: 36),
-            grip.heightAnchor.constraint(equalToConstant: 4),
-            heading.topAnchor.constraint(equalTo: sheet.topAnchor, constant: 10),
-            heading.heightAnchor.constraint(equalToConstant: 44),
-            heading.leftAnchor.constraint(equalTo: sheet.leftAnchor, constant: 50),
-            heading.rightAnchor.constraint(equalTo: sheet.rightAnchor, constant: -50),
-            close.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
-            close.trailingAnchor.constraint(equalTo: sheet.trailingAnchor, constant: -4),
-            close.widthAnchor.constraint(equalToConstant: 44),
-            close.heightAnchor.constraint(equalToConstant: 44),
-            stack.topAnchor.constraint(equalTo: heading.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             spinner.centerXAnchor.constraint(equalTo: table.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: table.centerYAnchor)
         ])
+        connect()
+    }
 
-        if friend != nil {
-            root = postId
-            updateSend()
+    private func updateNavigation() {
+        title = tr("Комментарии", "Comments") + (total > 0 ? " · " + String(total) : "")
+        if recording {
+            let discard = UIBarButtonItem(barButtonSystemItem: .trash, target: composer, action: #selector(ClipComposer.cancelVoice))
+            discard.tintColor = .systemRed
+            navigationItem.leftBarButtonItem = discard
+        } else if replyTarget != nil {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelReply))
+            navigationItem.leftBarButtonItem?.isEnabled = !posting
         } else {
-            let preferred = sheet.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.67)
-            preferred.priority = UILayoutPriority(240)
-            preferred.isActive = true
-            let minimum = table.heightAnchor.constraint(greaterThanOrEqualToConstant: 145)
-            minimum.priority = .defaultHigh
-            minimum.isActive = true
-            connect()
+            navigationItem.leftBarButtonItem = nil
         }
+        let placeholder = replyName.map { tr("Ответ пользователю ", "Reply to ") + $0 } ?? tr("Добавить комментарий…", "Add a comment…")
+        composer.placeholder = placeholder
+        view.setNeedsLayout()
+    }
+
+    @objc private func keyboardChanged(_ note: Notification) {
+        guard let window = view.window, let screen = window.windowScene?.screen,
+              let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let local = window.convert(frame, from: screen.coordinateSpace)
+        let height = window.bounds.intersection(local).height
+        guard height > 100, local.maxY >= window.bounds.maxY - 1 else { return }
+        if !composer.usingStickers { composer.rememberKeyboardHeight(height) }
+        guard let sheet = navigationController?.sheetPresentationController, sheet.selectedDetentIdentifier != .large else { return }
+        sheet.animateChanges { sheet.selectedDetentIdentifier = .large }
     }
 
     @objc private func closeSheet() {
-        view.endEditing(true)
+        composer.cancelVoice()
+        composer.dismissInput()
         dismiss(animated: true)
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if friend != nil { composer.activateInput() }
+        composer.prepareKeyboard()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let width = view.bounds.width
+        let width = inputRow.bounds.width
         if lastLayoutWidth == 0.0 {
             lastLayoutWidth = width
         } else if abs(width - lastLayoutWidth) > 0.5 {
@@ -633,7 +606,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
         if width > 0 {
             if let voiceDraft {
-                composerHeight?.constant = 58
+                if composerHeight?.constant != 58 { composerHeight?.constant = 58 }
                 voiceDraft.frame = CGRect(x: 4, y: 4, width: width - 8, height: 50)
                 return
             }
@@ -762,19 +735,18 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             combined.sort { $0.id.id > $1.id.id }
             self.comments = combined
             self.resolveEmoji(combined)
-            self.heading.text = self.tr("Комментарии", "Comments") + " · " + String(count)
             self.more = addedAny && self.comments.count < Int(count)
             self.total = Int(count)
+            self.updateNavigation()
             self.updatedCount?(self.total)
             if firstPage && !self.posting {
                 self.pendingText = nil
+                self.pendingMedia = nil
+                self.pendingTarget = nil
                 self.pendingEntities = []
             }
             self.rebuildRows()
             self.table.reloadData()
-            if self.comments.isEmpty && self.pendingText == nil {
-                self.show(self.tr("Комментариев пока нет", "No comments yet"))
-            }
         }))
     }
 
@@ -823,23 +795,33 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         topLevel.sort { $0.id.id > $1.id.id }
         threadCounts.removeAll()
         var rows: [ClipCommentRow] = []
-        if pendingText != nil {
-            rows.append(.pending)
-        }
+        let pendingParent = pendingTarget.flatMap { byId[$0] }.map { topLevelParentId(of: $0) ?? $0.id }
+        if pendingText != nil && pendingParent == nil { rows.append(.pending(0)) }
         for parent in topLevel {
             rows.append(.comment(parent, 0))
             let replies = (children[parent.id] ?? []).sorted { $0.id.id < $1.id.id }
-            if !replies.isEmpty {
-                threadCounts[parent.id] = replies.count
-                if expandedParents.contains(parent.id) {
-                    for reply in replies {
-                        rows.append(.comment(reply, 1))
-                    }
-                }
+            let expanded = expandedParents.contains(parent.id)
+            for reply in replies.prefix(expanded ? replies.count : 1) {
+                rows.append(.comment(reply, 1))
+            }
+            if pendingText != nil && pendingParent == parent.id {
+                rows.append(.pending(1))
+            }
+            if replies.count > 1 {
+                threadCounts[parent.id] = replies.count - 1
                 rows.append(.moreReplies(parent.id))
             }
         }
         displayRows = rows
+        table.backgroundView = rows.isEmpty && !loading && !retryThread && !retryPage ? emptyLabel : nil
+    }
+
+    private func showPendingRow() {
+        guard let index = displayRows.firstIndex(where: { row in
+            if case .pending = row { return true }
+            return false
+        }) else { return }
+        table.scrollToRow(at: IndexPath(row: index, section: 0), at: index == 0 ? .top : .none, animated: false)
     }
 
     private func expandTarget() {
@@ -856,16 +838,16 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     @objc private func cancelReply() {
         replyTarget = nil
-        replying.isHidden = true
+        replyName = nil
+        updateNavigation()
     }
 
     private func beginReply(_ message: EngineMessage, name: String) {
         guard voiceDraft == nil, !recording, !posting, message.id.peerId == root?.peerId, comments.contains(where: { $0.id == message.id }) else { return }
         replyTarget = message.id
-        let excerpt = message.text.split(whereSeparator: { $0.isNewline }).first.map { String($0.prefix(58)) } ?? ""
-        let preview = excerpt.isEmpty ? "" : " · " + excerpt
-        replying.setTitle(tr("  Ответ для ", "  Replying to ") + name + preview, for: .normal)
-        replying.isHidden = false
+        replyName = name.isEmpty ? tr("Пользователь", "User") : name
+        updateNavigation()
+        view.layoutIfNeeded()
         composer.activateInput()
     }
 
@@ -877,6 +859,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         state.count = max(0, state.count + (state.liked ? 1 : -1))
         reactions[id] = state
         cell.showHeart(state)
+        if state.liked && !UIAccessibility.isReduceMotionEnabled { cell.animateHeart() }
         hearts.set(state.liked, id: id) { [weak self] result in
             guard let self, !self.deleted.contains(id) else { return }
             let actual = result ?? ClipHeart(message)
@@ -893,7 +876,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func updateSend() {
-        replying.isEnabled = !posting
+        if !recording { navigationItem.leftBarButtonItem?.isEnabled = !posting }
         composer.configure(enabled: root != nil && !posting)
         let state = composer.inputTextState
         var showNote = false
@@ -907,37 +890,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         view.setNeedsLayout()
     }
 
-    private func sendPrivate(_ content: EngineOutgoingMessageContent) {
-        guard let friend, !posting, friend.id == postId, friend.author?.id == postId.peerId,
-              postId.peerId != context.account.peerId, friend.effectivelyIncoming(context.account.peerId) else { return }
-        posting = true
-        updateSend()
-        let reply = EngineMessageReplySubject(messageId: postId, quote: nil, innerSubject: nil)
-        let _ = (context.engine.messages.enqueueOutgoingMessage(to: postId.peerId, replyTo: reply, content: content)
-        |> deliverOnMainQueue).start(next: { [weak self] ids in
-            guard let self else { return }
-            self.posting = false
-            guard ids.contains(where: { $0 != nil }) else {
-                self.updateSend()
-                self.show(self.tr("Не удалось отправить ответ", "Could not send reply"))
-                return
-            }
-            if case .text = content {
-                Self.drafts[self.draftKey] = nil
-                self.composer.restore(ChatTextInputState())
-            }
-            self.closeSheet()
-        })
-    }
-
     private func submit() {
         guard let root, !posting, let (text, entities) = draft() else { return }
         guard text.utf16.count <= 4096 else {
             show(tr("Комментарий слишком длинный", "Comment is too long"))
-            return
-        }
-        if friend != nil {
-            sendPrivate(.text(text, premium ? entities : []))
             return
         }
         let newest = comments.first?.id.id ?? 0
@@ -950,6 +906,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         loading = false
         refresh.endRefreshing()
         posting = true
+        composer.dismissInput()
+        pendingMedia = nil
+        pendingTarget = replyTarget
+        expandTarget()
         pendingText = text
         pendingEntities = entities
         composer.restore(ChatTextInputState())
@@ -959,7 +919,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         show(nil)
         spinner.stopAnimating()
         table.reloadData()
-        table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+        showPendingRow()
         let onCount = updatedCount
         let nextTotal = total + 1
         // The network send must survive dismissal of the sheet. No automatic
@@ -972,20 +932,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             guard let self else { return }
             if localOnly { self.localDecoration = (text, entities, newest) }
             self.pendingState = nil
-            self.expandTarget()
-            self.cancelReply()
-            self.total = nextTotal
-            self.posting = false
-            self.pendingText = nil
-            self.pendingEntities = []
-            self.rebuildRows()
-            self.updateSend()
-            self.table.reloadData()
-            self.load(before: 0)
+            self.didSend(total: nextTotal)
         }, error: { [weak self] _ in
             guard let self else { return }
             self.posting = false
             self.pendingText = nil
+            self.pendingMedia = nil
+            self.pendingTarget = nil
             self.pendingEntities = []
             if let state = self.pendingState { self.composer.restore(state) }
             self.pendingState = nil
@@ -995,6 +948,22 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             self.table.reloadData()
             self.show(self.tr("Не удалось отправить. Текст сохранён", "Could not send. Your draft is here"))
         })
+    }
+
+    private func didSend(total: Int) {
+        self.total = total
+        posting = false
+        expandTarget()
+        cancelReply()
+        // The send has been acknowledged even if refreshing the thread takes longer.
+        for path in table.indexPathsForVisibleRows ?? [] where displayRows.indices.contains(path.row) {
+            if case .pending = displayRows[path.row], let cell = table.cellForRow(at: path) as? ClipCommentCell {
+                cell.ageLabel.text = tr("сейчас", "now")
+                cell.setNeedsLayout()
+            }
+        }
+        updateSend()
+        load(before: 0)
     }
 
     private func configurePlayback(_ row: ClipVoiceRow) {
@@ -1014,7 +983,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     private func previewRecording(_ file: TelegramMediaFile) {
         guard view.window != nil, voiceDraft == nil, !posting else { return }
-        view.endEditing(true)
+        composer.dismissInput()
         let row = ClipVoiceRow(context: context, file: file)
         configurePlayback(row)
         let discard = UIButton(type: .system)
@@ -1047,15 +1016,15 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func sendMedia(_ file: TelegramMediaFile, voice: Bool) {
-        if friend != nil {
-            sendPrivate(.file(.standalone(media: file)))
-            return
-        }
         guard let root = root, !posting else { return }
         history.set(nil)
         loading = false
         refresh.endRefreshing()
         posting = true
+        composer.dismissInput()
+        pendingMedia = file
+        pendingTarget = replyTarget
+        expandTarget()
         pendingText = voice ? tr("Голосовое сообщение", "Voice message") : tr("Стикер", "Sticker")
         pendingEntities = []
         textCache.removeAll()
@@ -1064,7 +1033,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         show(nil)
         spinner.stopAnimating()
         table.reloadData()
-        table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+        showPendingRow()
         let onCount = updatedCount
         let nextTotal = total + 1
         let _ = (context.engine.messages.sendSilentChannelComment(replyTo: root, target: replyTarget, media: AnyMediaReference.standalone(media: file))
@@ -1072,25 +1041,23 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             guard case .done = event else { return }
             onCount?(nextTotal)
             guard let self else { return }
-            self.expandTarget()
-            self.cancelReply()
-            self.total = nextTotal
-            self.posting = false
-            self.pendingText = nil
-            self.pendingEntities = []
-            self.rebuildRows()
-            self.updateSend()
-            self.table.reloadData()
-            self.load(before: 0)
+            self.didSend(total: nextTotal)
         }, error: { [weak self] _ in
             guard let self else { return }
             self.posting = false
             self.pendingText = nil
+            self.pendingMedia = nil
+            self.pendingTarget = nil
             self.pendingEntities = []
             self.rebuildRows()
             self.updateSend()
             self.table.reloadData()
-            self.show(self.tr("Не удалось отправить комментарий", "Could not send comment"))
+            if voice {
+                self.previewRecording(file)
+                self.show(self.tr("Не удалось отправить. Запись можно отправить ещё раз", "Could not send. You can retry the recording."))
+            } else {
+                self.show(self.tr("Не удалось отправить стикер", "Could not send sticker"))
+            }
         })
     }
 
@@ -1162,12 +1129,16 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     private func rowHeight(for row: ClipCommentRow, width: CGFloat) -> CGFloat {
         switch row {
-        case .pending:
-            let bodyText = pendingText ?? ""
-            let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: 0, showHeart: false)
-            let content = textContent(text: bodyText, entities: pendingEntities, message: nil, width: textWidth, cacheKey: "pending")
-            let bodyHeight = content?.layout.size.height ?? 20.0
-            return ClipCommentStyle.rowHeight(bodyHeight: bodyHeight, depth: 0, actionable: false)
+        case let .pending(depth):
+            let bodyHeight: CGFloat
+            if let file = pendingMedia {
+                bodyHeight = file.isVoice ? 50 : ClipCommentStyle.stickerSize(depth: depth)
+            } else {
+                let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: false)
+                let content = textContent(text: pendingText ?? "", entities: pendingEntities, message: nil, width: textWidth, cacheKey: "pending")
+                bodyHeight = content?.layout.size.height ?? 20
+            }
+            return ClipCommentStyle.rowHeight(bodyHeight: bodyHeight, depth: depth, actionable: true)
         case let .comment(message, depth):
             let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: true)
             switch body(for: message) {
@@ -1195,37 +1166,57 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return rowHeight(for: displayRows[indexPath.row], width: width)
     }
 
+    private func moreTitle(_ count: Int) -> String {
+        if !russian { return count == 1 ? "View 1 more reply" : "View \(count) more replies" }
+        let noun: String
+        switch (count % 100, count % 10) {
+        case (11...14, _): noun = "ответов"
+        case (_, 1): noun = "ответ"
+        case (_, 2...4): noun = "ответа"
+        default: noun = "ответов"
+        }
+        return "Ещё \(count) \(noun)"
+    }
+
+    private func configureMore(_ cell: UITableViewCell, id: EngineMessage.Id) {
+        cell.backgroundColor = .clear
+        cell.contentView.backgroundColor = .clear
+        cell.selectionStyle = .none
+        let expanded = expandedParents.contains(id)
+        var content = UIListContentConfiguration.cell()
+        content.text = expanded ? tr("Скрыть ответы", "Hide replies") : moreTitle(threadCounts[id] ?? 0)
+        content.textProperties.font = .systemFont(ofSize: 14, weight: .medium)
+        content.textProperties.color = .secondaryLabel
+        content.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
+        content.imageProperties.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        content.imageProperties.tintColor = .secondaryLabel
+        content.imageToTextPadding = 7
+        content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: ClipCommentStyle.textX(depth: 0), bottom: 0, trailing: 12)
+        cell.contentConfiguration = content
+        cell.accessibilityTraits = .button
+    }
+
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         guard displayRows.indices.contains(indexPath.row) else { return UITableViewCell() }
         let row = displayRows[indexPath.row]
         switch row {
         case let .moreReplies(id):
             let cell = tableView.dequeueReusableCell(withIdentifier: "More", for: indexPath)
-            cell.backgroundColor = .clear
-            cell.contentView.backgroundColor = .clear
-            cell.selectionStyle = .default
-            cell.accessoryType = .none
-            cell.indentationLevel = 2
-            cell.indentationWidth = 22.0
-            let expanded = expandedParents.contains(id)
-            let label = expanded ? tr("Скрыть ответы", "Hide replies") : tr("Посмотреть ответы", "View replies")
-            cell.textLabel?.text = label + " · " + String(threadCounts[id] ?? 0) + (expanded ? "  ⌃" : "  ⌄")
-            cell.textLabel?.font = .systemFont(ofSize: 14.0, weight: .semibold)
-            cell.textLabel?.textColor = .secondaryLabel
-            cell.textLabel?.numberOfLines = 1
-            cell.textLabel?.textAlignment = .left
+            configureMore(cell, id: id)
             return cell
-        case .pending:
+        case let .pending(depth):
             let cell = tableView.dequeueReusableCell(withIdentifier: "Comment", for: indexPath) as? ClipCommentCell ?? ClipCommentCell(style: .default, reuseIdentifier: "Comment")
             let width = tableView.bounds.width > 0.0 ? tableView.bounds.width : view.bounds.width
-            let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: 0, showHeart: false)
-            let content = textContent(text: pendingText ?? "", entities: pendingEntities, message: nil, width: textWidth, cacheKey: "pending")
-            cell.display(context: context, peer: nil, name: tr("Вы", "You"), own: true, depth: 0, russian: russian, textContent: content, stickerFile: nil, heart: nil, actionable: false)
+            let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: false)
+            let content = pendingMedia == nil ? textContent(text: pendingText ?? "", entities: pendingEntities, message: nil, width: textWidth, cacheKey: "pending") : nil
+            let name = accountPeer?.compactDisplayTitle ?? tr("Пользователь", "User")
+            cell.display(context: context, peer: accountPeer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: pendingMedia, heart: nil, actionable: false)
+            cell.ageLabel.text = posting ? tr("Отправка…", "Sending…") : tr("сейчас", "now")
+            if let row = cell.voiceRow { configurePlayback(row) }
             return cell
         case let .comment(message, depth):
             let cell = tableView.dequeueReusableCell(withIdentifier: "Comment", for: indexPath) as? ClipCommentCell ?? ClipCommentCell(style: .default, reuseIdentifier: "Comment")
             let peer = message.author
-            let own = peer?.id == context.account.peerId
             let seconds = max(0, Int(Date().timeIntervalSince1970) - Int(message.timestamp))
             let age: String
             switch seconds {
@@ -1251,7 +1242,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 sticker = file
             }
             let heart = reactions[message.id] ?? ClipHeart(message)
-            cell.display(context: context, peer: peer, name: name, own: own, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
+            cell.display(context: context, peer: peer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
             cell.ageLabel.text = age
             if let row = cell.voiceRow {
                 configurePlayback(row)
@@ -1274,18 +1265,34 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard displayRows.indices.contains(indexPath.row), case let .moreReplies(parentId) = displayRows[indexPath.row] else { return }
-        if !expandedParents.insert(parentId).inserted { expandedParents.remove(parentId) }
+        guard !tableView.hasUncommittedUpdates, displayRows.indices.contains(indexPath.row),
+              case let .moreReplies(parentId) = displayRows[indexPath.row] else { return }
+        let cell = tableView.cellForRow(at: indexPath)
+        let previouslyExpanded = expandedParents.contains(parentId)
+        if previouslyExpanded { expandedParents.remove(parentId) } else { expandedParents.insert(parentId) }
+        let oldCount = displayRows.count
         rebuildRows()
-        tableView.reloadData()
+        let delta = abs(displayRows.count - oldCount)
+        // A pending reply sits between the children and the disclosure row.
+        let pendingOffset: Int
+        let newIndex = indexPath.row + (previouslyExpanded ? -delta : delta)
+        if newIndex > 0, displayRows.indices.contains(newIndex - 1), case .pending = displayRows[newIndex - 1] {
+            pendingOffset = 1
+        } else {
+            pendingOffset = 0
+        }
+        let first = indexPath.row - (previouslyExpanded ? delta : 0) - pendingOffset
+        let paths = (first ..< first + delta).map { IndexPath(row: $0, section: 0) }
+        if let cell { configureMore(cell, id: parentId) }
+        tableView.performBatchUpdates({
+            if previouslyExpanded { tableView.deleteRows(at: paths, with: .fade) }
+            else { tableView.insertRows(at: paths, with: .fade) }
+        })
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         guard more, !loading, !posting, !retryPage else { return }
-        let pendingOffset = pendingText == nil ? 0 : 1
-        let nonPendingRow = indexPath.row - pendingOffset
-        let nonPendingCount = displayRows.count - pendingOffset
-        if nonPendingRow >= nonPendingCount - 5, let last = comments.last {
+        if indexPath.row >= displayRows.count - 5, let last = comments.last {
             load(before: last.id.id)
         }
     }
@@ -1340,6 +1347,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                         self.comments.removeAll { $0.id == message.id }
                         self.reactions[message.id] = nil
                         self.total = max(0, self.total - 1)
+                        self.updateNavigation()
                         self.updatedCount?(self.total)
                     }
                     self.rebuildRows()

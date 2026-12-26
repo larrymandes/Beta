@@ -320,6 +320,7 @@ public final class ChatTextInputPanelComponent: Component {
 
     public final class View: UIView {
         private var panelNode: ChatTextInputPanelNode?
+        private var recordingPresentation: PresentationContext?
         
         private var interfaceInteraction: ChatPanelInterfaceInteraction?
         private var hasPendingInputTextRefresh: Bool = false
@@ -334,6 +335,69 @@ public final class ChatTextInputPanelComponent: Component {
         
         required public init?(coder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
+        }
+
+        // Without a keyboard window the mic presents its lock, pause and send controls
+        // through a Telegram controller. Keep it above the UIKit sheet that owns this panel.
+        private func presentRecording(_ controller: ViewController) {
+            guard self.component?.externalState.beginVoice != nil, self.window != nil else {
+                return
+            }
+            var responder: UIResponder? = self
+            while let current = responder, !(current is UIViewController) {
+                responder = current.next
+            }
+            guard let owner = responder as? UIViewController else {
+                return
+            }
+            let presenter: UIViewController = owner.navigationController ?? owner
+            let container: UIView = presenter.presentationController?.containerView ?? presenter.view
+            self.recordingPresentation?.view = nil
+            let presentation = PresentationContext()
+            self.recordingPresentation = presentation
+            presentation.view = container
+            presentation.controllersUpdated = { [weak self, weak presentation] controllers in
+                if controllers.isEmpty, let self, self.recordingPresentation === presentation {
+                    presentation?.view = nil
+                    self.recordingPresentation = nil
+                }
+            }
+            self.updateRecordingLayout()
+            presentation.present(controller, on: .root, completion: {})
+        }
+
+        private func updateRecordingLayout() {
+            guard let presentation = self.recordingPresentation, let container = presentation.view, let window = self.window else {
+                return
+            }
+            presentation.containerLayoutUpdated(ContainerViewLayout(
+                size: container.bounds.size,
+                metrics: LayoutMetrics(),
+                deviceMetrics: DeviceMetrics(screenSize: window.bounds.size, scale: window.traitCollection.displayScale, statusBarHeight: window.safeAreaInsets.top, onScreenNavigationHeight: window.safeAreaInsets.bottom),
+                intrinsicInsets: .zero,
+                safeInsets: container.safeAreaInsets,
+                reservedCorners: .none,
+                division: nil,
+                additionalInsets: .zero,
+                statusBarHeight: window.safeAreaInsets.top,
+                inputHeight: nil,
+                inputHeightIsInteractivellyChanging: false,
+                inVoiceOver: UIAccessibility.isVoiceOverRunning,
+                presentedInFormSheet: true
+            ), transition: .immediate)
+        }
+
+        override public func layoutSubviews() {
+            super.layoutSubviews()
+            self.updateRecordingLayout()
+        }
+
+        override public func didMoveToWindow() {
+            super.didMoveToWindow()
+            if self.window == nil {
+                self.recordingPresentation?.view = nil
+                self.recordingPresentation = nil
+            }
         }
         
         public func insertText(text: NSAttributedString) {
@@ -611,7 +675,8 @@ public final class ChatTextInputPanelComponent: Component {
                     deleteRecordedMedia: { [weak self] in
                         self?.component?.externalState.endVoice?(false)
                     },
-                    sendRecordedMedia: { _, _ in
+                    sendRecordedMedia: { [weak self] _, viewOnce in
+                        self?.component?.externalState.endVoice?(!viewOnce)
                     },
                     displayRestrictedInfo: { _, _ in
                     },
@@ -889,8 +954,8 @@ public final class ChatTextInputPanelComponent: Component {
                         context: component.context,
                         backgroundNode: nil
                     ),
-                    presentController: { c in
-                        
+                    presentController: { [weak self] controller in
+                        self?.presentRecording(controller)
                     }
                 )
                 self.panelNode = panelNode

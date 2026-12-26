@@ -578,6 +578,19 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
         }
     }
     
+    // A standalone Clips card has a media timestamp with no space for inline
+    // reactions. Use Telegram's native reaction row outside the card instead.
+    if !hideAllAdditionalInfo, !isAction, !needSeparateContainers,
+       firstMessage.text.contains("tiktok.com/"),
+       result.contains(where: { $0.1 == ChatMessageTextBubbleContentNode.self }),
+       !result.contains(where: { $0.1 == ChatMessageReactionsFooterContentNode.self }),
+       !firstMessage.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+        let message = EngineMessage(firstMessage)
+        if pawlyStandaloneClip(message, link: pawlyClipPreview(message)) {
+            needReactions = true
+        }
+    }
+
     // The last element reports unsupported content, which the caller needs before it can decide
     // bubble width and share-button visibility.
     return (result, needSeparateContainers, needReactions, isUnsupportedMedia)

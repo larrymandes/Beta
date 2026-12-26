@@ -165,11 +165,6 @@ final class PawlyGramClipsPlayer: UIView {
     private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
-    var actualSize: CGSize? {
-        guard let size = (active ?? movingSlide)?.av.currentItem?.presentationSize,
-              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
-        return size
-    }
     var isPausedVideo: Bool { paused && active != nil && !failed }
     var hasFrame: Bool {
         guard isCurrentRole, !failed else { return false }

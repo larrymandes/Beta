@@ -382,16 +382,18 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
 private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
     if !forceExternal, let clip = PawlyGramClip.postURL(url),
        let root = TelegramRootController.clipRoots.object(forKey: context.account) {
-        var sender: EnginePeer.Id?
+        var sourceMessage: EngineMessage?
         var friendKey: String?
         if case let .chat(peerId, message, _) = urlContext, let message {
             let clipMessage = EngineMessage(message)
             if clipMessage.effectivelyIncoming(context.account.peerId), clipMessage.author?.id == peerId {
                 friendKey = PawlyGramClipsFeed.friendKey(clipMessage.id)
             }
-            sender = clipMessage.author?.id ?? (clipMessage.effectivelyIncoming(context.account.peerId) ? peerId : context.account.peerId)
+            if clipMessage.id.peerId == peerId, clipMessage.effectivelyIncoming(context.account.peerId) {
+                sourceMessage = clipMessage
+            }
         }
-        if root.showTikTokPost(clip, sender: sender, key: friendKey) {
+        if root.showTikTokPost(clip, message: sourceMessage, key: friendKey) {
             dismissInput()
             return
         }

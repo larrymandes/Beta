@@ -9,6 +9,7 @@ import PresentationDataUtils
 import AccountContext
 
 public struct PawlyGramClipsSettings: Equatable {
+    public var prepareReply = true
     public var showFriends = true
     public var includeSeen = false
     public var scrub = false
@@ -58,10 +59,11 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
-    case friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, shuffle, likes, comments, counts, preload, speed
+    case prepareReply, friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
+        case .prepareReply: return \.prepareReply
         case .friends: return \.showFriends
         case .seen: return \.includeSeen
         case .scrub: return \.scrub
@@ -151,6 +153,7 @@ public func pawlyGramClipsSettingsController(context: AccountContext) -> ViewCon
         row(2, .toggle(.smallCache, ru ? "Уменьшить кэш фото" : "Reduce photo cache", settings.smallCache))
         row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Отключите предзагрузку, чтобы экономить трафик. В мини-плеере двойное касание ставит на паузу, одинарное возвращает в клипы." : "Hold above the buttons on the right to speed up. Turn off preloading to save data. In the mini player, double tap to pause or tap once to return to Clips."))
         row(3, .header(ru ? "Личные чаты и история" : "Private chats and history"))
+        row(3, .toggle(.prepareReply, ru ? "Подготовить ответ при переходе в чат" : "Start a reply when opening chat", settings.prepareReply))
         row(3, .toggle(.friends, ru ? "Вкладка «Друзья»" : "Friends tab", settings.showFriends))
         row(3, .toggle(.seen, ru ? "Показывать просмотренные" : "Include watched clips", settings.includeSeen))
         row(3, .toggle(.history, ru ? "Сохранять историю" : "Save watch history", settings.saveHistory))
