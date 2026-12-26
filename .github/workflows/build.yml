@@ -64,6 +64,7 @@ jobs:
           PY
 
       - name: Select available Xcode
+        id: toolchain
         shell: bash
         run: |
           set -euo pipefail
@@ -85,7 +86,11 @@ jobs:
           fi
 
           sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
-          xcodebuild -version
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version.txt"
+          xcode_build="$(awk '/^Build version / {print $3}' "$RUNNER_TEMP/xcode-version.txt")"
+          test -n "$xcode_build"
+          echo "cache_prefix=pawlygram-v3-bazel-$RUNNER_OS-$RUNNER_ARCH-$xcode_build" >> "$GITHUB_OUTPUT"
+          echo "cache_config=${{ hashFiles('versions.json', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc') }}" >> "$GITHUB_OUTPUT"
 
       - name: Check Clips sources, metadata and video cache
         run: |
@@ -286,18 +291,18 @@ jobs:
               print(f"Patched SDK-incompatible reservedRegions call in {path.name}")
           PY
 
+      # Reuse a single immutable base per toolchain. A partial build must never
+      # reserve the full key. Keep the v2 path and fallback for existing runners.
       - name: Restore Bazel caches
+        id: bazel_restore
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/telegram-bazel-cache
-          key: pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ~/telegram-bazel-cache
+          key: ${{ steps.toolchain.outputs.cache_prefix }}-full-${{ steps.toolchain.outputs.cache_config }}
           restore-keys: |
+            ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
+            ${{ steps.toolchain.outputs.cache_prefix }}-full-
             pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
-            pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-51619185598-1
-            pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
-            beta-clips-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
-            pawlygram-bazel-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build unsigned IPA
         id: compile
@@ -306,6 +311,7 @@ jobs:
           set -euo pipefail
           cd /Users/Shared/telegram-ios
 
+          touch "$RUNNER_TEMP/bazel-build-start"
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
           RUN_NUMBER="${{ github.run_number }}"
@@ -371,14 +377,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Prepare bounded Bazel snapshot
+        id: bazel_snapshot
+        if: >-
+          !cancelled() && steps.bazel_restore.outputs.cache-hit != 'true' &&
+          (steps.compile.outcome == 'success' ||
+           (steps.compile.outcome == 'failure' && steps.bazel_restore.outputs.cache-matched-key == ''))
+        continue-on-error: true
+        shell: bash
+        env:
+          FULL_KEY: ${{ steps.bazel_restore.outputs.cache-primary-key }}
+          PARTIAL_KEY: ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
+          COMPILE_RESULT: ${{ steps.compile.outcome }}
+        run: |
+          set -euo pipefail
+          cache="$HOME/telegram-bazel-cache"
+          original="$(mktemp -d "$HOME/bazel-snapshot.XXXXXXXX")/original"
+          mv "$cache" "$original"
+          python3 build-system/Make/PawlyGramBazelCache.py "$original" "$cache" "$RUNNER_TEMP/bazel-build-start"
+          if [[ "$COMPILE_RESULT" == success ]]; then
+            echo "key=$FULL_KEY" >> "$GITHUB_OUTPUT"
+          else
+            echo "key=$PARTIAL_KEY" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Save Bazel caches
-        if: always() && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
+        if: >-
+          !cancelled() && steps.bazel_snapshot.outcome == 'success' &&
+          steps.bazel_snapshot.outputs.key != ''
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: |
-            ~/telegram-bazel-cache
-          key: pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ~/telegram-bazel-cache
+          key: ${{ steps.bazel_snapshot.outputs.key }}
 
   release:
     name: Verify and publish PawlyGram
