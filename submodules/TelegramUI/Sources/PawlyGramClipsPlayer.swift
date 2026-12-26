@@ -103,8 +103,61 @@ final class PawlyGramClipsPlayer: UIView {
     private var surface: AVPlayerLayer? { active?.surface }
     private let loader = UIActivityIndicatorView(style: .large)
     private let state = UILabel()
-    private let badge = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
-    private let playIcon = UIImageView()
+    private let badge: UIButton = {
+        var config: UIButton.Configuration
+        if #available(iOS 26.0, *) {
+            config = .glass()
+        } else {
+            config = .filled()
+            config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.44)
+        }
+        config.cornerStyle = .capsule
+        config.baseForegroundColor = .white
+        config.image = UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .semibold))
+        return UIButton(configuration: config)
+    }()
+    private var movingSlide: ClipPlayback?
+    private var motionReady: NSKeyValueObservation?
+    private var displayedMotion: URL?
+    private func syncMotion() {
+        let url: URL?
+        if isCurrentRole, let gallery, gallery.motion.indices.contains(slide) {
+            url = gallery.motion[slide]
+        } else { url = nil }
+        if url != displayedMotion {
+            motionReady = nil
+            movingSlide?.av.pause()
+            movingSlide?.surface.removeFromSuperlayer()
+            movingSlide = nil
+            displayedMotion = url
+            if let url, var clip = gallery, let session {
+                clip.media = url
+                let video = ClipPlayback(clip: clip, session: session, preload: false)
+                movingSlide = video
+                let target = photoViews[slide % 3]
+                video.surface.videoGravity = .resizeAspect
+                video.surface.frame = target.bounds
+                video.surface.isHidden = true
+                target.layer.addSublayer(video.surface)
+                motionReady = video.surface.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak video] _, _ in
+                    DispatchQueue.main.async {
+                        guard let self, let video, self.movingSlide === video else { return }
+                        video.surface.isHidden = !video.surface.isReadyForDisplay
+                    }
+                }
+            }
+        }
+        if paused || failed { movingSlide?.av.pause() }
+        else { movingSlide?.activate(audible: false) }
+    }
+
+    func resumeIfExpected() {
+        guard isCurrentRole, !paused, !failed else { return }
+        if let active, active.av.rate == 0 { active.activate(audible: audible) }
+        if let activeAudio, activeAudio.av.rate == 0 { activeAudio.activate(audible: audible) }
+        syncMotion()
+    }
+
     private var displayObservation: NSKeyValueObservation?
     private var observation: NSKeyValueObservation?
     private var status: NSKeyValueObservation?
@@ -112,6 +165,11 @@ final class PawlyGramClipsPlayer: UIView {
     private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
+    var actualSize: CGSize? {
+        guard let size = (active ?? movingSlide)?.av.currentItem?.presentationSize,
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        return size
+    }
     var isPausedVideo: Bool { paused && active != nil && !failed }
     var hasFrame: Bool {
         guard isCurrentRole, !failed else { return false }
@@ -146,6 +204,19 @@ final class PawlyGramClipsPlayer: UIView {
         }
         slot.activate(audible: audible)
     }
+    private var resumeAfterVoice = false
+    func suspendForVoice() {
+        guard !paused, !failed, isCurrentRole else { return }
+        resumeAfterVoice = true
+        toggle()
+    }
+
+    func restoreAfterVoice() {
+        guard resumeAfterVoice else { return }
+        resumeAfterVoice = false
+        if paused && !failed && isCurrentRole { toggle() }
+    }
+
     private var failed = false
     var needsRetry: Bool { failed }
     var highQualityFailed: (() -> Void)?
@@ -198,10 +269,7 @@ final class PawlyGramClipsPlayer: UIView {
         badge.isUserInteractionEnabled = false
         badge.clipsToBounds = true
         badge.isHidden = true
-        playIcon.image = (UIImage(named: "Media Gallery/PlayButton") ?? UIImage(systemName: "play.fill"))?.withRenderingMode(.alwaysTemplate)
-        playIcon.tintColor = .white
-        playIcon.contentMode = .scaleAspectFit
-        badge.contentView.addSubview(playIcon)
+        badge.overrideUserInterfaceStyle = .dark
         addSubview(badge)
     }
 
@@ -218,11 +286,11 @@ final class PawlyGramClipsPlayer: UIView {
         dots.frame = CGRect(x: 0, y: max(0, bounds.height - (bounds.width < 200 ? 34 : 234)), width: bounds.width, height: 28)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         state.frame = bounds.insetBy(dx: 10, dy: 8)
-        let side: CGFloat = bounds.width < 200 ? 46 : 78
+        let side: CGFloat = bounds.width < 200 ? 46 : 66
         badge.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         badge.center = loader.center
         badge.layer.cornerRadius = side / 2
-        playIcon.frame = badge.bounds.insetBy(dx: side * 0.27, dy: side * 0.27)
+        movingSlide?.surface.frame = photoViews[slide % 3].bounds
     }
 
     private func layoutStrip() {
@@ -257,6 +325,7 @@ final class PawlyGramClipsPlayer: UIView {
     func setCurrent(_ current: Bool) {
         guard isCurrentRole != current else { return }
         isCurrentRole = current
+        syncMotion()
         if current {
             if failed, let slot = active, slot.clip.quality(false).media != slot.clip.media {
                 DispatchQueue.main.async { [weak self, weak slot] in
@@ -289,8 +358,10 @@ final class PawlyGramClipsPlayer: UIView {
     }
 
     func clear(loading: Bool = false, reuse: Bool = false) {
+        resumeAfterVoice = false
         slide = 0
         gallery = nil
+        syncMotion()
         photoOffset = 0
         photoAnimationID += 1
         if let animator = swipeAnimator {
@@ -461,6 +532,7 @@ final class PawlyGramClipsPlayer: UIView {
             badge.isHidden = true
             ensurePhotoSlots()
             layoutStrip()
+            syncMotion()
             if photoViews[0].image == nil {
                 loader.startAnimating()
             }
@@ -624,6 +696,7 @@ final class PawlyGramClipsPlayer: UIView {
         badge.isHidden = !paused
         ensurePhotoSlots()
         layoutStrip()
+        syncMotion()
         animatePhotoOffsetToZero()
     }
 
@@ -704,6 +777,7 @@ final class PawlyGramClipsPlayer: UIView {
     private func fail() {
         guard !failed else { return }
         failed = true
+        movingSlide?.av.pause()
         reportAudio(false)
         active?.av.pause()
         activeAudio?.deactivate()
@@ -725,8 +799,9 @@ final class PawlyGramClipsPlayer: UIView {
 
     func toggle() {
         if failed { playbackFailed?(); return }
-        guard active != nil || activeAudio != nil else { return }
+        guard active != nil || activeAudio != nil || movingSlide != nil else { return }
         paused.toggle()
+        syncMotion()
         reportAudio(needsAudio)
         badge.isHidden = !paused
         if paused {

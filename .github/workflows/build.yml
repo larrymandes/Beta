@@ -93,6 +93,8 @@ jobs:
           src=submodules/TelegramUI/Sources
           python3 build-system/Make/PostboxImportCheck.py
           xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
+          xcrun swiftc -frontend -parse submodules/MediaPlayer/Sources/MediaPlayer.swift \
+            submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/{ChatTextInputPanelComponent,ChatTextInputPanelNode}.swift
           peer=submodules/TelegramUI/Components/PeerInfo
           xcrun swiftc -frontend -parse submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift \
             "$peer"/PeerInfoScreen/Sources/{PeerInfoScreen,PeerInfoScreenSettingsActions,PeerInfoSettingsItems}.swift \
@@ -149,6 +151,10 @@ jobs:
               precondition(parsed?.audio?.absoluteString == "https://v45.tiktokcdn-eu.com/test.mp3")
               precondition(PawlyGramClip.postURL(parsed!.link.absoluteString) == parsed!.link)
           }
+          let live = #"{"imageURL":{"urlList":["https://p16.tiktokcdn-eu.com/test.jpg"]},"video":{"playAddr":"https://v16.tiktokcdn-eu.com/live.mp4"}}"#
+          let mixed = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide),\(live)]}}"
+          let motion = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(mixed)}}").first?.motion ?? []
+          precondition(motion.count == 2 && motion[0] == nil && motion[1]?.lastPathComponent == "live.mp4")
           let silentPhoto = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide)]}}"
           precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(silentPhoto)}}").first?.audio == nil)
           let unsafeSound = #"{"playUrl":"https://evil.example/test.mp3"}"#

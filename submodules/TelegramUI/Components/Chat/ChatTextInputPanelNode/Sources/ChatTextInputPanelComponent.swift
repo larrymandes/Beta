@@ -21,6 +21,15 @@ public final class ChatTextInputPanelComponent: Component {
         public fileprivate(set) var isEditing: Bool = false
         public fileprivate(set) var textInputState: ChatTextInputState = ChatTextInputState()
         public var resetInputState: ChatTextInputState?
+        // Optional hooks for a chat panel embedded outside ChatController.
+        public var embeddedKeyboard: UIInputView?
+        public var embeddedRecording: ChatTextInputPanelMediaRecordingState?
+        public var beginVoice: (() -> Void)?
+        public var endVoice: ((Bool) -> Void)?
+        public var previewVoice: (() -> Void)?
+        public var lockVoice: (() -> Void)?
+        public var textChanged: (() -> Void)?
+        public var restoreDraft: ChatTextInputState?
         
         public init() {
         }
@@ -446,6 +455,7 @@ public final class ChatTextInputPanelComponent: Component {
                             if component.externalState.textInputState != updatedTextInputState {
                                 component.externalState.textInputState = updatedTextInputState
                                 self.hasPendingInputTextRefresh = true
+                                component.externalState.textChanged?()
                             }
                             if !self.isUpdating {
                                 self.state?.updated(transition: .spring(duration: 0.4))
@@ -575,19 +585,31 @@ public final class ChatTextInputPanelComponent: Component {
                     },
                     botSwitchChatWithPayload: { _, _ in
                     },
-                    beginMediaRecording: { _ in
+                    beginMediaRecording: { [weak self] _ in
+                        self?.component?.externalState.beginVoice?()
                     },
-                    finishMediaRecording: { _ in
+                    finishMediaRecording: { [weak self] action in
+                        switch action {
+                        case .send(viewOnce: false):
+                            self?.component?.externalState.endVoice?(true)
+                        case .preview, .pause:
+                            self?.component?.externalState.previewVoice?()
+                        default:
+                            self?.component?.externalState.endVoice?(false)
+                        }
                     },
-                    stopMediaRecording: {
+                    stopMediaRecording: { [weak self] in
+                        self?.component?.externalState.previewVoice?()
                     },
                     stopIncomingStreamingMessage: {
                     },
-                    lockMediaRecording: {
+                    lockMediaRecording: { [weak self] in
+                        self?.component?.externalState.lockVoice?()
                     },
                     resumeMediaRecording: {
                     },
-                    deleteRecordedMedia: {
+                    deleteRecordedMedia: { [weak self] in
+                        self?.component?.externalState.endVoice?(false)
                     },
                     sendRecordedMedia: { _, _ in
                     },
@@ -811,6 +833,11 @@ public final class ChatTextInputPanelComponent: Component {
                 businessIntro: nil
             )
             
+            if let draft = component.externalState.restoreDraft {
+                component.externalState.restoreDraft = nil
+                component.externalState.textInputState = draft
+                self.hasPendingInputTextRefresh = true
+            }
             var inputAccessoryItems: [ChatTextInputAccessoryItem] = []
             for inlineAction in component.inlineActions {
                 switch inlineAction.kind {
@@ -835,7 +862,7 @@ public final class ChatTextInputPanelComponent: Component {
                 return ChatTextInputPanelState(
                     accessoryItems: inputAccessoryItems,
                     contextPlaceholder: nil,
-                    mediaRecordingState: nil
+                    mediaRecordingState: component.externalState.embeddedRecording
                 )
             }
             presentationInterfaceState = presentationInterfaceState.updatedInterfaceState { interfaceState in
@@ -896,7 +923,12 @@ public final class ChatTextInputPanelComponent: Component {
             }
             
             if let richTextInputNode = panelNode.richTextInputNode {
-                if component.hideKeyboard {
+                if let keyboard = component.externalState.embeddedKeyboard {
+                    if richTextInputNode.keyboardInputView !== keyboard {
+                        richTextInputNode.keyboardInputView = keyboard
+                        richTextInputNode.reloadInputViews()
+                    }
+                } else if component.hideKeyboard {
                     if richTextInputNode.keyboardInputView == nil {
                         richTextInputNode.keyboardInputView = EmptyInputView()
                         richTextInputNode.reloadInputViews()
@@ -907,6 +939,7 @@ public final class ChatTextInputPanelComponent: Component {
                 }
             }
             
+            panelNode.embeddedVoiceOnly = component.externalState.beginVoice != nil
             panelNode.customPlaceholder = component.placeholder
             panelNode.customIsDisabled = !component.isEnabled
             

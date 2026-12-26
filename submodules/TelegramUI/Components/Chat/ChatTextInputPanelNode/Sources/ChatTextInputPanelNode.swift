@@ -274,6 +274,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
     public var audioRecordingTimeNode: ChatTextInputAudioRecordingTimeNode?
     public var audioRecordingCancelIndicator: ChatTextInputAudioRecordingCancelIndicator?
     
+    var embeddedVoiceOnly = false
     public var viewOnce = false
     public let viewOnceButton: ChatRecordingViewOnceButtonNode
     public let recordMoreButton: ChatRecordingViewOnceButtonNode
@@ -1080,7 +1081,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
                         interfaceInteraction.finishMediaRecording(.dismiss)
                     }
                 } else {
-//                    interfaceInteraction.finishMediaRecording(.dismiss)
+                    // A release can precede permission or recorder startup.
+                    if strongSelf.embeddedVoiceOnly { interfaceInteraction.finishMediaRecording(.dismiss) }
                 }
                 strongSelf.viewOnce = false
                 strongSelf.tooltipController?.dismiss()
@@ -4412,7 +4414,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         var viewOnceOverCard = false
         if let recordingState = interfaceState.inputTextPanelState.mediaRecordingState {
             if case let .audio(_, isLocked) = recordingState {
-                viewOnceIsVisible = isLocked
+                viewOnceIsVisible = isLocked && !self.embeddedVoiceOnly
             } else if case let .video(_, isLocked) = recordingState {
                 let _ = isLocked
                 //viewOnceIsVisible = isLocked

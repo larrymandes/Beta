@@ -32,22 +32,53 @@ struct PawlyGramClip {
         return copy
     }
 
-    // Only progressive MP4 variants. The resource loader cannot play HEVC-only or HLS playlists here.
+    private static func number(_ value: Any?) -> Int {
+        if let n = value as? NSNumber { return n.intValue }
+        return (value as? String).flatMap(Int.init) ?? 0
+    }
+
+    private static func progressive(_ value: Any?) -> URL? {
+        if let url = mediaURL(value), !url.path.lowercased().hasSuffix(".m3u8") { return url }
+        guard let object = value as? [String: Any] else { return nil }
+        for key in ["UrlList", "urlList", "url_list", "URLList"] {
+            if let urls = object[key] as? [String] {
+                for raw in urls {
+                    if let url = progressive(raw) { return url }
+                }
+            }
+        }
+        return nil
+    }
+
     private static func higherQuality(_ video: [String: Any]) -> URL? {
         let options = video["bitrateInfo"] as? [[String: Any]] ?? video["bitrate_info"] as? [[String: Any]] ?? []
-        var best = video["bitrate"] as? Int ?? 0
+        var best = number(video["bitrate"] ?? video["bitRate"])
         var result: URL?
         for option in options {
-            guard let bitrate = option["Bitrate"] as? Int, bitrate > best,
-                  (option["CodecType"] as? String ?? "h264").lowercased() == "h264",
-                  let source = option["PlayAddr"] as? [String: Any],
-                  let urls = source["UrlList"] as? [String],
-                  let url = urls.compactMap({ mediaURL($0) }).first(where: { !$0.path.hasSuffix(".m3u8") }) else { continue }
+            let bitrate = number(option["Bitrate"] ?? option["bitRate"] ?? option["bit_rate"] ?? option["bitrate"])
+            let codec = (option["CodecType"] ?? option["codecType"] ?? option["codec_type"]) as? String ?? "h264"
+            guard bitrate > best, ["h264", "avc1", "avc", "h.264"].contains(codec.lowercased()),
+                  let url = progressive(option["PlayAddr"] ?? option["playAddr"] ?? option["play_addr"]) else { continue }
             best = bitrate
             result = url
         }
         return result
     }
+
+    // One entry per slide. Never associate a neighbouring slide's motion with a still.
+    var motion: [URL?] = []
+    private static func motionURL(_ image: [String: Any]) -> URL? {
+        for key in ["video", "livePhoto", "livePhotoVideo", "livePhotoVideoURL", "videoURL", "videoUrl", "livePhotoUrl", "livePhotoURL", "live_photo_video"] {
+            guard let raw = image[key] else { continue }
+            if let url = progressive(raw) { return url }
+            guard let object = raw as? [String: Any] else { continue }
+            for field in ["playAddr", "PlayAddr", "play_addr", "videoURL", "videoUrl", "playUrl"] {
+                if let url = progressive(object[field]) { return url }
+            }
+        }
+        return nil
+    }
+
     let photos: [URL]
     let audio: URL?
     var channelId: Int32?
@@ -132,11 +163,12 @@ struct PawlyGramClip {
             guard slides.count == images.count, let first = slides.first else { return nil }
             let music = post["music"] as? [String: Any]
             self.photos = slides
+            self.motion = images.map { Self.motionURL($0) }
             self.media = first
             self.cover = first
             self.audio = Self.mediaURL(music?["playUrl"]) ?? Self.mediaURL(music?["playUrlV2"])
         } else {
-            guard let video = post["video"] as? [String: Any], let media = Self.mediaURL(video["playAddr"]) else { return nil }
+            guard let video = post["video"] as? [String: Any], let media = Self.progressive(video["playAddr"] ?? video["play_addr"]) ?? Self.higherQuality(video) else { return nil }
             self.photos = []
             self.original = media
             self.hd = Self.higherQuality(video)
@@ -173,7 +205,7 @@ struct PawlyGramClip {
         if let feed = scope["webapp.foryou.video"] as? [String: Any], let posts = feed["itemList"] as? [[String: Any]] {
             return posts.compactMap { PawlyGramClip($0) }
         }
-        if let detail = scope["webapp.video-detail"] as? [String: Any], let info = detail["itemInfo"] as? [String: Any],
+        if let detail = (scope["webapp.video-detail"] ?? scope["webapp.reflow.video.detail"]) as? [String: Any], let info = detail["itemInfo"] as? [String: Any],
            let post = info["itemStruct"] as? [String: Any], let clip = PawlyGramClip(post) {
             return [clip]
         }

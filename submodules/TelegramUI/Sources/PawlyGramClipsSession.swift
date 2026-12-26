@@ -246,7 +246,10 @@ final class PawlyGramClipsFeed {
         open(at: index)
     }
 
-    func preferHighQuality(_ value: Bool) { hd = value }
+    func preferHighQuality(_ value: Bool) {
+        if value != hd { downgraded.removeAll() }
+        hd = value
+    }
 
     func retry(_ clip: PawlyGramClip) {
         let url = clip.source ?? clip.link
