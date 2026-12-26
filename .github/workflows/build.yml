@@ -152,8 +152,8 @@ jobs:
               precondition(PawlyGramClip.postURL(parsed!.link.absoluteString) == parsed!.link)
           }
           let live = #"{"imageURL":{"urlList":["https://p16.tiktokcdn-eu.com/test.jpg"]},"video":{"playAddr":"https://v16.tiktokcdn-eu.com/live.mp4"}}"#
-          let mixed = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide),\(live)]}}"
-          let motion = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(mixed)}}").first?.motion ?? []
+          let mixedPhotoPost = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide),\(live)]}}"
+          let motion = parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(mixedPhotoPost)}}").first?.motion ?? []
           precondition(motion.count == 2 && motion[0] == nil && motion[1]?.lastPathComponent == "live.mp4")
           let silentPhoto = String(post.dropLast()) + ",\"imagePost\":{\"images\":[\(slide)]}}"
           precondition(parseFixture("webapp.video-detail", "{\"itemInfo\":{\"itemStruct\":\(silentPhoto)}}").first?.audio == nil)
