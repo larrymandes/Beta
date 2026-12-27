@@ -95,6 +95,33 @@ final class HiddenGapTests: StateSyncTestCase {
         XCTAssertFalse(shown.contains(5) && shown.contains(9), "5 and 9 shown side by side: \(shown)")
     }
 
+    /// New posts above a history cutoff must load, while a cached but now deleted post is not returned.
+    func testVerifiedClipsAfterChannelHistoryReset() {
+        let channel = self.seedChannelUpTo5()
+        self.launchIdle()
+        let cutoff = self.messageId(channel, 3)
+        self.fixture.transaction { transaction -> Void in
+            transaction.updatePeerCachedData(peerIds: [channel], update: { _, current in
+                return ((current as? CachedChannelData) ?? CachedChannelData()).withUpdatedMinAvailableMessageId(cutoff)
+            })
+        }
+        self.server.always(Name.channelsGetMessages, { _ in
+            return .result(StateSyncApi.channelMessages(pts: 10, [StateSyncApi.channelPost(id: 9, channelId: 400, date: self.baseDate + 9)], chats: [StateSyncApi.broadcastChannel(id: 400)]))
+        })
+        let ids = [self.messageId(channel, 5), self.messageId(channel, 9)]
+        let result = _internal_getMessagesLoadIfNecessary(ids, postbox: self.fixture.postbox, network: self.network, accountPeerId: StateSyncFixture.accountPeerId, strategy: .cloud(skipLocal: true), requireServerResult: true)
+        |> filter { value in
+            if case .result = value { return true }
+            return false
+        }
+        |> map { value -> [Int32] in
+            guard case let .result(messages) = value else { return [] }
+            return messages.map { $0.id.id }
+        }
+        |> `catch` { _ -> Signal<[Int32], NoError> in .single([]) }
+        XCTAssertEqual(self.fixture.wait(result), [9])
+    }
+
     /// The initial anchor (a database from before anchors, forward only): a channel's state's, a private chat's newest
     /// stored message, nothing for a channel without one.
     func testTheInitialAnchorIsTheChannelsStateOrTheNewestStoredMessage() {

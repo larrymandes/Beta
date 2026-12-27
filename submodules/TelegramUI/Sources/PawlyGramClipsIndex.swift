@@ -63,7 +63,7 @@ final class PGTelegramWindow {
             self.cancel()
             completion(value)
         }
-        let signal = context.engine.messages.getMessagesLoadIfNecessary(request, strategy: .cloud(skipLocal: true))
+        let signal = context.engine.messages.getVerifiedClipMessages(request)
         subscription.set((signal |> deliverOnMainQueue).start(next: { value in
             guard case let .result(messages) = value else { return }
             var byId = [EngineMessage.Id: EngineMessage]()
@@ -115,6 +115,11 @@ final class PGRecommendations: PGInterestModel {
     private var misses = 0
     private var reasons = [UInt64: Int]()
     var includeSeen = false
+
+    func hidden(_ id: UInt64) -> Bool {
+        if let ranker { return ranker.hidden(id, history: history) }
+        return history.events[id]?.mark == -1
+    }
 
     func row(_ id: UInt64) -> PGSnapshot.Row? {
         guard let catalog = ranker?.snapshot, let i = catalog.byTikTokId[id] else { return nil }
@@ -355,7 +360,12 @@ final class PGRecommendations: PGInterestModel {
             let ids = picks.map { $0.id }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
-                guard !ids.isEmpty else { self.exhausted = true; done([]); return }
+                guard !ids.isEmpty else {
+                    if self.order.isEmpty && self.misses > 0 { self.fallback = true }
+                    else { self.exhausted = true }
+                    done([])
+                    return
+                }
                 let finish: (PGTelegramWindow.Result) -> Void = { [weak self] result in
                     guard let self, self.generation == token else { return }
                     self.cancel()
