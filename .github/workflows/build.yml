@@ -23,6 +23,10 @@ jobs:
       build_number: ${{ steps.package.outputs.number }}
 
     steps:
+      - name: Reserve time for cache upload
+        shell: bash
+        run: echo "BAZEL_BUILD_DEADLINE=$(($(date +%s) + 315 * 60))" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -291,16 +295,19 @@ jobs:
               print(f"Patched SDK-incompatible reservedRegions call in {path.name}")
           PY
 
-      # Reuse a single immutable base per toolchain. A partial build must never
-      # reserve the full key. Keep the v2 path and fallback for existing runners.
+      # Cache keys are immutable. Use a fresh key per run/attempt so even a
+      # timed-out build can advance the latest bounded snapshot.
       - name: Restore Bazel caches
         id: bazel_restore
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: ${{ steps.toolchain.outputs.cache_prefix }}-full-${{ steps.toolchain.outputs.cache_config }}
+          key: ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-
+            ${{ steps.toolchain.outputs.cache_prefix }}-full-${{ steps.toolchain.outputs.cache_config }}
             ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
+            ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-
             ${{ steps.toolchain.outputs.cache_prefix }}-full-
             pawlygram-v2-bazel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('versions.json', 'MODULE.bazel.lock') }}-
 
@@ -310,8 +317,9 @@ jobs:
         run: |
           set -euo pipefail
           cd /Users/Shared/telegram-ios
-
           touch "$RUNNER_TEMP/bazel-build-start"
+          cat > "$RUNNER_TEMP/pawlygram-compile.sh" <<'BUILD_SCRIPT'
+          set -euo pipefail
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
           RUN_NUMBER="${{ github.run_number }}"
@@ -355,6 +363,51 @@ jobs:
 
           mkdir -p build/artifacts
           cp "$IPA" "build/artifacts/PawlyGram.ipa"
+          BUILD_SCRIPT
+
+          # A job-wide timeout kills the runner before cache/save can run.
+          # Exit the build with an ordinary failure before that cutoff instead.
+          python3 -u - "$RUNNER_TEMP/pawlygram-compile.sh" <<'PY'
+          import os
+          import signal
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          remaining = int(os.environ['BAZEL_BUILD_DEADLINE']) - time.time()
+          if remaining <= 0:
+              print('::error::Build deadline reached before compilation started.')
+              sys.exit(124)
+          print(f'Compilation budget: {remaining / 60:.1f} minutes')
+          proc = subprocess.Popen(['bash', sys.argv[1]], start_new_session=True)
+          try:
+              sys.exit(proc.wait(timeout=remaining))
+          except subprocess.TimeoutExpired:
+              print('::error::Compilation deadline reached; preserving Bazel cache.')
+              # Bazel handles SIGINT by cancelling its current command.
+              for sig, grace in ((signal.SIGINT, 30), (signal.SIGTERM, 15), (signal.SIGKILL, 5)):
+                  try:
+                      os.killpg(proc.pid, sig)
+                  except ProcessLookupError:
+                      break
+                  time.sleep(grace)
+                  proc.poll()
+              if proc.poll() is None:
+                  proc.kill()
+                  proc.wait()
+              # Stop the detached Bazel server before staging the cache.
+              for bazel in Path('build-input').glob('bazel-*-darwin-*'):
+                  if bazel.is_file() and os.access(bazel, os.X_OK):
+                      try:
+                          subprocess.run([str(bazel.resolve()),
+                                          '--output_user_root=' + os.environ['RUNNER_TEMP'] + '/bazel-root',
+                                          'shutdown'], timeout=60, check=False)
+                      except (OSError, subprocess.TimeoutExpired) as exc:
+                          print(f'::warning::Bazel shutdown: {exc}')
+                      break
+              sys.exit(124)
+          PY
 
       - name: Record the IPA digest on the build runner
         id: package
@@ -370,6 +423,7 @@ jobs:
 
       - name: Upload unsigned IPA
         id: upload
+        timeout-minutes: 10
         uses: actions/upload-artifact@v4
         with:
           name: PawlyGram-IPA-${{ env.BUILD_NUMBER }}-${{ github.run_attempt }}
@@ -381,25 +435,18 @@ jobs:
         id: bazel_snapshot
         if: >-
           !cancelled() && steps.bazel_restore.outputs.cache-hit != 'true' &&
-          (steps.compile.outcome == 'success' ||
-           (steps.compile.outcome == 'failure' && steps.bazel_restore.outputs.cache-matched-key == ''))
+          (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure')
         continue-on-error: true
         shell: bash
         env:
-          FULL_KEY: ${{ steps.bazel_restore.outputs.cache-primary-key }}
-          PARTIAL_KEY: ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
-          COMPILE_RESULT: ${{ steps.compile.outcome }}
+          SNAPSHOT_KEY: ${{ steps.bazel_restore.outputs.cache-primary-key }}
         run: |
           set -euo pipefail
           cache="$HOME/telegram-bazel-cache"
           original="$(mktemp -d "$HOME/bazel-snapshot.XXXXXXXX")/original"
           mv "$cache" "$original"
           python3 build-system/Make/PawlyGramBazelCache.py "$original" "$cache" "$RUNNER_TEMP/bazel-build-start"
-          if [[ "$COMPILE_RESULT" == success ]]; then
-            echo "key=$FULL_KEY" >> "$GITHUB_OUTPUT"
-          else
-            echo "key=$PARTIAL_KEY" >> "$GITHUB_OUTPUT"
-          fi
+          echo "key=$SNAPSHOT_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Save Bazel caches
         if: >-
