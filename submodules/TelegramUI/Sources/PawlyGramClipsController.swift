@@ -1469,6 +1469,11 @@ final class PawlyGramClipsController: ViewController {
             slotClips = [oldSlots[2], oldSlots[0], oldSlots[1]]
         }
         index = min(max(0, index + step), max(0, feed.items.count - 1))
+        if step < 0, let clip = current, let id = feed.learningId(clip),
+           feed.recommendations.history.events[id]?.seen == true {
+            viewing.id = id
+            viewing.manualReturn = true
+        }
         if index != 0 && !feed.friends { clearSender() }
         lastWatched = nil
         seekPanel.alpha = 1
@@ -1836,7 +1841,8 @@ final class PawlyGramClipsController: ViewController {
                            slide: currentPlayer.visibleSlide, count: clip.photos.count)
             if !viewing.completed && viewing.points >= 3 {
                 viewing.completed = true
-                feed.recommendations.record(id) { $0.seen = true; $0.watched = 3 }
+                let points = viewing.points
+                feed.recommendations.record(id) { $0.seen = true; $0.watched = max($0.watched, points) }
             }
         } else { viewing.last = nil }
         let key = clip.friendKey ?? (index == 0 && sharedPost?.url == clip.source ? sourceKey : nil)

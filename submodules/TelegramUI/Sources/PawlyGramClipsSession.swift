@@ -51,7 +51,10 @@ final class ClipHeartWriter {
     private func load(_ id: EngineMessage.Id, _ write: MetaDisposable, _ desired: Bool, verification: Bool, completion: @escaping (ClipHeart?) -> Void) {
         guard writes[id] === write else { return }
         // Search results are not necessarily in Telegram's local store yet.
-        write.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        let request = id.peerId.namespace == Namespaces.Peer.CloudChannel
+            ? context.engine.messages.getVerifiedClipMessages([id])
+            : context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        write.set((request
         |> deliverOnMainQueue).start(next: { [weak self, weak write] value in
             guard let self, let write, self.writes[id] === write, case let .result(messages) = value else { return }
             guard let message = messages.first(where: { $0.id == id }) else {
@@ -571,7 +574,7 @@ final class PawlyGramClipsFeed {
         let prefix = Set(recommendations.order)
         return recommendations.order + usual.filter { key in
             guard !prefix.contains(key) else { return false }
-            if let raw = posts[key]?.linkedId, let id = UInt64(raw), recommendations.history.events[id]?.mark == -1 { return false }
+            if let raw = posts[key]?.linkedId, let id = UInt64(raw), recommendations.hidden(id) { return false }
             return true
         }
     }
@@ -711,7 +714,7 @@ final class PawlyGramClipsFeed {
 
     func refreshPost(_ clip: PawlyGramClip) {
         guard let id = messageId(clip), !hearts.busy(id) else { return }
-        latest.set((context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
+        latest.set((context.engine.messages.getVerifiedClipMessages([id])
         |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, !self.hearts.busy(id), case let .result(messages) = value,
                   let message = messages.first, let post = self.posts[id.id] else { return }

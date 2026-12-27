@@ -131,6 +131,7 @@ jobs:
           python3 build-system/Make/PostboxImportCheck.py
           xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           xcrun swiftc -frontend -parse submodules/MediaPlayer/Sources/MediaPlayer.swift \
+            submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift \
             submodules/TelegramCore/Sources/PendingMessages/StandaloneSendMessage.swift \
             submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift \
             submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/{ChatTextInputPanelComponent,ChatTextInputPanelNode}.swift
@@ -170,6 +171,11 @@ jobs:
               viewingTest.sample(id: 1, time: Double(i), progress: (Double(i),15), slide: 0, count: 0)
           }
           precondition(viewingTest.points == 3)
+          viewingTest.manualReturn = true
+          precondition(viewingTest.points == 4)
+          precondition(pgModel.hidden(baseline + 1, history: pgState))
+          precondition(pgModel.hidden(baseline + 2, history: pgState))
+          precondition(!pgModel.hidden(baseline + 4, history: pgState))
           let pgTopics = PGTopics.shared!
           precondition(pgTopics.names.count == 190)
           var pgReposts = PGRepostSummary()

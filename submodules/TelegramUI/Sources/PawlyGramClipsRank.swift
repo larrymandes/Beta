@@ -206,6 +206,7 @@ struct PGViewing {
     var slideCount = 0
     var last: (Double, Double)?
     var completed = false
+    var manualReturn = false
 
     mutating func sample(id: UInt64, time: Double, progress: (Double, Double)?, slide: Int, count: Int) {
         if self.id != id { self = PGViewing(id: id) }
@@ -248,11 +249,11 @@ struct PGViewing {
     var points: Int {
         if slideCount > 0 {
             let ratio = Double(slides.count) / Double(slideCount)
-            if seconds >= 4 && ratio >= 0.8 { return 3 }
+            if seconds >= 4 && ratio >= 0.8 { return manualReturn ? 4 : 3 }
             if seconds >= 2 && ratio >= 0.5 { return 1 }
         } else if duration > 0 {
             let ratio = intervals.reduce(0.0) { $0 + $1.upperBound - $1.lowerBound } / duration
-            if ratio >= 0.95 { return 3 }
+            if ratio >= 0.95 { return manualReturn ? 4 : 3 }
             if ratio >= 0.5 { return 1 }
             if seconds >= 1 && ratio < 0.25 { return -1 }
         }
@@ -298,6 +299,12 @@ final class PGRanker {
             let divisor = max(1.0, weights.values.reduce(0,+)) * Double(snapshot.rows.count)
             for (id, w) in weights { prevalence[id, default: 0] += w / divisor }
         }
+    }
+
+    func hidden(_ id: UInt64, history: PGHistory) -> Bool {
+        if history.events[id]?.mark == -1 { return true }
+        guard let i = snapshot.byTikTokId[id] else { return false }
+        return history.hiddenAuthors.contains(snapshot.rows[i].author) || !history.hiddenTags.isDisjoint(with: features[i].keys)
     }
 
     func learn(_ history: PGHistory, now: Double) -> (long: Table, recent: Table, authors: [UInt64: Double]) {

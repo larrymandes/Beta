@@ -450,6 +450,16 @@ public extension TelegramEngine {
             return _internal_markAllChatsAsRead(postbox: self.account.postbox, network: self.account.network, stateManager: self.account.stateManager)
         }
 
+        /// Refresh an explicit batch of posts for Clips without falling back to unconfirmed local rows.
+        public func getVerifiedClipMessages(_ messageIds: [MessageId]) -> Signal<GetMessagesResult, GetMessagesError> {
+            guard let first = messageIds.first, messageIds.count <= 20,
+                  first.peerId.namespace == Namespaces.Peer.CloudChannel,
+                  messageIds.allSatisfy({ $0.peerId == first.peerId && $0.namespace == Namespaces.Message.Cloud && $0.id > 0 }) else {
+                return .single(.result([]))
+            }
+            return _internal_getMessagesLoadIfNecessary(messageIds, postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, strategy: .cloud(skipLocal: true), requireServerResult: true)
+        }
+
         public func getMessagesLoadIfNecessary(_ messageIds: [MessageId], strategy: GetMessagesStrategy = .cloud(skipLocal: false)) -> Signal<GetMessagesResult, GetMessagesError> {
             return _internal_getMessagesLoadIfNecessary(messageIds, postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, strategy: strategy)
         }

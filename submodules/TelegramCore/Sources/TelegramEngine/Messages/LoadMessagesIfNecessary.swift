@@ -18,11 +18,13 @@ public enum GetMessagesError {
     case privateChannel
 }
 
-func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false)) -> Signal<GetMessagesResult, GetMessagesError> {
+func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false), requireServerResult: Bool = false) -> Signal<GetMessagesResult, GetMessagesError> {
     let postboxSignal = postbox.transaction { transaction -> ([Message], Set<MessageId>, SimpleDictionary<PeerId, Peer>) in
         var ids = messageIds
         
-        if let cachedData = transaction.getPeerCachedData(peerId: messageIds[0].peerId) as? CachedChannelData {
+        // Indexed posts must be verified by Telegram, including after a channel history reset.
+        // Never narrow that request to locally cached ids below the old history cutoff.
+        if !requireServerResult, let first = ids.first, let cachedData = transaction.getPeerCachedData(peerId: first.peerId) as? CachedChannelData {
             if let minAvailableMessageId = cachedData.minAvailableMessageId {
                 ids = ids.filter({$0 < minAvailableMessageId})
             }
@@ -98,12 +100,23 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
             |> castError(GetMessagesError.self)
             |> then(combineLatest(signals) |> mapToSignal { results -> Signal<GetMessagesResult, GetMessagesError> in
                 return postbox.transaction { transaction -> GetMessagesResult in
+                    var confirmed = Set<MessageId>()
                     for (peer, messages, chats, users) in results {
                         if !messages.isEmpty {
                             var storeMessages: [StoreMessage] = []
                             
                             for message in messages {
                                 if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum) {
+                                    if requireServerResult {
+                                        guard case let .Id(receivedId) = message.id, missingMessageIds.contains(receivedId),
+                                              receivedId.peerId == peer.id, confirmed.insert(receivedId).inserted else { continue }
+                                        if transaction.getMessage(receivedId) != nil {
+                                            transaction.updateMessage(receivedId, update: { _ in
+                                                return .update(message)
+                                            })
+                                            continue
+                                        }
+                                    }
                                     storeMessages.append(message)
                                 }
                             }
@@ -114,7 +127,8 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                         updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
                     }
                     var loadedMessages:[Message] = []
-                    for messageId in missingMessageIds {
+                    // A deleted post or an empty RPC response must not resurrect stale Postbox data.
+                    for messageId in missingMessageIds where !requireServerResult || confirmed.contains(messageId) {
                         if let message = transaction.getMessage(messageId) {
                             loadedMessages.append(message)
                         }
