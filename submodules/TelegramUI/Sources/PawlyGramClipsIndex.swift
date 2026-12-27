@@ -97,10 +97,114 @@ final class PGTelegramWindow {
 }
 
 
+// No TikTok request or discussion lookup is needed to read the kill switch.
+final class PGIndexMonitor {
+    struct Reference {
+        let header: PGControl
+        let message: EngineMessage.Id
+        let file: TelegramMediaFile
+    }
+    private let context: AccountContext
+    private let key: String
+    private let request = MetaDisposable()
+    private var timeout: DispatchWorkItem?
+    private var generation = 0
+    private var checkedAt = Date.distantPast
+    private(set) var resolved = false
+    private(set) var legacy = false
+    private(set) var directory: Reference?
+    private(set) var lastHeader: PGControl?
+    var changed: (() -> Void)?
+
+    init(_ context: AccountContext) {
+        self.context = context
+        key = "PawlyGram.Control." + String(describing: context.account.id)
+        if let text = UserDefaults.standard.string(forKey: key) {
+            lastHeader = PGControl.parse(text)
+        }
+    }
+
+    var checking: Bool { timeout != nil }
+    var allowed: Bool { resolved && (legacy || directory?.header.enabled == true) }
+    var reason: String? {
+        guard let lastHeader, !lastHeader.enabled else { return nil }
+        return lastHeader.reason
+    }
+
+    deinit { timeout?.cancel(); request.dispose() }
+
+    func check(force: Bool = false) {
+        guard timeout == nil, force || Date().timeIntervalSince(checkedAt) >= (allowed ? 45 : 15) else { return }
+        generation &+= 1
+        let token = generation
+        let timer = DispatchWorkItem { [weak self] in self?.finish(token, nil) }
+        timeout = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timer)
+        let resolver = MetaDisposable()
+        request.set(resolver)
+        resolver.set((context.engine.peers.resolvePeerByName(name: "pawlygramindexes", referrer: nil)
+        |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, self.generation == token, case let .result(peer) = value else { return }
+            guard let id = peer?.id, id.namespace == Namespaces.Peer.CloudChannel,
+                  id.id._internalGetInt64Value() == PGChannels.index else { self.finish(token, nil); return }
+            self.search(id, token: token, targeted: false)
+        }))
+    }
+
+    private func search(_ peer: EnginePeer.Id, token: Int, targeted: Bool) {
+        let location = SearchMessagesLocation.peer(peerId: peer, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+        let search = MetaDisposable()
+        request.set(search)
+        search.set((context.engine.messages.searchMessages(location: location, query: targeted ? "PawlyGramManifest" : "", state: nil, limit: 12)
+        |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in
+            guard let self, token == self.generation else { return }
+            let messages = result.0.messages.filter { $0.id.peerId == peer }.sorted { $0.id.id > $1.id.id }
+            for message in messages where message.text.hasPrefix("PawlyGramManifest") {
+                guard let control = PGControl.parse(message.text),
+                      control.revision >= (self.lastHeader?.revision ?? 0),
+                      let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first,
+                      file.fileName == "pg-manifest-\(control.revision).json",
+                      let size = file.size, (1...4194304).contains(size) else { self.finish(token, nil); return }
+                UserDefaults.standard.set(message.text, forKey: self.key)
+                self.finish(token, Reference(header: control, message: message.id, file: file))
+                return
+            }
+            if !targeted {
+                if self.lastHeader == nil && messages.first?.text.hasPrefix("PawlyGram · PGC2") == true {
+                    self.finish(token, nil, legacy: true)
+                } else {
+                    self.search(peer, token: token, targeted: true)
+                }
+            } else { self.finish(token, nil) }
+        }))
+    }
+
+    private func finish(_ token: Int, _ reference: Reference?, legacy: Bool = false) {
+        guard generation == token else { return }
+        generation &+= 1
+        request.set(nil)
+        timeout?.cancel()
+        timeout = nil
+        checkedAt = Date()
+        self.legacy = legacy
+        directory = reference
+        if let reference { lastHeader = reference.header }
+        resolved = true
+        changed?()
+    }
+}
+
 // All mutable UI/session state is owned by the main queue. Catalog parsing, disk I/O
 // and recommendation work are serial per account, outside the UI thread.
-final class PGRecommendations: PGInterestModel {
+final class PGRecommendations: PGInterestModel, PGStatisticsModel {
+    var publishedVersion: PGControl? { monitor.lastHeader }
     private let context: AccountContext
+    let monitor: PGIndexMonitor
+    private var pendingParts = [PGDirectory.Part]()
+    private var activeDirectory: PGIndexMonitor.Reference?
+    private var served = [UInt64: PGSnapshot.Row]()
+    private var servedWeights = [UInt64: PGRanker.Table]()
+    private(set) var catalogFailed = false
     private let worker = DispatchQueue(label: "PawlyGram.Index", qos: .userInitiated)
     private let folder: URL
     private let subscription = MetaDisposable()
@@ -113,27 +217,49 @@ final class PGRecommendations: PGInterestModel {
     private var previous: [UInt64] = []
     private var reserved = Set<UInt64>()
     private var misses = 0
-    private var reasons = [UInt64: Int]()
+    private var reasons = [UInt64: PGRanker.Pick]()
     var includeSeen = false
 
     func hidden(_ id: UInt64) -> Bool {
+        if let row = served[id] {
+            if history.hiddenAuthors.contains(row.author) || history.events[id]?.mark == -1 { return true }
+            if let weights = servedWeights[id] { return !history.hiddenTags.isDisjoint(with: weights.keys) }
+        }
         if let ranker { return ranker.hidden(id, history: history) }
         return history.events[id]?.mark == -1
     }
 
     func row(_ id: UInt64) -> PGSnapshot.Row? {
+        if let row = served[id] { return row }
         guard let catalog = ranker?.snapshot, let i = catalog.byTikTokId[id] else { return nil }
         return catalog.rows[i]
     }
 
     func why(_ id: UInt64, russian: Bool) -> String {
-        switch reasons[id] {
-        case 1: return russian ? "По недавним просмотрам" : "Based on recent views"
-        case 2: return russian ? "Смежная тема" : "A related topic"
-        case 3: return russian ? "Недавняя публикация" : "A recent post"
-        case 4: return russian ? "Знакомство с новой темой" : "Exploring other topics"
-        default: return russian ? "Учитываем интересы, язык, свежесть и популярность" : "Based on interests, language, freshness and popularity"
+        guard let pick = reasons[id], let row = row(id) else {
+            return russian ? "Клип из канала без персонального подбора." : "This clip came directly from the channel."
         }
+        let names = PGTopics.shared?.names ?? [:]
+        let topics = row.tags.compactMap { names[$0] }.joined(separator: ", ")
+        let ru = russian
+        var lines: [String] = []
+        switch pick.reason {
+        case 1: lines.append(ru ? "Совпадение с недавними интересами." : "Matches your recent interests.")
+        case 2: lines.append(ru ? "Смежная тема из знакомой категории." : "Related to a category you like.")
+        case 3: lines.append(ru ? "Опубликован в TikTok за последние 30 дней." : "Posted on TikTok within the last 30 days.")
+        case 4: lines.append(ru ? "Пробуем тему за пределами привычного набора." : "An exploratory pick outside your usual mix.")
+        default:
+            if pick.weight > 0 { lines.append(ru ? "Совпадение с вашим профилем." : "Matches your interest profile.") }
+            else { lines.append(ru ? "Подбор из канала с учётом свежести и разнообразия." : "Channel pick for freshness and variety.") }
+        }
+        if !topics.isEmpty { lines.append((ru ? "Темы — " : "Topics · ") + topics) }
+        if let key = pick.topic, let name = names[key], pick.weight > 0.01 && pick.reason != 4 {
+            lines.append(name + String(format: "  %+.1f", pick.weight) + (ru ? " с учётом веса темы" : " weighted match"))
+        }
+        if pick.authorWeight > 0 { lines.append(ru ? "Вы положительно оценивали клипы этого автора." : "You’ve enjoyed this creator before.") }
+        if pick.languageMatch { lines.append(ru ? "Совпадает язык." : "Matches your language.") }
+        lines.append((ru ? "Популярность в индексе — " : "Index popularity · ") + String(Int(row.popularity) * 100 / 255) + "/100")
+        return lines.joined(separator: "\n")
     }
 
     func toggle(author: UInt64, handle: String) {
@@ -162,6 +288,7 @@ final class PGRecommendations: PGInterestModel {
 
     init(context: AccountContext) {
         self.context = context
+        monitor = PGIndexMonitor(context)
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.folder = base.appendingPathComponent("PawlyGramRank-" + String(describing: context.account.id), isDirectory: true)
         let folder = self.folder
@@ -222,13 +349,23 @@ final class PGRecommendations: PGInterestModel {
     func record(_ id: UInt64, _ change: @escaping (inout PGHistory.Event) -> Void) {
         whenReady { [weak self] in
             guard let self else { return }
-            self.history.record(id, at: Date().timeIntervalSince1970, change)
+            let row = self.row(id)
+            let weights = self.servedWeights[id] ?? self.ranker?.weights(id)
+            self.history.record(id, at: Date().timeIntervalSince1970) { event in
+                change(&event)
+                if let row {
+                    event.author = row.author
+                    event.features = weights
+                    event.photo = row.photo
+                }
+            }
             self.persist()
         }
     }
 
     func apply(_ value: PGInterests, reset: Bool = false) {
         if reset {
+            history.adjustments = nil
             history.events = history.events.filter { $0.value.mark < 0 }
             UserDefaults.standard.removeObject(forKey: "PawlyGram.Clips.interest." + String(describing: context.account.id))
         }
@@ -248,8 +385,32 @@ final class PGRecommendations: PGInterestModel {
                     result.topics[String(id)] = max(-12, min(value, 12))
                 }
             }
+            if model == nil {
+                for (id, delta) in current.adjustments ?? [:] {
+                    let key = String(id)
+                    result.topics[key] = max(-12, min(12, (result.topics[key] ?? 0) + delta))
+                }
+            }
             let value = result
             DispatchQueue.main.async { completion(value) }
+        }
+    }
+
+    func adjust(_ tag: UInt16, by delta: Double) {
+        guard delta.isFinite else { return }
+        var values = history.adjustments ?? [:]
+        let value = min(12, max(-12, delta))
+        values[tag] = value == 0 ? nil : value
+        history.adjustments = values
+        reloadNeeded = true
+        persist()
+    }
+
+    func statistics(_ completion: @escaping (PGStatistics) -> Void) {
+        let state = history, model = ranker
+        worker.async {
+            let stats = PGStatistics(state, ranker: model)
+            DispatchQueue.main.async { completion(stats) }
         }
     }
 
@@ -257,6 +418,11 @@ final class PGRecommendations: PGInterestModel {
         cancel()
         includeSeen = false
         reasons.removeAll()
+        served.removeAll()
+        servedWeights.removeAll()
+        activeDirectory = nil
+        pendingParts.removeAll()
+        catalogFailed = false
         previous.removeAll()
         reserved.removeAll()
         order.removeAll()
@@ -275,6 +441,16 @@ final class PGRecommendations: PGInterestModel {
         window.cancel()
     }
 
+    func useLatestForNextPage() {
+        guard checked, let header = monitor.directory?.header, header.enabled,
+              header.revision != activeDirectory?.header.revision else { return }
+        checked = false
+        exhausted = false
+        fallback = false
+        catalogFailed = false
+        misses = 0
+    }
+
     func next(peer: EnginePeer.Id, completion: @escaping ([PGTelegramWindow.Bound]) -> Void) {
         let token = generation
         whenReady { [weak self] in
@@ -288,7 +464,146 @@ final class PGRecommendations: PGInterestModel {
         }
     }
 
+    private func fetchDocument(_ file: TelegramMediaFile, token: Int, completion: @escaping (Data?) -> Void) {
+        let resource = EngineMediaResource(file.resource)
+        let read = MetaDisposable()
+        subscription.set(read)
+        read.set((context.engine.resources.data(resource: resource)
+        |> filter { $0.isComplete } |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, self.generation == token else { return }
+            self.worker.async {
+                let bytes = value.read()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.generation == token else { return }
+                    completion(bytes)
+                }
+            }
+        }))
+        fetch.set((context.engine.resources.fetchedResource(resource: resource)
+        |> deliverOnMainQueue).start(error: { [weak self] _ in
+            guard self?.generation == token else { return }
+            completion(nil)
+        }))
+    }
+
     private func loadCatalog(_ done: @escaping () -> Void) {
+        if monitor.legacy { loadLegacy(done); return }
+        guard let reference = monitor.directory, reference.header.enabled else {
+            catalogFailed = true
+            exhausted = true
+            done()
+            return
+        }
+        activeDirectory = reference
+        cancel()
+        let token = generation
+        let finish: (PGDirectory?) -> Void = { [weak self] directory in
+            guard let self, self.generation == token else { return }
+            self.cancel()
+            guard let directory else {
+                self.catalogFailed = true
+                self.exhausted = true
+                done()
+                return
+            }
+            let day = reference.header.minimumDay(now: Date().timeIntervalSince1970)
+            self.pendingParts = directory.parts.filter { Int($0.day) >= day }
+            // Start with the newest range. Prefer fresh ranges with known interests next.
+            let manual = self.history.adjustments ?? [:]
+            let seed = self.history.imported.topics
+            var profile = manual
+            for (key, weight) in seed {
+                if let tag = UInt16(key) { profile[tag, default: 0] += weight }
+            }
+            for event in self.history.events.values where event.points != 0 {
+                for (key, weight) in event.features ?? [:] { profile[key, default: 0] += weight * event.points }
+            }
+            if self.pendingParts.count > 2 {
+                let first = self.pendingParts.removeFirst()
+                let scored = self.pendingParts.map { part -> (PGDirectory.Part, Double) in
+                    let weight = part.topics.prefix(8).reduce(0.0) { $0 + (profile[$1] ?? 0) }
+                    return (part, Double(part.day) + 10 * tanh(weight / 16))
+                }
+                self.pendingParts = [first] + scored.sorted { $0.1 > $1.1 }.map { $0.0 }
+            }
+            self.loadPart(done)
+        }
+        let work = DispatchWorkItem { finish(nil) }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
+        fetchDocument(reference.file, token: token) { [weak self] bytes in
+            guard let self, let bytes else { finish(nil); return }
+            self.worker.async {
+                let directory = PGDirectory.read(bytes, control: reference.header, message: reference.message.id)
+                DispatchQueue.main.async { finish(directory) }
+            }
+        }
+    }
+
+    private func loadPart(_ done: @escaping () -> Void) {
+        guard let reference = activeDirectory, !pendingParts.isEmpty else {
+            exhausted = true
+            done()
+            return
+        }
+        let part = pendingParts.removeFirst()
+        let cache = order.isEmpty ? folder.appendingPathComponent("catalog.bin") : nil
+        cancel()
+        let token = generation
+        let key = EngineMessage.Id(peerId: reference.message.peerId, namespace: Namespaces.Message.Cloud, id: part.mid)
+        let finish: (PGRanker?) -> Void = { [weak self] model in
+            guard let self, token == self.generation else { return }
+            self.cancel()
+            if let model {
+                self.ranker = model
+                self.rememberFeatures(model)
+            } else {
+                self.exhausted = true
+                self.catalogFailed = true
+            }
+            done()
+        }
+        let work = DispatchWorkItem { finish(nil) }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 24, execute: work)
+        let resolve = MetaDisposable()
+        subscription.set(resolve)
+        resolve.set((context.engine.messages.getVerifiedClipMessages([key]) |> deliverOnMainQueue).start(next: { [weak self] value in
+            guard let self, token == self.generation, case let .result(messages) = value else { return }
+            guard let message = messages.first(where: { $0.id == key }),
+                  let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first,
+                  file.fileName == "pg-part-\(part.bucket)-\(part.revision).bin",
+                  file.size == Int64(part.size) else { finish(nil); return }
+            self.fetchDocument(file, token: token) { [weak self] bytes in
+                guard let self, let bytes else { finish(nil); return }
+                self.worker.async {
+                    guard let snapshot = part.read(bytes) else {
+                        DispatchQueue.main.async { finish(nil) }
+                        return
+                    }
+                    if let cache { try? bytes.write(to: cache, options: .atomic) }
+                    let model = PGRanker(snapshot)
+                    DispatchQueue.main.async { finish(model) }
+                }
+            }
+        }, error: { _ in finish(nil) }))
+    }
+
+    private func rememberFeatures(_ model: PGRanker) {
+        var changed = false
+        for id in Array(history.events.keys) where history.events[id]?.features == nil {
+            if let i = model.snapshot.byTikTokId[id] {
+                let row = model.snapshot.rows[i]
+                history.events[id]?.features = model.weights(id)
+                history.events[id]?.author = row.author
+                history.events[id]?.photo = row.photo
+                changed = true
+            }
+        }
+        if changed { persist() }
+    }
+
+    private func loadLegacy(_ done: @escaping () -> Void) {
         cancel()
         let token = generation
         let current = ranker?.snapshot.revision ?? 0
@@ -351,17 +666,23 @@ final class PGRecommendations: PGInterestModel {
     }
 
     private func select(_ peer: EnginePeer.Id, _ done: @escaping ([PGTelegramWindow.Bound]) -> Void) {
+        guard !exhausted else { done([]); return }
         guard let model = ranker else { fallback = true; done([]); return }
         let token = generation, history = self.history, recent = previous, blocked = reserved, language = self.language
         let includeSeen = self.includeSeen
+        let minDay = activeDirectory?.header.minimumDay(now: Date().timeIntervalSince1970) ?? 0
         worker.async { [weak self] in
             let now = Date().timeIntervalSince1970
-            let picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, includeSeen: includeSeen)
+            let picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, includeSeen: includeSeen, minDay: minDay)
             let ids = picks.map { $0.id }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
                 guard !ids.isEmpty else {
-                    if self.order.isEmpty && self.misses > 0 { self.fallback = true }
+                    if !self.pendingParts.isEmpty {
+                        self.loadPart { [weak self] in self?.select(peer, done) }
+                        return
+                    }
+                    if self.activeDirectory == nil && self.order.isEmpty && self.misses > 0 { self.fallback = true }
                     else { self.exhausted = true }
                     done([])
                     return
@@ -370,16 +691,24 @@ final class PGRecommendations: PGInterestModel {
                     guard let self, self.generation == token else { return }
                     self.cancel()
                     guard case let .ready(rows, _) = result else {
-                        self.fallback = true
+                        if self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
+                        else { self.fallback = true }
                         done([])
                         return
                     }
-                    for pick in picks { self.reasons[pick.id] = pick.reason }
+                    for pick in picks { self.reasons[pick.id] = pick }
+                    for bound in rows {
+                        self.served[bound.row.tiktokId] = bound.row
+                        self.servedWeights[bound.row.tiktokId] = model.weights(bound.row.tiktokId)
+                    }
                     self.reserved.formUnion(ids)
                     self.previous = Array((self.previous + rows.map { $0.row.tiktokId }).suffix(9))
                     self.order.append(contentsOf: rows.map { $0.row.mid })
                     self.misses = rows.isEmpty ? self.misses + 1 : 0
-                    if self.misses >= 3 { self.fallback = true }
+                    if self.misses >= 3 {
+                        if self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
+                        else { self.fallback = true }
+                    }
                     done(rows)
                 }
                 let timer = DispatchWorkItem { finish(.unavailable) }

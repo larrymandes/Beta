@@ -26,6 +26,7 @@ public struct PawlyGramClipsSettings: Equatable {
     public var includeSeen = false
     public var scrub = false
     public var preferHD = false
+    public var fitVideo = false
     public var doubleTap = true
     public var haptics = true
     public var startMuted = false
@@ -78,7 +79,7 @@ public struct PawlyGramClipsSettings: Equatable {
 
 private enum ClipsOption: String, CaseIterable {
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
-    case prepareReply, friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
+    case prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
@@ -94,6 +95,7 @@ private enum ClipsOption: String, CaseIterable {
         case .seen: return \.includeSeen
         case .scrub: return \.scrub
         case .hd: return \.preferHD
+        case .fitVideo: return \.fitVideo
         case .doubleTap: return \.doubleTap
         case .haptics: return \.haptics
         case .mute: return \.startMuted
@@ -239,6 +241,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
         row(0, .footer(ru ? "Просмотры и реакции в «Для вас» влияют на следующие подборки. Профиль хранится на этом устройстве отдельно для каждого аккаунта." : "Views and reactions in For You shape upcoming clips. Your profile is stored on this device for each account."))
         row(1, .header(ru ? "Мои интересы" : "My interests"))
+        row(1, .action(ru ? "Статистика и веса тем" : "Stats and topic weights", key, "rank.stats"))
         row(1, .action(ru ? "Из репостов TikTok" : "From TikTok reposts", key, "rank.reposts"))
         row(1, .action(ru ? "Импорт из файла" : "Import from file", key, "rank.import"))
         row(1, .action(ru ? "Экспорт в файл" : "Export to file", key, "rank.export"))
@@ -260,8 +263,9 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         }
     case .playback:
         toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
-        toggle(0, .hd, ru ? "Высокое качество" : "High quality")
-        row(0, .footer(ru ? "Если у ролика есть версия в HD, она может расходовать больше трафика." : "When available, HD playback may use more data."))
+        toggle(0, .fitVideo, ru ? "Видео целиком" : "Fit entire video")
+        toggle(0, .hd, ru ? "Лучшее качество (HD)" : "Best quality (HD)")
+        row(0, .footer(ru ? "«Видео целиком» сохраняет края кадра и оставляет тёмные поля. HD выбирает лучшее доступное разрешение и может расходовать больше трафика." : "Fit keeps the entire frame visible with dark margins. HD prefers the highest available resolution and may use more data."))
         row(1, .header(ru ? "Управление" : "Controls"))
         toggle(1, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
         toggle(1, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
@@ -398,9 +402,9 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
         (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history"]),
-        (.recommendations, ["рекомендации", "репосты", "импорт", "экспорт", "reposts", "recommendations", "export", "import"]),
+        (.recommendations, ["рекомендации", "статистика", "баллы", "темы", "stats", "репосты", "импорт", "экспорт", "reposts", "recommendations", "export", "import"]),
         (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
-        (.playback, ["звук", "жесты", "качество", "перемотка", "HD", "playback", "quality", "mute", "seek"]),
+        (.playback, ["звук", "видео целиком", "размер", "fit video", "жесты", "качество", "перемотка", "HD", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
         (.period, ["период", "дни", "days", "time range"]),
