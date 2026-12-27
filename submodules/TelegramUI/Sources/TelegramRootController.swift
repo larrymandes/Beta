@@ -272,9 +272,11 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
                 subject: .message(id: .id(message.id), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: reply)
             ))
         }
-        clipsController.shareLink = { [weak self, weak clipsController] url in
+        clipsController.shareLink = { [weak self, weak clipsController] url, sent in
             guard let self, let clipsController else { return }
-            let params = ShareControllerParams(subject: .url(url.absoluteString))
+            let params = ShareControllerParams(subject: .url(url.absoluteString), completed: { peers in
+                if !peers.isEmpty { sent() }
+            })
             let screen = self.context.sharedContext.makeShareScreen(context: self.context, params: params)
             clipsController.present(screen, in: .window(.root))
         }

@@ -127,6 +127,15 @@ final class PawlyGramClipsFeed {
     private var state: SearchMessagesState?
     private var posts: [Int32: ClipPost] = [:]
     private var order = PawlyGramClipOrder()
+    let recommendations: PGRecommendations
+    private(set) var personalize = true
+    private var ranked: Bool { personalize && !shuffle && !friends && !likedOnly }
+    var finishedCatalog: Bool { ranked && recommendations.exhausted && !recommendations.fallback }
+
+    func learningId(_ clip: PawlyGramClip) -> UInt64? {
+        guard ranked, clip.friendKey == nil, clip.channelId != nil, clip.source != standalone else { return nil }
+        return UInt64(clip.id)
+    }
     private(set) var shuffle = false
     private var lookAhead = 7
     private var exhausted = false
@@ -165,6 +174,7 @@ final class PawlyGramClipsFeed {
         guard preferences.preload, preferences.startupPreload, preferences.videoCacheMB > 0 else { return }
         warmingStartup = true
         shuffle = preferences.shuffle
+        personalize = preferences.recommendations
         hd = preferences.preferHD
         limit = 2
         pump()
@@ -341,6 +351,7 @@ final class PawlyGramClipsFeed {
     init(context: AccountContext) {
         self.context = context
         hearts = ClipHeartWriter(context: context)
+        recommendations = PGRecommendations(context: context)
         let key = "PawlyGram.Clips.local." + String(describing: context.account.id)
         localKey = key
         localLikes = UserDefaults.standard.stringArray(forKey: key) ?? []
@@ -393,16 +404,20 @@ final class PawlyGramClipsFeed {
         changed?()
     }
 
-    func configure(shuffle: Bool, preload: Bool, index: Int) {
+    func configure(shuffle: Bool, personalize: Bool, preload: Bool, index: Int) {
+        self.personalize = personalize
         warmingStartup = false
         self.shuffle = shuffle
         lookAhead = preload ? 7 : 2
         limit = index + lookAhead
     }
 
-    func reset(liked: Bool, link: URL? = nil, reload: Bool = false, friends: Bool = false) {
+    func reset(liked: Bool, link: URL? = nil, reload: Bool = false, friends: Bool = false, repeatSeen: Bool = false) {
         warmingStartup = false
         self.friends = friends
+        recommendations.reset()
+        recommendations.includeSeen = repeatSeen
+        if !liked && !friends { recommendations.reloadNeeded = false }
         friendRows.removeAll()
         friendMessages.removeAll()
         friendState = nil
@@ -446,7 +461,8 @@ final class PawlyGramClipsFeed {
     }
 
     private func readPage() {
-        guard !reading, !exhausted else { return }
+        let useIndex = ranked && !recommendations.fallback
+        guard !reading, useIndex ? !recommendations.exhausted : !exhausted else { return }
         reading = true
         let token = generation
         guard let peerId else {
@@ -454,10 +470,27 @@ final class PawlyGramClipsFeed {
             |> deliverOnMainQueue).start(next: { [weak self] value in
                 guard let self, self.generation == token, case let .result(peer) = value else { return }
                 self.reading = false
-                self.peerId = peer?.id
-                if peer == nil { self.exhausted = true; self.failed = true }
+                if let resolved = peer?.id, resolved.namespace == Namespaces.Peer.CloudChannel,
+                   resolved.id._internalGetInt64Value() == PGChannels.source {
+                    self.peerId = resolved
+                } else {
+                    self.exhausted = true
+                    self.failed = true
+                    self.failures = 5
+                }
                 self.pump()
             }))
+            return
+        }
+        if useIndex {
+            recommendations.next(peer: peerId) { [weak self] rows in
+                guard let self, self.generation == token else { return }
+                self.reading = false
+                for item in rows where !self.hearts.busy(item.message.id) {
+                    self.posts[item.row.mid] = ClipPost(message: item.message, url: item.link)
+                }
+                self.pump()
+            }
             return
         }
         if likedOnly { pageBudget -= 1 }
@@ -491,7 +524,7 @@ final class PawlyGramClipsFeed {
 
     private func locate(_ link: URL, clip: PawlyGramClip) {
         guard match == nil, let peerId else { return }
-        if let id = order.recent.first(where: { key in
+        if let id = (recommendations.order + order.recent).first(where: { key in
             guard let post = posts[key] else { return false }
             return matches(post, clip: clip, link: link)
         }) {
@@ -531,13 +564,25 @@ final class PawlyGramClipsFeed {
 
     // Only publish a contiguous prefix. A fast response for an older post
     // must not move the item currently under the user's finger.
+    private var orderedIds: [Int32] {
+        let usual = order.ids(shuffle: shuffle, likedOnly: likedOnly)
+        guard ranked else { return usual }
+        if !recommendations.fallback { return recommendations.order }
+        let prefix = Set(recommendations.order)
+        return recommendations.order + usual.filter { key in
+            guard !prefix.contains(key) else { return false }
+            if let raw = posts[key]?.linkedId, let id = UInt64(raw), recommendations.history.events[id]?.mark == -1 { return false }
+            return true
+        }
+    }
+
     private func pump() {
         var queue: [(Int32?, URL, String?)] = []
         if let standalone {
             if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
             queue.append((match, standalone, nil))
         }
-        let mixing = shuffle && !likedOnly
+        let mixing = (shuffle || ranked) && !likedOnly
         var seenIds = Set<String>()
         var seenLinks = Set<URL>()
         if mixing, let standalone {
@@ -550,7 +595,7 @@ final class PawlyGramClipsFeed {
                 if queue.count >= limit { break }
             }
         }
-        for id in order.ids(shuffle: shuffle, likedOnly: likedOnly) {
+        for id in orderedIds {
             if friends { break }
             guard let post = posts[id], !likedOnly || post.liked else { continue }
             if !skipped.contains(post.url) {
@@ -565,7 +610,7 @@ final class PawlyGramClipsFeed {
         }
         if queue.count < limit && failures < 5 {
             if friends { readFriends() }
-            else if !exhausted && (!likedOnly || pageBudget > 0) { readPage() }
+            else if !likedOnly || pageBudget > 0 { readPage() }
         }
         var result: [PawlyGramClip] = []
         var blocked = false
@@ -684,12 +729,16 @@ final class PawlyGramClipsFeed {
             return
         }
         let desired = !post.liked
+        let learn = learningId(clip)
         posts[id.id]?.liked = desired
         hearts.set(desired, id: id) { [weak self] result in
             guard let self else { return }
             let actual = result?.liked ?? post.confirmed
             self.posts[id.id]?.liked = actual
             self.posts[id.id]?.confirmed = actual
+            if let learn, result != nil && actual == desired {
+                self.recommendations.record(learn) { $0.liked = actual }
+            }
             self.pump()
             if actual != desired || result == nil { self.reactionFailed?() }
         }

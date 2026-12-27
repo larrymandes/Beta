@@ -139,6 +139,52 @@ jobs:
             "$peer"/PeerInfoScreen/Sources/{PeerInfoScreen,PeerInfoScreenSettingsActions,PeerInfoSettingsItems}.swift \
             "$peer"/ProfileScreen/Sources/Settings/{SettingsActions,SettingsRowViews}.swift
           xcrun swiftc -typecheck -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPlayer.swift" "$src/PawlyGramClipResource.swift" "submodules/Display/Source/PawlyGramClipCovers.swift"
+          # Validate the actual iPhone importer and cross-language PGC2 contract before the Bazel build.
+          xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsImport.swift"
+          cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" > "$RUNNER_TEMP/rank.swift"
+          cat >> "$RUNNER_TEMP/rank.swift" <<'SWIFT'
+          let pgData = Data(base64Encoded: "UEdDMgIAOABlAAAAAAAAAEnSx14BAAAAEAAAAN0AAAC2cYGws/ynOYDzCiZoKYqFEUlT4nMhquTYRxXDGl+7eFt7ImlkIjoxLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMxIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn0seyJpZCI6Miwia2luZCI6IlRoZW1lIiwibmFtZSI6IlRvcGljMiIsIm5lZWRzIjpbXSwicGFyZW50cyI6WzFdLCJ0aWVyIjoyfSx7ImlkIjozLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMzIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn1dAQAAAAEAWqxSz05lAgAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoCAAAAAgBarFLPTmUDAAAAAAAAAAIAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgMAAAADAFqsUs9OZQQAAAAAAAAAAwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBAAAAAQAWqxSz05lBQAAAAAAAAAEAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoFAAAABQBarFLPTmUGAAAAAAAAAAUAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgYAAAAGAFqsUs9OZQcAAAAAAAAABgAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBwAAAAcAWqxSz05lAQAAAAAAAAAHAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoIAAAACABarFLPTmUCAAAAAAAAAAgAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgkAAAAJAFqsUs9OZQMAAAAAAAAACQAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKCgAAAAoAWqxSz05lBAAAAAAAAAAKAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoLAAAACwBarFLPTmUFAAAAAAAAAAsAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgwAAAAMAFqsUs9OZQYAAAAAAAAADAAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKDQAAAA0AWqxSz05lBwAAAAAAAAANAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoOAAAADgBarFLPTmUBAAAAAAAAAA4AAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4Sg8AAAAPAFqsUs9OZQIAAAAAAAAADwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKEAAAABAAWqxSz05lAwAAAAAAAAAQAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEo=")!
+          let pgSnapshot = try PGSnapshot.read(pgData, source: PGChannels.source, newerThan: 100)
+          precondition(pgSnapshot.rows.count == 16 && pgSnapshot.rows[1].mid == 2 && pgSnapshot.rows[1].tags == [3])
+          precondition((try? PGSnapshot.read(pgData, source: PGChannels.index, newerThan: 0)) == nil)
+          precondition((try? PGSnapshot.read(pgData, source: PGChannels.source, newerThan: 101)) == nil)
+          var damaged = pgData
+          damaged[damaged.count - 1] ^= 1
+          precondition((try? PGSnapshot.read(damaged, source: PGChannels.source, newerThan: 0)) == nil)
+          let pgModel = PGRanker(pgSnapshot)
+          var pgState = PGHistory()
+          let baseline: UInt64 = 7300000000000000000
+          pgState.record(baseline + 1, at: 100) { $0.liked = true; $0.seen = true }
+          pgState.record(baseline + 2, at: 100) { $0.mark = -1 }
+          precondition((pgModel.learn(pgState, now: 100).long[2] ?? 0) > 0)
+          let pgPage = pgModel.page(history: pgState, reserved: [], previous: [], language: 1, now: 100).map { $0.id }
+          precondition(pgPage.count == 10 && Set(pgPage).count == 10 && pgPage.allSatisfy { $0 > baseline + 2 })
+          let pgRest = pgModel.page(history: pgState, reserved: Set(pgPage), previous: pgPage, language: 1, now: 100)
+          precondition(pgRest.count == 4 && pgRest.allSatisfy { !pgPage.contains($0.id) })
+          pgState.hiddenTags = [1]
+          let afterHide = pgModel.page(history: pgState, reserved: [], previous: [], language: 1, now: 100, includeSeen: true)
+          precondition(afterHide.count == 7 && afterHide.allSatisfy { $0.id % 2 == 0 })
+          var viewingTest = PGViewing()
+          for i in 0...15 {
+              viewingTest.sample(id: 1, time: Double(i), progress: (Double(i),15), slide: 0, count: 0)
+          }
+          precondition(viewingTest.points == 3)
+          let pgTopics = PGTopics.shared!
+          precondition(pgTopics.names.count == 190)
+          var pgReposts = PGRepostSummary()
+          let pgItem: [String: Any] = ["id":"7300000000000000001", "desc":"#fyp#minecraft#5opka"]
+          pgReposts.analyze(pgItem, topics: pgTopics)
+          pgReposts.analyze(pgItem, topics: pgTopics)
+          precondition(pgReposts.count == 1 && pgReposts.interests.topics["101"] != nil && pgReposts.interests.topics["102"] != nil)
+          let pgProfile = try JSONEncoder().encode(pgReposts.interests)
+          let restored = try PGInterests.decode(pgProfile, known: Set(pgTopics.names.keys))
+          precondition(restored.topics == pgReposts.interests.topics)
+          precondition((try? PGInterests.decode(pgProfile, known: [])) == nil)
+          print("PGC2, ranking, visibility, topic import and preference round trip passed")
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/rank.swift"
+
           cp "$src/PawlyGramClipsFeed.swift" "$RUNNER_TEMP/main.swift"
           cat >> "$RUNNER_TEMP/main.swift" <<'SWIFT'
           var clipOrder = PawlyGramClipOrder()
