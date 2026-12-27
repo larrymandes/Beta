@@ -23,12 +23,17 @@ struct PawlyGramClipOrder {
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
     var media: URL
-    private var hd: URL?
+    private var streams: [URL] = []
+    private var mirrors: [URL] = []
     private var original: URL?
     var friendKey: String?
-    func quality(_ high: Bool) -> Self {
+    var playbackRevision = 0
+    func quality(_ high: Bool, excluding: Set<URL> = []) -> Self {
         var copy = self
-        if let original { copy.media = high ? (hd ?? original) : original }
+        guard let original else { return copy }
+        var order = high ? streams : [original] + mirrors + streams
+        if !order.contains(original) { order.append(original) }
+        if let next = order.first(where: { !excluding.contains($0) }) { copy.media = next }
         return copy
     }
 
@@ -50,19 +55,54 @@ struct PawlyGramClip {
         return nil
     }
 
-    private static func higherQuality(_ video: [String: Any]) -> URL? {
+    private static func playableStreams(_ video: [String: Any], original: URL?) -> (all: [URL], mirrors: [URL]) {
         let options = video["bitrateInfo"] as? [[String: Any]] ?? video["bitrate_info"] as? [[String: Any]] ?? []
-        var best = number(video["bitrate"] ?? video["bitRate"])
-        var result: URL?
-        for option in options {
-            let bitrate = number(option["Bitrate"] ?? option["bitRate"] ?? option["bit_rate"] ?? option["bitrate"])
-            let codec = (option["CodecType"] ?? option["codecType"] ?? option["codec_type"]) as? String ?? "h264"
-            guard bitrate > best, ["h264", "avc1", "avc", "h.264"].contains(codec.lowercased()),
-                  let url = progressive(option["PlayAddr"] ?? option["playAddr"] ?? option["play_addr"]) else { continue }
-            best = bitrate
-            result = url
+        func dimension(_ item: [String: Any]) -> Int {
+            let width = number(item["Width"] ?? item["width"])
+            let height = number(item["Height"] ?? item["height"])
+            return min(width, height)
         }
-        return result
+        var candidates: [(Int, Int, [URL])] = []
+        var alternates = [URL]()
+        if let original {
+            candidates.append((dimension(video), number(video["bitrate"] ?? video["bitRate"]), [original]))
+        }
+        for option in options.prefix(32) {
+            let bitrate = number(option["Bitrate"] ?? option["bitRate"] ?? option["bit_rate"] ?? option["bitrate"])
+            let raw = option["PlayAddr"] ?? option["playAddr"] ?? option["play_addr"]
+            let info = raw as? [String: Any] ?? [:]
+            let key = (info["UrlKey"] as? String ?? "").lowercased()
+            let declared = (option["CodecType"] ?? option["codecType"] ?? option["codec_type"]) as? String
+            let codec = declared?.lowercased() ?? (key.contains("bytevc1") ? "hevc" : "h264")
+            let hevc = ["h265", "h.265", "h265_hvc1", "hevc", "hvc1", "bytevc1", "hev1"].contains(codec)
+            guard !key.contains("bytevc2"), !key.contains("av01"),
+                  hevc || ["h264", "avc1", "avc", "h.264"].contains(codec),
+                  let url = progressive(raw) else { continue }
+            var side = dimension(info)
+            if side == 0 { side = dimension(option) }
+            if side == 0, let label = key.split(separator: "_").first(where: { $0.hasSuffix("p") && Int($0.dropLast()) != nil }) {
+                side = Int(label.dropLast()) ?? 0
+            }
+            guard !hevc || side > 0 else { continue }
+            let rawURLs = info["UrlList"] ?? info["urlList"] ?? info["url_list"]
+            let mirrors = (rawURLs as? [String] ?? []).prefix(4).compactMap { progressive($0) }
+            if let original, original == url || mirrors.contains(original) {
+                alternates = mirrors.filter { $0.host != original.host }.prefix(1).map { $0 }
+            }
+            candidates.append((side, bitrate, [url] + mirrors))
+        }
+        candidates.sort { ($0.0, $0.1) > ($1.0, $1.1) }
+        var unique = Set<URL>()
+        // Keep one alternate CDN at the selected resolution before falling back.
+        var result: [URL] = []
+        for candidate in candidates {
+            var hosts = Set<String>()
+            for url in candidate.2 where hosts.count < 2 {
+                guard hosts.insert(url.host ?? "").inserted, unique.insert(url).inserted else { continue }
+                result.append(url)
+            }
+        }
+        return (result, alternates)
     }
 
     // One entry per slide. Never associate a neighbouring slide's motion with a still.
@@ -178,10 +218,14 @@ struct PawlyGramClip {
             self.cover = first
             self.audio = Self.mediaURL(music?["playUrl"]) ?? Self.mediaURL(music?["playUrlV2"])
         } else {
-            guard let video = post["video"] as? [String: Any], let media = Self.progressive(video["playAddr"] ?? video["play_addr"]) ?? Self.higherQuality(video) else { return nil }
+            guard let video = post["video"] as? [String: Any] else { return nil }
+            let primary = Self.progressive(video["playAddr"] ?? video["play_addr"])
+            let choices = Self.playableStreams(video, original: primary)
+            guard let media = primary ?? choices.all.first else { return nil }
             self.photos = []
             self.original = media
-            self.hd = Self.higherQuality(video)
+            self.streams = choices.all
+            self.mirrors = choices.mirrors
             self.media = media
             self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
             self.audio = nil

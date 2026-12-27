@@ -141,6 +141,80 @@ enum PGChannels {
     static let index: Int64 = 5826406322
 }
 
+// The caption is readable before fetching the directory, even when the feed is paused.
+struct PGControl: Codable {
+    static let marker = "PawlyGramManifest\n"
+    let schema: Int
+    let revision: UInt64
+    let source: Int64
+    let enabled: Bool
+    let reason: String
+    let days: Int
+    let version: String
+    let build: Int
+    let sha256: String
+
+    static func parse(_ caption: String) -> Self? {
+        guard caption.hasPrefix(marker), caption.utf8.count <= 4096,
+              let value = try? JSONDecoder().decode(Self.self, from: Data(caption.dropFirst(marker.count).utf8)),
+              value.schema == 3, value.source == PGChannels.source, value.revision > 0,
+              value.sha256.count == 64, value.reason.count <= 180, value.enabled || !value.reason.isEmpty,
+              (0...3650).contains(value.days), value.version.count <= 32, (0...2147483647).contains(value.build) else { return nil }
+        return value
+    }
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func minimumDay(now: Double) -> Int {
+        days == 0 ? 0 : max(0, Int(now / 86400) - days + 1)
+    }
+}
+
+struct PGDirectory: Decodable {
+    struct Part: Decodable {
+        let bucket: Int
+        let mid: Int32
+        let revision: UInt64
+        let size: Int
+        let digest: String
+        let first: Int32
+        let last: Int32
+        let count: Int
+        let day: UInt16
+        let topics: [UInt16]
+
+        func read(_ bytes: Data) -> PGSnapshot? {
+            guard bytes.count == size, PGControl.digest(bytes) == digest,
+                  let catalog = try? PGSnapshot.read(bytes, source: PGChannels.source, newerThan: 0),
+                  catalog.revision == revision, catalog.rows.count == count,
+                  catalog.rows.first?.mid == first, catalog.rows.last?.mid == last,
+                  catalog.rows.map({ $0.day }).max() == day else { return nil }
+            return catalog
+        }
+    }
+    let revision: UInt64
+    let parts: [Part]
+
+    static func read(_ data: Data, control: PGControl, message: Int32) -> Self? {
+        guard control.enabled, data.count <= 4 * 1024 * 1024, PGControl.digest(data) == control.sha256,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.revision == control.revision, value.parts.count <= 12000 else { return nil }
+        var previous = Int.max
+        var seen = Set<Int32>()
+        for item in value.parts {
+            guard item.mid > 0, item.mid < message, seen.insert(item.mid).inserted, item.first > 0, item.last >= item.first,
+                  item.bucket < previous, item.bucket == (Int(item.first) - 1) / 10000,
+                  item.bucket == (Int(item.last) - 1) / 10000, (1...10000).contains(item.count),
+                  (64...PGSnapshot.maxBytes).contains(item.size), item.revision > 0, item.revision <= value.revision,
+                  item.digest.count == 64, item.topics.count <= 16 else { return nil }
+            previous = item.bucket
+        }
+        return value
+    }
+}
+
 // An exported file carries only aggregate topic weights. No peer ids, logs or URLs.
 struct PGInterests: Codable {
     var version = 1
@@ -169,6 +243,21 @@ struct PGHistory: Codable {
         var commented = false
         var shared = false
         var mark = 0
+        // Preserve the evidence after a range has aged out of the active window.
+        var features: [UInt16: Double]?
+        var author: UInt64?
+        var photo: Bool?
+        var slides: Int?
+        var totalSlides: Int?
+        var seconds: Double?
+        mutating func saveSample(_ sample: PGViewing) {
+            seconds = max(seconds ?? 0, sample.seconds)
+            if sample.slideCount > 0 {
+                slides = max(slides ?? 0, sample.slides.count)
+                totalSlides = sample.slideCount
+                photo = true
+            }
+        }
         var points: Double {
             if mark != 0 { return mark > 0 ? 10 : -15 }
             let extra = (liked ? 5 : 0) + (commented ? 3 : 0) + (shared ? 7 : 0)
@@ -176,6 +265,7 @@ struct PGHistory: Codable {
         }
     }
 
+    var adjustments: [UInt16: Double]?
     var imported = PGInterests()
     var importedAt: Double = 0
     var events: [UInt64: Event] = [:]
@@ -301,6 +391,10 @@ final class PGRanker {
         }
     }
 
+    func weights(_ id: UInt64) -> Table? {
+        snapshot.byTikTokId[id].map { features[$0] }
+    }
+
     func hidden(_ id: UInt64, history: PGHistory) -> Bool {
         if history.events[id]?.mark == -1 { return true }
         guard let i = snapshot.byTikTokId[id] else { return false }
@@ -311,12 +405,11 @@ final class PGRanker {
         var long = Table(), recent = Table(), authors = [UInt64: Double]()
         var mass = 0.0, recentMass = 0.0
         for (id, event) in history.events {
-            guard let index = snapshot.byTikTokId[id], event.points != 0 else { continue }
+            guard event.points != 0, let weights = self.weights(id) ?? event.features else { continue }
             let age = max(0, now - event.at) / 86400
             let a = pow(2.0, -age / 21), b = pow(2.0, -age / 1.5)
-            let author = snapshot.rows[index].author
+            let author = snapshot.byTikTokId[id].map { snapshot.rows[$0].author } ?? event.author ?? 0
             if author != 0 { authors[author, default: 0] += event.points * a }
-            let weights = features[index]
             let scale = event.points / max(1.0, weights.values.reduce(0,+))
             mass += max(0, event.points) / 7 * a
             recentMass += max(0, event.points) / 7 * b
@@ -342,14 +435,21 @@ final class PGRanker {
         for (key, weight) in history.imported.topics {
             if let tag = UInt16(key), tags[tag] != nil { long[tag, default: 0] += weight * decay }
         }
+        for (tag, adjustment) in history.adjustments ?? [:] where adjustment.isFinite {
+            long[tag, default: 0] += min(12, max(-12, adjustment))
+        }
         return (long, recent, authors)
     }
 
     struct Pick {
         let id: UInt64
         let reason: Int
+        let topic: UInt16?
+        let weight: Double
+        let authorWeight: Double
+        let languageMatch: Bool
     }
-    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, includeSeen: Bool = false) -> [Pick] {
+    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, includeSeen: Bool = false, minDay: Int = 0) -> [Pick] {
         let model = learn(history, now: now)
         var near = Table()
         for (tag, w) in model.long {
@@ -357,7 +457,7 @@ final class PGRanker {
         }
         var pools = Array(repeating: [(Double, Int)](), count: 5)
         for (i, row) in snapshot.rows.enumerated() {
-            if reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
+            if Int(row.day) < minDay || reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
             if let event = history.events[row.tiktokId], event.mark < 0 || (event.seen && !includeSeen) { continue }
             let weights = features[i]
             if !history.hiddenTags.isDisjoint(with: weights.keys) { continue }
@@ -373,8 +473,11 @@ final class PGRanker {
             let a = affinity(model.long), b = affinity(model.recent)
             let neighbor = related[i].map { near[$0] ?? 0 }.max() ?? 0
             let age = now - Double(row.created)
+            let channelAge = max(0, now / 86400 - Double(row.day))
+            let arrival = pow(2.0, -channelAge / 7.0)
             let fresh = row.created == 0 ? 0.0 : pow(2.0, -max(0, age) / 2592000)
             var bias = 0.12 * Double(row.popularity) / 255.0 + Double.random(in: 0..<0.22)
+            bias += 0.15 * arrival
             if row.language == language { bias += 0.08 }
             bias += 0.17 * tanh((model.authors[row.author] ?? 0) / 5)
             pools[0].append((bias + a + 0.15 * b + 0.07 * fresh, i))
@@ -417,7 +520,12 @@ final class PGRanker {
             guard let i = pick else { break }
             selected.insert(i)
             trail.append(i)
-            output.append(Pick(id: snapshot.rows[i].tiktokId, reason: reason))
+            let row = snapshot.rows[i]
+            let table = reason == 1 ? model.recent : model.long
+            let signals = features[i].map { ($0.key, $0.value * (table[$0.key] ?? 0)) }
+            let best = signals.max { $0.1 < $1.1 }
+            output.append(Pick(id: row.tiktokId, reason: reason, topic: best?.0, weight: best?.1 ?? 0,
+                               authorWeight: model.authors[row.author] ?? 0, languageMatch: row.language == language))
         }
         return output
     }

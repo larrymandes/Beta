@@ -111,6 +111,7 @@ final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
     private let source: URL
     private var tasks: [ObjectIdentifier: URLSessionDataTask] = [:]
     private var length: Int64?
+    var initialRequestFailed: (() -> Void)?
 
     init(session: URLSession, source: URL) {
         self.session = session
@@ -177,6 +178,9 @@ final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
                       !request.isCancelled, !request.isFinished else { return }
                 guard let (bytes, size) = PawlyGramVideoCache.validated(bytes, response: response, start: start, end: rangeEnd) else {
                     request.finishLoading(with: error ?? URLError(.badServerResponse))
+                    if self.length == nil && (error as? URLError)?.code != .cancelled {
+                        self.initialRequestFailed?()
+                    }
                     return
                 }
                 cache.insert(self.source, start: start, bytes: bytes, total: size, generation: token)

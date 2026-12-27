@@ -117,6 +117,52 @@ private struct ClipPost {
 final class PawlyGramClipsFeed {
     private let context: AccountContext
     let details = URLSession(configuration: .ephemeral)
+    private var waitingForControl = false
+    private var wantsFeed = false
+    private var previewQueue: [String] = []
+    private var knownRevision: UInt64?
+    var disabledReason: String? { recommendations.monitor.reason }
+    var permitted: Bool { recommendations.monitor.allowed && !waitingForControl }
+    var stopped: (() -> Void)?
+
+    func checkControl(force: Bool = false) {
+        recommendations.monitor.check(force: force)
+    }
+
+    private func controlChanged() {
+        let revision = recommendations.monitor.directory?.header.revision
+        let resume = waitingForControl || (revision != nil && revision != knownRevision)
+        knownRevision = revision
+        waitingForControl = false
+        if !permitted {
+            generation += 1
+            coverGeneration += 1
+            recommendations.reset()
+            page.set(nil)
+            latest.set(nil)
+            lookup.set(nil)
+            stopWarmup()
+            for task in tasks.values { task.cancel() }
+            for task in previewTasks.values { task.cancel() }
+            previewTasks.removeAll()
+            tasks.removeAll()
+            resolved.removeAll()
+            items.removeAll()
+            loading = false
+            reading = false
+            failed = disabledReason == nil
+            stopped?()
+            changed?()
+        } else {
+            if wantsFeed && (resume || items.isEmpty) {
+                failed = false
+                pump()
+            }
+            for key in previewQueue { requestPreview(key) }
+        }
+        previewQueue.removeAll()
+    }
+
     private let page = MetaDisposable()
     private let latest = MetaDisposable()
     let hearts: ClipHeartWriter
@@ -220,7 +266,8 @@ final class PawlyGramClipsFeed {
     }
     private var pageBudget = 4
     private var hd = false
-    private var downgraded = Set<String>()
+    private var rejected = [String: Set<URL>]()
+    private var refreshed = Set<String>()
     private(set) var friends = false
     private var libraryKey: String { PawlyGramClipsSettings.storage(context) }
     var hasOlder: Bool { (friends || likedOnly) && pageBudget == 0 && !(friends ? friendEnd : exhausted) }
@@ -324,18 +371,27 @@ final class PawlyGramClipsFeed {
     }
 
     func preferHighQuality(_ value: Bool) {
-        if value != hd { downgraded.removeAll() }
+        if value != hd { rejected.removeAll(); refreshed.removeAll() }
         hd = value
     }
 
-    func retry(_ clip: PawlyGramClip) {
+    func retry(_ clip: PawlyGramClip, automatic: Bool = false) {
+        guard permitted else { return }
         let url = clip.source ?? clip.link
-        if clip.quality(false).media != clip.media {
-            downgraded.insert(clip.id)
-            pump()
-            return
-        }
         guard tasks[url] == nil else { return }
+        if automatic {
+            var bad = rejected[clip.id] ?? []
+            guard bad.insert(clip.media).inserted else { return }
+            rejected[clip.id] = bad
+            if !refreshed.contains(clip.id), bad.count < 4, !bad.contains(clip.quality(hd, excluding: bad).media) {
+                pump()
+                return
+            }
+            guard refreshed.insert(clip.id).inserted else { return }
+        } else {
+            rejected[clip.id] = nil
+            refreshed.remove(clip.id)
+        }
         failures = 0
         skipped.remove(url)
         // Keep the failed slot in place while refreshing its expiring address.
@@ -359,12 +415,20 @@ final class PawlyGramClipsFeed {
         localKey = key
         localLikes = UserDefaults.standard.stringArray(forKey: key) ?? []
         aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
-        PawlyGramClipCovers.request = { [weak self] key in
-            guard let self, let url = PawlyGramClip.postURL(key), self.previewTasks[url] == nil,
-                  self.previewTasks.count < 4, PawlyGramClipCovers.image(for: key) == nil else { return }
-            if let clip = self.resolved[url]?.1 { self.loadCover(clip, for: url) }
-            else { self.resolve(url, preview: true) }
+        recommendations.monitor.changed = { [weak self] in self?.controlChanged() }
+        PawlyGramClipCovers.request = { [weak self] key in self?.requestPreview(key) }
+    }
+
+    private func requestPreview(_ key: String) {
+        guard let url = PawlyGramClip.postURL(key), previewTasks[url] == nil,
+              previewTasks.count < 4, PawlyGramClipCovers.image(for: key) == nil else { return }
+        guard permitted else {
+            if previewQueue.count < 4 && !previewQueue.contains(key) { previewQueue.append(key) }
+            checkControl()
+            return
         }
+        if let clip = resolved[url]?.1 { loadCover(clip, for: url) }
+        else { resolve(url, preview: true) }
     }
 
     private func loadCover(_ clip: PawlyGramClip, for url: URL) {
@@ -446,6 +510,12 @@ final class PawlyGramClipsFeed {
         items.removeAll()
         limit = lookAhead
         failed = false
+        if reload {
+            rejected.removeAll()
+            refreshed.removeAll()
+            waitingForControl = true
+            checkControl(force: true)
+        }
         if reload && !friends {
             state = nil
             exhausted = false
@@ -464,6 +534,7 @@ final class PawlyGramClipsFeed {
     }
 
     private func readPage() {
+        if ranked && !reading { recommendations.useLatestForNextPage() }
         let useIndex = ranked && !recommendations.fallback
         guard !reading, useIndex ? !recommendations.exhausted : !exhausted else { return }
         reading = true
@@ -489,6 +560,7 @@ final class PawlyGramClipsFeed {
             recommendations.next(peer: peerId) { [weak self] rows in
                 guard let self, self.generation == token else { return }
                 self.reading = false
+                if self.recommendations.catalogFailed { self.failed = true }
                 for item in rows where !self.hearts.busy(item.message.id) {
                     self.posts[item.row.mid] = ClipPost(message: item.message, url: item.link)
                 }
@@ -580,6 +652,15 @@ final class PawlyGramClipsFeed {
     }
 
     private func pump() {
+        wantsFeed = true
+        if !permitted {
+            checkControl()
+            waitingForControl = recommendations.monitor.checking
+            loading = waitingForControl && disabledReason == nil
+            failed = !loading && disabledReason == nil
+            changed?()
+            return
+        }
         var queue: [(Int32?, URL, String?)] = []
         if let standalone {
             if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
@@ -620,7 +701,7 @@ final class PawlyGramClipsFeed {
         for (id, url, friend) in queue.prefix(limit) {
             if var clip = resolved[url]?.1 {
                 if !blocked {
-                    clip = clip.quality(hd && !downgraded.contains(clip.id))
+                    clip = clip.quality(hd, excluding: rejected[clip.id] ?? [])
                     clip.friendKey = friend
                     clip.channelId = id
                     if friend != nil {
@@ -671,7 +752,7 @@ final class PawlyGramClipsFeed {
     private func fetch(_ url: URL, canonical: URL, preview: Bool) {
         let path = canonical.path.replacingOccurrences(of: "/photo/", with: "/video/")
         guard let endpoint = URL(string: "https://www.tiktok.com" + path + "?lang=ru-RU&region=US") else { return }
-        var request = URLRequest(url: endpoint, timeoutInterval: 12)
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
         let token = preview ? coverGeneration : generation
         let task = details.dataTask(with: request) { [weak self] data, response, _ in
@@ -698,7 +779,10 @@ final class PawlyGramClipsFeed {
             return
         }
         tasks[url] = nil
-        if let clip {
+        if var clip {
+            if let prior = resolved[url]?.1, prior.id == clip.id {
+                clip.playbackRevision = prior.playbackRevision &+ 1
+            }
             failures = 0
             resolved[url] = (Date(), clip)
             resolved[clip.link] = (Date(), clip)
@@ -713,7 +797,7 @@ final class PawlyGramClipsFeed {
     }
 
     func refreshPost(_ clip: PawlyGramClip) {
-        guard let id = messageId(clip), !hearts.busy(id) else { return }
+        guard permitted, let id = messageId(clip), !hearts.busy(id) else { return }
         latest.set((context.engine.messages.getVerifiedClipMessages([id])
         |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, !self.hearts.busy(id), case let .result(messages) = value,
@@ -724,6 +808,7 @@ final class PawlyGramClipsFeed {
     }
 
     func toggle(_ clip: PawlyGramClip) {
+        guard permitted else { return }
         guard let id = messageId(clip), let post = posts[id.id] else {
             if localLikes.contains(clip.id) { localLikes.removeAll { $0 == clip.id } }
             else { localLikes = Array(([clip.id] + localLikes).prefix(2000)) }
