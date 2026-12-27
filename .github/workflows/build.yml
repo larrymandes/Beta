@@ -100,6 +100,30 @@ jobs:
           echo "cache_prefix=pawlygram-v3-bazel-$RUNNER_OS-$RUNNER_ARCH-$xcode_build" >> "$GITHUB_OUTPUT"
           echo "cache_config=${{ hashFiles('versions.json', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc') }}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure Metal compiler is available
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          probe="$RUNNER_TEMP/pawlygram-metal-probe.metal"
+          output="$RUNNER_TEMP/pawlygram-metal-probe.air"
+          cat > "$probe" <<'METAL'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void pawlygram_probe(device uint *out [[buffer(0)]],
+                                      uint id [[thread_position_in_grid]]) {
+              out[id] = 0;
+          }
+          METAL
+          if ! xcrun --sdk iphoneos metal -c "$probe" -o "$output"; then
+            echo "Installing the Metal Toolchain for the selected Xcode"
+            xcodebuild -downloadComponent metalToolchain
+            xcrun --kill-cache
+            xcrun --sdk iphoneos metal -c "$probe" -o "$output"
+          fi
+          test -s "$output"
+          echo "Metal compiler successfully produced an iOS AIR file."
+
       - name: Check Clips sources, metadata and video cache
         run: |
           set -euo pipefail
