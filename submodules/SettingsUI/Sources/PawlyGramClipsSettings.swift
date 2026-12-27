@@ -118,6 +118,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case toggle(ClipsOption, String, Bool)
         case action(String, String, String)
         case choose(String, String, String)
+        case check(String, String, Bool)
         case footer(String)
     }
 
@@ -132,6 +133,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case .footer: return "footer.\(section)"
         case let .toggle(option, _, _): return "switch." + option.rawValue
         case let .action(_, _, command): return "action." + command
+        case let .check(_, command, _): return "check." + command
         case let .choose(_, _, command): return "choice.\(section)." + command
         }
     }
@@ -144,9 +146,12 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
         case let .toggle(option, title, enabled):
             let update = (arguments as! ClipsSettingsActions).update
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, sectionId: section, style: .blocks, updated: { value in
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, maximumNumberOfLines: 0, sectionId: section, style: .blocks, updated: { value in
                 update(option, value)
             })
+        case let .check(title, command, selected):
+            let choose = (arguments as! ClipsSettingsActions).choose
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .right, checked: selected, zeroSeparatorInsets: false, sectionId: section, action: { choose(command) })
         case let .choose(title, label, command):
             let choose = (arguments as! ClipsSettingsActions).choose
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
@@ -160,139 +165,234 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
     }
 }
 
-public func pawlyGramClipsSettingsController(context: AccountContext) -> ViewController {
-    var current = PawlyGramClipsSettings(context: context)
-    let changes = ValuePromise(current, ignoreRepeated: true)
-    var push: ((ViewController) -> Void)?
+private enum ClipsPage: String {
+    case main, feed, playback, friends, sources, storage, period, limit
+
+    func title(_ ru: Bool) -> String {
+        switch self {
+        case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
+        case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
+        case .playback: return ru ? "Воспроизведение" : "Playback"
+        case .friends: return ru ? "Друзья" : "Friends"
+        case .sources: return ru ? "Источники" : "Sources"
+        case .storage: return ru ? "Данные и кэш" : "Data and cache"
+        case .period: return ru ? "Период" : "Time range"
+        case .limit: return ru ? "Лимит видеокэша" : "Video cache limit"
+        }
+    }
+
+    func valueTitle(_ value: Int, ru: Bool) -> String {
+        if self == .limit { return value == 0 ? (ru ? "Выкл." : "Off") : "\(value) " + (ru ? "МБ" : "MB") }
+        switch value {
+        case 0: return ru ? "Всё время" : "All time"
+        case 1: return ru ? "24 часа" : "24 hours"
+        default: return ru ? "\(value) дней" : "\(value) days"
+        }
+    }
+}
+
+private final class ClipsPreferences {
+    let context: AccountContext
+    var current: PawlyGramClipsSettings
+    let changes: ValuePromise<PawlyGramClipsSettings>
+
+    init(_ context: AccountContext) {
+        self.context = context
+        let initial = PawlyGramClipsSettings(context: context)
+        current = initial
+        changes = ValuePromise(initial, ignoreRepeated: true)
+    }
+
     func commit() {
         current.save(context: context)
         changes.set(current)
         NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: PawlyGramClipsSettings.storage(context), userInfo: ["command": "preferences"])
     }
-    func optionTitle(_ value: Int, cache: Bool, ru: Bool) -> String {
-        if cache { return value == 0 ? (ru ? "Выкл." : "Off") : "\(value) " + (ru ? "МБ" : "MB") }
-        switch value {
-        case 0: return ru ? "За всё время" : "All time"
-        case 1: return ru ? "За сутки" : "Last 24 hours"
-        default: return ru ? "За \(value) дней" : "Last \(value) days"
+}
+
+private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key: String, ru: Bool) -> [ClipsSettingsEntry] {
+    var entries: [ClipsSettingsEntry] = []
+    func row(_ section: Int32, _ content: ClipsSettingsEntry.Content) {
+        entries.append(ClipsSettingsEntry(order: entries.count, section: section, content: content))
+    }
+    func link(_ section: Int32, _ destination: ClipsPage, _ label: String = "") {
+        row(section, .choose(destination.title(ru), label, destination.rawValue))
+    }
+    func toggle(_ section: Int32, _ option: ClipsOption, _ title: String) {
+        row(section, .toggle(option, title, settings[keyPath: option.path]))
+    }
+    switch page {
+    case .main:
+        link(0, .feed)
+        link(0, .playback)
+        link(0, .friends, settings.showFriends ? "" : (ru ? "Выкл." : "Off"))
+        link(0, .storage)
+        row(1, .header(ru ? "История" : "History"))
+        toggle(1, .history, ru ? "Сохранять историю" : "Save history")
+        row(1, .action(ru ? "История просмотров" : "Watch history", key, "history"))
+    case .feed:
+        toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
+        row(0, .footer(ru ? "Чтобы перемешать ленту заново, нажмите «Для вас» ещё раз." : "Tap For You again to reshuffle the feed."))
+        row(1, .header(ru ? "На экране" : "On screen"))
+        toggle(1, .likes, ru ? "Лайки" : "Likes")
+        toggle(1, .comments, ru ? "Комментарии" : "Comments")
+        toggle(1, .counts, ru ? "Счётчики" : "Counts")
+        row(1, .footer(ru ? "Вместе с лайками скрывается вкладка «Нравится». Ваши реакции сохраняются." : "Hiding likes also hides the Liked tab. Your reactions are kept."))
+        if settings.showComments {
+            row(2, .header(ru ? "Комментарии" : "Comments"))
+            toggle(2, .popular, ru ? "Сначала популярные" : "Most liked first")
+            row(2, .footer(ru ? "Выключите, чтобы видеть новые комментарии первыми." : "Turn off to see the newest comments first."))
+        }
+    case .playback:
+        toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
+        toggle(0, .hd, ru ? "Высокое качество" : "High quality")
+        row(0, .footer(ru ? "Если у ролика есть версия в HD, она может расходовать больше трафика." : "When available, HD playback may use more data."))
+        row(1, .header(ru ? "Управление" : "Controls"))
+        toggle(1, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
+        toggle(1, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
+        toggle(1, .doubleTap, ru ? "Двойной тап для лайка" : "Double tap to like")
+        toggle(1, .haptics, ru ? "Тактильный отклик" : "Haptic feedback")
+        row(1, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Чтобы приблизить видео или фото, разведите два пальца." : "Hold above the buttons on the right to speed up. Spread two fingers to zoom in on a video or photo."))
+    case .friends:
+        toggle(0, .friends, ru ? "Вкладка «Друзья»" : "Show Friends tab")
+        link(0, .sources)
+        link(0, .period, ClipsPage.period.valueTitle(settings.friendDays, ru: ru))
+        toggle(0, .seen, ru ? "Просмотренные" : "Include watched")
+        row(0, .footer(ru ? "В ленту попадают ссылки на TikTok, которые вам прислали в выбранных чатах за этот период." : "Friends includes TikTok links received from the selected chats during this period."))
+        toggle(1, .prepareReply, ru ? "Начинать ответ" : "Start a reply")
+        row(1, .footer(ru ? "При переходе к сообщению с клипом сразу откроется поле ответа." : "Opening the original message prepares a reply to it."))
+        row(2, .action(ru ? "Сбросить просмотры" : "Reset watched clips", key, "reset"))
+        row(2, .footer(ru ? "Только для вкладки «Друзья»." : "Only affects the Friends tab."))
+    case .sources:
+        toggle(0, .selectedOnly, ru ? "Только избранные" : "Favorites only")
+        if !settings.selectedOnly {
+            toggle(0, .privateClips, ru ? "Личные чаты" : "Private chats")
+            toggle(0, .groups, ru ? "Группы" : "Groups")
+            toggle(0, .channels, ru ? "Каналы" : "Channels")
+            toggle(0, .bots, ru ? "Боты" : "Bots")
+        }
+        row(0, .footer(ru ? "Избранные учитываются независимо от типа чата. Исключения также скрывают сообщения выбранных авторов в группах." : "Favorites are included regardless of chat type. Exceptions also hide selected authors in groups."))
+        row(1, .header(ru ? "Избранные" : "Favorites"))
+        row(1, .choose(ru ? "Добавить чат" : "Add chat", String(settings.selectedChats.count), "add"))
+        for (id, name) in settings.selectedChats.sorted(by: { $0.value < $1.value }) { row(1, .choose(name, "", id)) }
+        row(2, .header(ru ? "Исключения" : "Exceptions"))
+        row(2, .choose(ru ? "Исключить чат" : "Exclude chat", String(settings.excludedChats.count), "exclude"))
+        for (id, name) in settings.excludedChats.sorted(by: { $0.value < $1.value }) { row(2, .choose(name, "", id)) }
+    case .storage:
+        link(0, .limit, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
+        toggle(0, .smallCache, ru ? "Меньше кэша фото" : "Smaller photo cache")
+        row(0, .action(ru ? "Размер и очистка кэша" : "View and clear cache", key, "cache"))
+        row(1, .header(ru ? "Загрузка" : "Loading"))
+        toggle(1, .preload, ru ? "Предзагрузка" : "Preload clips")
+        if settings.preload && settings.videoCacheMB > 0 {
+            toggle(1, .startup, ru ? "При запуске" : "On startup")
+            row(1, .footer(ru ? "При запуске приложения заранее загружается начало двух клипов из канала." : "On startup, load the beginning of two clips from the channel."))
+        } else {
+            row(1, .footer(ru ? "Для загрузки при запуске включите предзагрузку и видеокэш." : "Startup loading requires preloading and a video cache."))
+        }
+    case .period, .limit:
+        let cache = page == .limit
+        let selected = cache ? settings.videoCacheMB : settings.friendDays
+        for value in (cache ? [0, 8, 24, 48] : [1, 7, 30, 90, 0]) {
+            row(0, .check(page.valueTitle(value, ru: ru), String(value), value == selected))
+        }
+        if cache {
+            row(0, .footer(ru ? "В памяти хранятся фрагменты видео. Буферы плеера и изображения в лимит не входят." : "Video chunks are held in memory. Player buffers and images are counted separately."))
+        } else {
+            row(0, .footer(ru ? "За какой срок искать клипы для вкладки «Друзья»." : "How far back to look for clips in Friends."))
         }
     }
+    return entries
+}
+
+public func pawlyGramClipsSettingsController(context: AccountContext) -> ViewController {
+    return clipsPageController(.main, model: ClipsPreferences(context))
+}
+
+private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> ViewController {
+    let context = model.context
+    let key = PawlyGramClipsSettings.storage(context)
+    var push: ((ViewController) -> Void)?
+    var presentAlert: ((ViewController) -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
-        current[keyPath: option.path] = value
-        commit()
+        model.current[keyPath: option.path] = value
+        model.commit()
     }, choose: { command in
-        let presentation = context.sharedContext.currentPresentationData.with { $0 }
-        let ru = presentation.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
+        if let destination = ClipsPage(rawValue: command) {
+            push?(clipsPageController(destination, model: model))
+            return
+        }
+        if page == .limit || page == .period {
+            guard let value = Int(command) else { return }
+            if page == .limit { model.current.videoCacheMB = value }
+            else { model.current.friendDays = value }
+            model.commit()
+            return
+        }
+        let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
+        let ru = strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
         if command == "add" || command == "exclude" {
             let include = command == "add"
             let title = include ? (ru ? "Добавить в избранные" : "Add to favorites") : (ru ? "Исключить из ленты" : "Exclude from feed")
             let picker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, filter: [.excludeSecretChats, .excludeSavedMessages, .doNotSearchMessages], hasGlobalSearch: false, title: title))
             picker.peerSelected = { [weak picker] peer, _ in
                 let id = String(peer.id.toInt64())
-                current.selectedChats[id] = include ? peer.compactDisplayTitle : nil
-                current.excludedChats[id] = include ? nil : peer.compactDisplayTitle
-                commit()
+                model.current.selectedChats[id] = include ? peer.compactDisplayTitle : nil
+                model.current.excludedChats[id] = include ? nil : peer.compactDisplayTitle
+                model.commit()
                 picker?.dismiss()
             }
             push?(picker)
             return
         }
-        guard let presenter = context.sharedContext.mainWindow?.viewController?.view.window?.rootViewController else { return }
-        let cache = command == "limit"
-        let options: UIAlertController
-        if cache || command == "period" {
-            let title = cache ? (ru ? "Лимит видеокэша" : "Video cache limit") : (ru ? "Период поиска" : "Search period")
-            options = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
-            for value in (cache ? [0, 8, 24, 48] : [1, 7, 30, 90, 0]) {
-                let selected = value == (cache ? current.videoCacheMB : current.friendDays)
-                let action = UIAlertAction(title: (selected ? "✓  " : "") + optionTitle(value, cache: cache, ru: ru), style: .default) { _ in
-                    if cache { current.videoCacheMB = value } else { current.friendDays = value }
-                    commit()
-                }
-                options.addAction(action)
-            }
-        } else {
-            guard let name = current.selectedChats[command] ?? current.excludedChats[command] else { return }
-            options = UIAlertController(title: name, message: nil, preferredStyle: .actionSheet)
-            options.addAction(UIAlertAction(title: ru ? "Убрать из списка" : "Remove from list", style: .destructive) { _ in
-                current.selectedChats[command] = nil
-                current.excludedChats[command] = nil
-                commit()
+        guard let name = model.current.selectedChats[command] ?? model.current.excludedChats[command] else { return }
+        presentAlert?(textAlertController(context: context, title: name, text: ru ? "Убрать из списка?" : "Remove from list?", actions: [
+            TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
+            TextAlertAction(type: .destructiveAction, title: ru ? "Убрать" : "Remove", action: {
+                model.current.selectedChats[command] = nil
+                model.current.excludedChats[command] = nil
+                model.commit()
             })
-        }
-        options.addAction(UIAlertAction(title: presentation.strings.Common_Cancel, style: .cancel))
-        if let anchor = options.popoverPresentationController {
-            anchor.sourceView = presenter.view
-            anchor.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
-            anchor.permittedArrowDirections = []
-        }
-        presenter.present(options, animated: true)
+        ]))
     })
-    let signal = combineLatest(context.sharedContext.presentationData, changes.get())
+    let signal = combineLatest(context.sharedContext.presentationData, model.changes.get())
     |> deliverOnMainQueue
     |> map { presentation, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let language = presentation.strings.primaryComponent.languageCode
-        let ru = language.lowercased().hasPrefix("ru")
+        let ru = presentation.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
         let data = ItemListPresentationData(presentation)
-        var entries: [ClipsSettingsEntry] = []
-        func row(_ section: Int32, _ content: ClipsSettingsEntry.Content) {
-            entries.append(ClipsSettingsEntry(order: entries.count, section: section, content: content))
-        }
-        row(0, .header(ru ? "Лента" : "Feed"))
-        row(0, .toggle(.shuffle, ru ? "Случайный порядок" : "Shuffle clips", settings.shuffle))
-        row(0, .footer(ru ? "В «Для вас» клипы перемешиваются по мере загрузки. Потяните вниз на первом клипе, чтобы перемешать заново. В «Нравится» свежие посты остаются сверху." : "For You shuffles clips in batches. Pull down on the first clip to shuffle again. Liked stays newest first."))
-        row(1, .header(ru ? "На экране" : "On screen"))
-        row(1, .toggle(.likes, ru ? "Лайки и вкладка «Нравится»" : "Likes and Liked tab", settings.showLikes))
-        row(1, .toggle(.comments, ru ? "Комментарии" : "Comments", settings.showComments))
-        row(1, .toggle(.popular, ru ? "Сначала популярные комментарии" : "Most liked comments first", settings.popularFirst))
-        row(1, .toggle(.counts, ru ? "Счётчики под кнопками" : "Counts under buttons", settings.showCounts))
-        row(1, .footer(ru ? "Скрытые кнопки можно вернуть в любой момент. Реакции и комментарии в Telegram сохранятся." : "You can show these controls again at any time. Your Telegram reactions and comments are kept."))
-        row(2, .header(ru ? "Просмотр" : "Playback"))
-        row(2, .toggle(.speed, ru ? "Ускорение 2× при удержании" : "Hold for 2× speed", settings.holdToSpeed))
-        row(2, .toggle(.preload, ru ? "Предзагрузка клипов" : "Preload clips", settings.preload))
-        row(2, .toggle(.startup, ru ? "Загружать при запуске" : "Load on startup", settings.startupPreload))
-        row(2, .toggle(.scrub, ru ? "Перемотка на паузе" : "Seek while paused", settings.scrub))
-        row(2, .toggle(.hd, ru ? "Высокое качество, если доступно" : "Prefer HD when available", settings.preferHD))
-        row(2, .toggle(.doubleTap, ru ? "Лайк двойным касанием" : "Double tap to like", settings.doubleTap))
-        row(2, .toggle(.haptics, ru ? "Тактильный отклик" : "Haptic feedback", settings.haptics))
-        row(2, .toggle(.mute, ru ? "Начинать без звука" : "Start muted", settings.startMuted))
-        row(2, .toggle(.smallCache, ru ? "Уменьшить кэш фото" : "Reduce photo cache", settings.smallCache))
-        row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Отключите предзагрузку, чтобы экономить трафик. В мини-плеере двойное касание ставит на паузу, одинарное возвращает в клипы." : "Hold above the buttons on the right to speed up. Turn off preloading to save data. In the mini player, double tap to pause or tap once to return to Clips."))
-        row(3, .header(ru ? "Друзья" : "Friends"))
-        row(3, .toggle(.prepareReply, ru ? "Подготовить ответ при переходе в чат" : "Start a reply when opening chat", settings.prepareReply))
-        row(3, .toggle(.friends, ru ? "Вкладка «Друзья»" : "Friends tab", settings.showFriends))
-        row(3, .toggle(.seen, ru ? "Показывать просмотренные" : "Include watched clips", settings.includeSeen))
-        let key = PawlyGramClipsSettings.storage(context)
-        row(3, .choose(ru ? "Период поиска" : "Search period", optionTitle(settings.friendDays, cache: false, ru: ru), "period"))
-        row(3, .action(ru ? "Сбросить просмотренные у друзей" : "Reset watched in Friends", key, "reset"))
-        row(4, .header(ru ? "Источники клипов" : "Clip sources"))
-        row(4, .toggle(.selectedOnly, ru ? "Только избранные" : "Favorites only", settings.selectedOnly))
-        if !settings.selectedOnly {
-            row(4, .toggle(.privateClips, ru ? "Личные чаты" : "Private chats", settings.privateClips))
-            row(4, .toggle(.groups, ru ? "Группы" : "Groups", settings.groupClips))
-            row(4, .toggle(.channels, ru ? "Каналы" : "Channels", settings.channelClips))
-            row(4, .toggle(.bots, ru ? "Боты" : "Bots", settings.botClips))
-        }
-        row(4, .footer(ru ? "В «Друзьях» показываются входящие ссылки TikTok. Избранные доступны независимо от типа чата. Исключения также скрывают сообщения выбранных авторов в группах." : "Friends shows incoming TikTok links. Favorites are included regardless of chat type. Exceptions also hide selected authors in groups."))
-        row(5, .header(ru ? "Избранные" : "Favorites"))
-        row(5, .choose(ru ? "Добавить чат" : "Add chat", String(settings.selectedChats.count), "add"))
-        for (id, name) in settings.selectedChats.sorted(by: { $0.key < $1.key }) { row(5, .choose(name, "", id)) }
-        row(6, .header(ru ? "Исключения" : "Exceptions"))
-        row(6, .choose(ru ? "Исключить чат или автора" : "Exclude chat or author", String(settings.excludedChats.count), "exclude"))
-        for (id, name) in settings.excludedChats.sorted(by: { $0.key < $1.key }) { row(6, .choose(name, "", id)) }
-        row(7, .header(ru ? "История и кэш" : "History and cache"))
-        row(7, .toggle(.history, ru ? "Сохранять историю" : "Save watch history", settings.saveHistory))
-        row(7, .action(ru ? "История просмотров" : "Watch history", key, "history"))
-        row(7, .choose(ru ? "Лимит видеокэша" : "Video cache limit", optionTitle(settings.videoCacheMB, cache: true, ru: ru), "limit"))
-        row(7, .action(ru ? "Размер и очистка кэша" : "View and clear cache", key, "cache"))
-        row(7, .footer(ru ? "Кэш фрагментов видео хранится в оперативной памяти. Лимит не включает буферы плеера и изображения. При запуске загружается начало двух клипов из канала, если включены обе настройки предзагрузки и видеокэш." : "Video chunks are cached in memory. The limit excludes player buffers and images. Startup preloads the beginning of two channel clips when both preload switches and video caching are on."))
-        let controller = ItemListControllerState(presentationData: data, title: .text(PawlyGramClipsSettings.title(language)), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
-        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false)
+        let entries = clipsEntries(page: page, settings: settings, key: key, ru: ru)
+        let controller = ItemListControllerState(presentationData: data, title: .text(page.title(ru)), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
+        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true)
         return (controller, (list, actions))
     }
     let controller = ItemListController(context: context, state: signal)
     push = { [weak controller] screen in
         (controller?.navigationController as? NavigationController)?.pushViewController(screen)
     }
+    presentAlert = { [weak controller] alert in
+        controller?.present(alert, in: .window(.root))
+    }
     return controller
+}
+
+// Index the same screens in Telegram's settings search, including English
+// keywords when the current UI language is Russian (and vice versa).
+func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
+    let ru = language.lowercased().hasPrefix("ru")
+    let sections: [(ClipsPage, [String])] = [
+        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history"]),
+        (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
+        (.playback, ["звук", "жесты", "качество", "перемотка", "HD", "playback", "quality", "mute", "seek"]),
+        (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
+        (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
+        (.period, ["период", "дни", "days", "time range"]),
+        (.storage, ["кэш", "кеш", "очистить", "предзагрузка", "память", "cache", "preload"]),
+        (.limit, ["видеокэш", "видеокеш", "размер", "лимит", "video cache", "limit"])
+    ]
+    return sections.map { page, words in
+        let path = page == .main ? [] : [ClipsPage.main.title(ru)]
+        return SettingsSearchableItem(id: "pawlygram-clips/" + page.rawValue, title: page.title(ru), alternate: words, icon: .data, breadcrumbs: path, present: { context, _, present in
+            present(.push, clipsPageController(page, model: ClipsPreferences(context)))
+        })
+    }
 }

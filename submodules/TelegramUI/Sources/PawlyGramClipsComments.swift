@@ -83,11 +83,22 @@ private enum ClipCommentStyle {
 
 private final class ClipCommentTextContent {
     let layout: TextNodeLayout
-    let apply: (TextNodeWithEntities.Arguments?) -> TextNodeWithEntities
+    private let arguments: TextNodeLayoutArguments
+    private var prepared: ((TextNodeWithEntities.Arguments?) -> TextNodeWithEntities)?
 
-    init(layout: TextNodeLayout, apply: @escaping (TextNodeWithEntities.Arguments?) -> TextNodeWithEntities) {
+    init(arguments: TextNodeLayoutArguments) {
+        self.arguments = arguments
+        let (layout, apply) = TextNodeWithEntities.asyncLayout(nil)(arguments)
         self.layout = layout
-        self.apply = apply
+        self.prepared = apply
+    }
+
+    func makeNode(_ rendering: TextNodeWithEntities.Arguments) -> TextNodeWithEntities {
+        // Each apply closure captures ONE TextNode. During a table update the old
+        // and new cells can coexist. Never move a node between those cells.
+        let apply = prepared ?? TextNodeWithEntities.asyncLayout(nil)(arguments).1
+        prepared = nil
+        return apply(rendering)
     }
 }
 
@@ -240,13 +251,15 @@ private final class ClipCommentCell: UITableViewCell {
         }
 
         if let textContent = textContent {
-            let node = textContent.apply(TextNodeWithEntities.Arguments(
+            let node = textContent.makeNode(TextNodeWithEntities.Arguments(
                 context: context,
                 cache: context.animationCache,
                 renderer: context.animationRenderer,
                 placeholderColor: UIColor(white: 1.0, alpha: 0.1),
                 attemptSynchronous: true
             ))
+            node.textNode.displaysAsynchronously = false
+            node.textNode.frame = CGRect(x: ClipCommentStyle.textX(depth: depth), y: ClipCommentStyle.textY(depth: depth), width: textContent.layout.size.width, height: textContent.layout.size.height)
             node.visibilityRect = CGRect(origin: .zero, size: textContent.layout.size)
             node.textNode.isUserInteractionEnabled = false
             let view = node.textNode.view
@@ -350,6 +363,16 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let refresh = UIRefreshControl()
     private let resolve = MetaDisposable()
+    private let slowmodeData = MetaDisposable()
+    private let slowmodeRefresh = MetaDisposable()
+    private var slowmodeTick: DispatchWorkItem?
+    private var slowmodeInterval: Int32 = 0
+    private var slowmodeUntil: Int32 = 0
+    private let slowmodeNote = UILabel()
+    private weak var voiceSend: UIButton?
+    private var remainingWait: Int32 {
+        max(0, slowmodeUntil - Int32(Date().timeIntervalSince1970))
+    }
     private let history = MetaDisposable()
     private let inputRow = UIView()
     private var voiceDraft: UIStackView?
@@ -523,6 +546,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     deinit {
         resolve.dispose()
+        slowmodeData.dispose()
+        slowmodeRefresh.dispose()
+        slowmodeTick?.cancel()
         history.dispose()
         premiumCheck.dispose()
         emojiLookup.dispose()
@@ -589,7 +615,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         localEmojiNote.numberOfLines = 0
         localEmojiNote.isHidden = true
         updateNavigation()
-        let stack = UIStackView(arrangedSubviews: [table, feedback, localEmojiNote, inputRow])
+        slowmodeNote.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        slowmodeNote.textColor = .secondaryLabel
+        slowmodeNote.textAlignment = .center
+        slowmodeNote.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [table, feedback, localEmojiNote, slowmodeNote, inputRow])
         stack.axis = .vertical
         stack.spacing = 0.0
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -669,6 +699,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func connect() {
+        slowmodeData.set(nil)
+        slowmodeRefresh.set(nil)
+        slowmodeTick?.cancel()
+        slowmodeInterval = 0
+        slowmodeUntil = 0
         root = nil
         retryThread = false
         show(nil)
@@ -686,6 +721,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 return
             }
             self.root = id
+            self.observeSlowmode(in: id.peerId)
             if let target = self.replyTarget, target.peerId != id.peerId { self.cancelReply() }
             self.updateSend()
             self.load(before: 0)
@@ -968,8 +1004,67 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
+    private func observeSlowmode(in peerId: EnginePeer.Id) {
+        var requested = false
+        slowmodeData.set((context.engine.data.subscribe(
+            TelegramEngine.EngineData.Item.Peer.Peer(id: peerId),
+            TelegramEngine.EngineData.Item.Peer.SlowmodeTimeout(id: peerId),
+            TelegramEngine.EngineData.Item.Peer.SlowmodeValidUntilTimeout(id: peerId),
+            TelegramEngine.EngineData.Item.Peer.BoostsToUnrestrict(id: peerId),
+            TelegramEngine.EngineData.Item.Peer.AppliedBoosts(id: peerId)
+        ) |> deliverOnMainQueue).start(next: { [weak self] peer, interval, until, required, boosts in
+            guard let self, self.root?.peerId == peerId else { return }
+            let exempt = required.map { (boosts ?? -1) >= $0 } ?? false
+            if case let .channel(channel)? = peer, channel.isRestrictedBySlowmode, !exempt {
+                self.slowmodeInterval = max(0, interval ?? 0)
+                self.slowmodeUntil = max(0, until ?? 0)
+                if !requested {
+                    requested = true
+                    self.refreshSlowmode(peerId)
+                }
+            } else {
+                self.slowmodeInterval = 0
+                self.slowmodeUntil = 0
+            }
+            self.updateSend()
+        }))
+    }
+
+    private func refreshSlowmode(_ peerId: EnginePeer.Id) {
+        slowmodeRefresh.set(context.engine.peers.fetchAndUpdateCachedPeerData(peerId: peerId).start())
+    }
+
+    private func applyWait(_ error: StandaloneSendMessagesError) -> Bool {
+        guard case .slowmodeActive? = error.reason else { return false }
+        if let wait = error.slowmodeWait {
+            slowmodeUntil = Int32(clamping: Int64(Date().timeIntervalSince1970) + Int64(wait))
+        } else {
+            refreshSlowmode(error.peerId)
+            show(tr("В обсуждении включён медленный режим", "Slow mode is enabled in this discussion"))
+        }
+        updateSend()
+        return true
+    }
+
     private func updateSend() {
-        composer.configure(enabled: root != nil && !posting)
+        let wait = remainingWait
+        let slowmode = wait > 0 ? ChatSlowmodeState(timeout: max(wait, slowmodeInterval), variant: .timestamp(slowmodeUntil)) : nil
+        composer.configure(enabled: root != nil && !posting, slowmode: slowmode)
+        voiceSend?.isEnabled = wait == 0 && !posting
+        // The chat panel owns the native empty-field timer. Only use a second
+        // label when a draft obscures that placeholder.
+        slowmodeNote.isHidden = wait == 0 || (voiceDraft == nil && composer.inputTextState.isEmpty)
+        slowmodeTick?.cancel()
+        slowmodeTick = nil
+        if wait > 0 {
+            if !slowmodeNote.isHidden {
+                slowmodeNote.text = tr("Медленный режим · ", "Slow mode · ") + String(format: "%d:%02d", wait / 60, wait % 60)
+            }
+            let tick = DispatchWorkItem { [weak self] in self?.updateSend() }
+            slowmodeTick = tick
+            let now = Date().timeIntervalSince1970
+            DispatchQueue.main.asyncAfter(deadline: .now() + (floor(now) + 1.02 - now), execute: tick)
+        }
         let state = composer.inputTextState
         var showNote = false
         if !premium && !state.isEmpty {
@@ -983,7 +1078,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func submit() {
-        guard let root, !posting, let (text, entities) = draft() else { return }
+        guard let root, !posting, remainingWait == 0, let (text, entities) = draft() else { return }
         guard text.utf16.count <= 4096 else {
             show(tr("Комментарий слишком длинный", "Comment is too long"))
             return
@@ -1025,7 +1120,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             if localOnly { self.localDecoration = (text, entities, newest) }
             self.pendingState = nil
             self.didSend(total: nextTotal)
-        }, error: { [weak self] _ in
+        }, error: { [weak self] error in
             guard let self else { return }
             self.posting = false
             self.pendingText = nil
@@ -1038,12 +1133,17 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             self.rebuildRows()
             self.updateSend()
             self.table.reloadData()
+            guard !self.applyWait(error) else { return }
             self.show(self.tr("Не удалось отправить. Текст сохранён", "Could not send. Your draft is here"))
         })
     }
 
     private func didSend(total: Int) {
         self.total = total
+        // The postbox observer may deliver the committed deadline a run-loop later.
+        if slowmodeInterval > 0 && remainingWait == 0 {
+            slowmodeUntil = Int32(clamping: Int64(Date().timeIntervalSince1970) + Int64(slowmodeInterval))
+        }
         posting = false
         expandTarget()
         cancelReply()
@@ -1090,25 +1190,30 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             button.widthAnchor.constraint(equalToConstant: 46).isActive = true
             let submit = button === send
             button.addAction(UIAction { [weak self, weak row] _ in
-                guard let self, self.voiceDraft != nil else { return }
+                guard let self, self.voiceDraft != nil, !submit || self.remainingWait == 0 else { return }
                 row?.stop()
                 self.voiceDraft?.removeFromSuperview()
                 self.voiceDraft = nil
                 self.composer.isHidden = false
-                self.view.setNeedsLayout()
+                self.updateSend()
                 if submit { self.sendMedia(file, voice: true) }
             }, for: .touchUpInside)
         }
         let stack = UIStackView(arrangedSubviews: [discard, row, send])
         stack.axis = .horizontal
         voiceDraft = stack
+        voiceSend = send
         composer.isHidden = true
         inputRow.addSubview(stack)
-        view.setNeedsLayout()
+        updateSend()
     }
 
     private func sendMedia(_ file: TelegramMediaFile, voice: Bool) {
         guard let root = root, !posting else { return }
+        guard remainingWait == 0 else {
+            if voice { previewRecording(file) }
+            return
+        }
         history.set(nil)
         loading = false
         refresh.endRefreshing()
@@ -1134,7 +1239,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             onCount?(nextTotal)
             guard let self else { return }
             self.didSend(total: nextTotal)
-        }, error: { [weak self] _ in
+        }, error: { [weak self] error in
             guard let self else { return }
             self.posting = false
             self.pendingText = nil
@@ -1144,8 +1249,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             self.rebuildRows()
             self.updateSend()
             self.table.reloadData()
+            if voice { self.previewRecording(file) }
+            guard !self.applyWait(error) else { return }
             if voice {
-                self.previewRecording(file)
                 self.show(self.tr("Не удалось отправить. Запись можно отправить ещё раз", "Could not send. You can retry the recording."))
             } else {
                 self.show(self.tr("Не удалось отправить стикер", "Could not send sticker"))
@@ -1171,7 +1277,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func body(for message: EngineMessage) -> ClipCommentBody {
-        if !message.text.isEmpty {
+        if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let entities = message.attributes.compactMap { $0 as? TextEntitiesMessageAttribute }.first?.entities ?? []
             if message.author?.id == context.account.peerId,
                let local = Self.decorations[draftKey + "." + String(message.id.id)], local.0 == message.text {
@@ -1191,9 +1297,15 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         if let cached = textCache[key] {
             return cached
         }
+        // Preserve the Unicode fallback while Telegram is resolving a custom emoji.
+        let visibleEntities = entities.filter { entity in
+            guard case let .CustomEmoji(_, id) = entity.type else { return true }
+            let key = EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: id)
+            return emojiFiles[key] != nil || message?.associatedMedia[key] != nil
+        }
         let attributed = stringWithAppliedEntities(
             text,
-            entities: entities,
+            entities: visibleEntities,
             baseColor: .white,
             linkColor: UIColor(red: 0.42, green: 0.64, blue: 1.0, alpha: 1.0),
             baseFont: ClipCommentStyle.bodyFont,
@@ -1206,7 +1318,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             message: message?._asMessage(),
             entityFiles: emojiFiles
         )
-        let (layout, apply) = TextNodeWithEntities.asyncLayout(nil)(TextNodeLayoutArguments(
+        let content = ClipCommentTextContent(arguments: TextNodeLayoutArguments(
             attributedString: attributed,
             backgroundColor: nil,
             maximumNumberOfLines: 0,
@@ -1214,7 +1326,6 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             constrainedSize: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
             alignment: .natural
         ))
-        let content = ClipCommentTextContent(layout: layout, apply: apply)
         textCache[key] = content
         return content
     }

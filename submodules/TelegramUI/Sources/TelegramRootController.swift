@@ -243,6 +243,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
         controllers.append(contactsController)
         let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
+        clipsController.setZoomBarHidden = { [weak tabBarController] hidden in
+            tabBarController?.updateIsTabBarHidden(hidden, transition: .immediate)
+        }
         clipsController.takeAudio = { [weak self] update in
             guard let self else { return nil }
             return self.context.sharedContext.mediaManager.audioSession.push(audioSessionType: .play(mixWithOthers: false), activate: { _ in

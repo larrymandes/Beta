@@ -557,11 +557,7 @@ public extension TelegramEngine {
             }
             var message = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: entities)), replyToMessageId: target ?? root)
             message.isSilent = true
-            return standaloneSendEnqueueMessages(
-                accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
-                stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
-                peerId: root.peerId, threadId: target == nil ? nil : Int64(root.id), messages: [message]
-            )
+            return self.sendDiscussionComment(root: root, target: target, message: message)
         }
 
         public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, media: AnyMediaReference) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
@@ -570,11 +566,44 @@ public extension TelegramEngine {
             }
             var message = StandaloneSendEnqueueMessage(content: .arbitraryMedia(media: media, text: .init(string: "", entities: [])), replyToMessageId: target ?? root)
             message.isSilent = true
+            return self.sendDiscussionComment(root: root, target: target, message: message)
+        }
+
+        // These sends bypass PendingMessageManager. Publish the discussion
+        // group's deadline in the same peer cache used by the normal chat, even
+        // if the comments controller is gone when the server responds.
+        private func sendDiscussionComment(root: EngineMessage.Id, target: EngineMessage.Id?, message: StandaloneSendEnqueueMessage) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            let postbox = self.account.postbox
+            func updateDeadline(wait: Int32?) -> Signal<Void, StandaloneSendMessagesError> {
+                return postbox.transaction { transaction -> Void in
+                    guard let channel = transaction.getPeer(root.peerId) as? TelegramChannel, channel.isRestrictedBySlowmode else { return }
+                    transaction.updatePeerCachedData(peerIds: [root.peerId]) { _, previous in
+                        let data = previous as? CachedChannelData ?? CachedChannelData()
+                        if wait == nil, let required = data.boostsToUnrestrict, let boosts = data.appliedBoosts, boosts >= required {
+                            return previous
+                        }
+                        guard let seconds = wait ?? data.slowModeTimeout, seconds > 0 else { return previous }
+                        let until = Int32(clamping: Int64(Date().timeIntervalSince1970) + Int64(seconds))
+                        return data.withUpdatedSlowModeValidUntilTimestamp(until)
+                    }
+                }
+                |> castError(StandaloneSendMessagesError.self)
+            }
             return standaloneSendEnqueueMessages(
-                accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
+                accountPeerId: self.account.peerId, postbox: postbox, network: self.account.network,
                 stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
                 peerId: root.peerId, threadId: target == nil ? nil : Int64(root.id), messages: [message]
             )
+            |> mapToSignal { event -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> in
+                guard case .done = event else { return .single(event) }
+                return updateDeadline(wait: nil) |> map { _ in event }
+            }
+            |> `catch` { error -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> in
+                guard let seconds = error.slowmodeWait else { return .fail(error) }
+                return updateDeadline(wait: seconds) |> mapToSignal { _ -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> in
+                    return .fail(error)
+                }
+            }
         }
 
         public func enqueueOutgoingMessage(

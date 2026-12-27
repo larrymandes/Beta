@@ -274,7 +274,27 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
     public var audioRecordingTimeNode: ChatTextInputAudioRecordingTimeNode?
     public var audioRecordingCancelIndicator: ChatTextInputAudioRecordingCancelIndicator?
     
-    var embeddedVoiceOnly = false
+    private var embeddedMicPan: UIPanGestureRecognizer?
+    var embeddedVoiceOnly = false {
+        didSet {
+            guard oldValue != embeddedVoiceOnly else { return }
+            let mic = self.mediaActionButtons.micButton
+            if let pan = self.embeddedMicPan {
+                mic.removeGestureRecognizer(pan)
+                self.embeddedMicPan = nil
+            }
+            if embeddedVoiceOnly {
+                // Claim drags beginning on the mic before the enclosing sheet can
+                // resize. The Telegram control itself handles lock/cancel/send.
+                let pan = UIPanGestureRecognizer(target: nil, action: nil)
+                pan.cancelsTouchesInView = false
+                pan.delaysTouchesBegan = false
+                pan.delaysTouchesEnded = false
+                mic.addGestureRecognizer(pan)
+                self.embeddedMicPan = pan
+            }
+        }
+    }
     public var viewOnce = false
     public let viewOnceButton: ChatRecordingViewOnceButtonNode
     public let recordMoreButton: ChatRecordingViewOnceButtonNode
@@ -2973,7 +2993,6 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
             attachmentButtonX = -8.0 - leftButtonsWidth
         }
         
-        self.mediaActionButtons.micButton.cancelOnTrackingLoss = self.embeddedVoiceOnly
         self.mediaActionButtons.micButton.updateMode(mode: self.embeddedVoiceOnly ? .audio : interfaceState.interfaceState.mediaRecordingMode, animated: transition.isAnimated)
         
         // The layout below reserves the send slot and scales the send button in on exactly this condition.
@@ -5563,7 +5582,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
         // so a touch that lands on it can arm a recording before the Stop tap resolves —
         // stacking stopButton on top is not enough on its own.
         self.mediaActionButtons.stopButton.isHidden = !displayStop
-        self.mediaActionButtons.micButton.isUserInteractionEnabled = !displayStop
+        let waitingToComment = self.embeddedVoiceOnly && self.presentationInterfaceState?.slowmodeState != nil && self.presentationInterfaceState?.inputTextPanelState.mediaRecordingState == nil
+        self.mediaActionButtons.micButton.isUserInteractionEnabled = !displayStop && !waitingToComment
 
         if displayStop {
             let alphaTransition = ComponentTransition(alphaTransition)

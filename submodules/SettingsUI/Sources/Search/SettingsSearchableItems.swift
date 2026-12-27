@@ -4429,6 +4429,7 @@ func settingsSearchableItems(
         
         let dataItems = dataSearchableItems(context: context)
         allItems.append(contentsOf: dataItems)
+        allItems.append(contentsOf: pawlyGramClipsSearchItems(language: strings.primaryComponent.languageCode))
         
         let proxyItems = proxySearchableItems(context: context, servers: proxyServers)
         allItems.append(contentsOf: proxyItems)
