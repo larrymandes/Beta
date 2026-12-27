@@ -31,6 +31,7 @@ public struct PawlyGramClipsSettings: Equatable {
     public var startMuted = false
     public var smallCache = false
     public var saveHistory = true
+    public var recommendations = true
     public var shuffle = false
     public var showLikes = true
     public var showComments = true
@@ -52,6 +53,7 @@ public struct PawlyGramClipsSettings: Equatable {
         if let size = saved["videoCacheMB"] as? Int, [0, 8, 24, 48].contains(size) { videoCacheMB = size }
         selectedChats = saved["selectedChats"] as? [String: String] ?? [:]
         excludedChats = saved["excludedChats"] as? [String: String] ?? [:]
+        if saved["recommendations"] == nil && saved["shuffle"] as? Bool == true { recommendations = false }
         for option in ClipsOption.allCases {
             if let value = saved[option.rawValue] as? Bool {
                 self[keyPath: option.path] = value
@@ -76,7 +78,7 @@ public struct PawlyGramClipsSettings: Equatable {
 
 private enum ClipsOption: String, CaseIterable {
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
-    case prepareReply, friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, shuffle, likes, comments, counts, preload, speed
+    case prepareReply, friends, seen, scrub, hd, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
@@ -97,6 +99,7 @@ private enum ClipsOption: String, CaseIterable {
         case .mute: return \.startMuted
         case .smallCache: return \.smallCache
         case .history: return \.saveHistory
+        case .recommendations: return \.recommendations
         case .shuffle: return \.shuffle
         case .likes: return \.showLikes
         case .comments: return \.showComments
@@ -166,11 +169,12 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
 }
 
 private enum ClipsPage: String {
-    case main, feed, playback, friends, sources, storage, period, limit
+    case main, recommendations, feed, playback, friends, sources, storage, period, limit
 
     func title(_ ru: Bool) -> String {
         switch self {
         case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
+        case .recommendations: return ru ? "Рекомендации" : "Recommendations"
         case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
         case .playback: return ru ? "Воспроизведение" : "Playback"
         case .friends: return ru ? "Друзья" : "Friends"
@@ -223,6 +227,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
     }
     switch page {
     case .main:
+        link(0, .recommendations)
         link(0, .feed)
         link(0, .playback)
         link(0, .friends, settings.showFriends ? "" : (ru ? "Выкл." : "Off"))
@@ -230,9 +235,19 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .header(ru ? "История" : "History"))
         toggle(1, .history, ru ? "Сохранять историю" : "Save history")
         row(1, .action(ru ? "История просмотров" : "Watch history", key, "history"))
+    case .recommendations:
+        toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
+        row(0, .footer(ru ? "Просмотры и реакции в «Для вас» влияют на следующие подборки. Профиль хранится на этом устройстве отдельно для каждого аккаунта." : "Views and reactions in For You shape upcoming clips. Your profile is stored on this device for each account."))
+        row(1, .header(ru ? "Мои интересы" : "My interests"))
+        row(1, .action(ru ? "Из репостов TikTok" : "From TikTok reposts", key, "rank.reposts"))
+        row(1, .action(ru ? "Импорт из файла" : "Import from file", key, "rank.import"))
+        row(1, .action(ru ? "Экспорт в файл" : "Export to file", key, "rank.export"))
+        row(1, .footer(ru ? "В файле только веса тем. История просмотров, переписка и данные аккаунта в него не попадут." : "Only topic weights are included. Your watch history, chats and account details stay private."))
+        row(2, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
+        row(2, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
     case .feed:
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
-        row(0, .footer(ru ? "Чтобы перемешать ленту заново, нажмите «Для вас» ещё раз." : "Tap For You again to reshuffle the feed."))
+        row(0, .footer(ru ? "Перемешивание отключает персональную ленту. Нажмите «Для вас» ещё раз для обновления." : "Shuffle turns off personalization. Tap For You again to refresh."))
         row(1, .header(ru ? "На экране" : "On screen"))
         toggle(1, .likes, ru ? "Лайки" : "Likes")
         toggle(1, .comments, ru ? "Комментарии" : "Comments")
@@ -316,6 +331,8 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     var presentAlert: ((ViewController) -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
+        if option == .recommendations && value { model.current.shuffle = false }
+        if option == .shuffle && value { model.current.recommendations = false }
         model.commit()
     }, choose: { command in
         if let destination = ClipsPage(rawValue: command) {
@@ -381,6 +398,7 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
         (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history"]),
+        (.recommendations, ["рекомендации", "репосты", "импорт", "экспорт", "reposts", "recommendations", "export", "import"]),
         (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
         (.playback, ["звук", "жесты", "качество", "перемотка", "HD", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),

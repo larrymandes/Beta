@@ -1138,7 +1138,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         })
     }
 
+    var sentForRecommendations: (() -> Void)?
     private func didSend(total: Int) {
+        sentForRecommendations?()
         self.total = total
         // The postbox observer may deliver the committed deadline a run-loop later.
         if slowmodeInterval > 0 && remainingWait == 0 {

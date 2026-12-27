@@ -168,6 +168,8 @@ final class PawlyGramClipsPlayer: UIView {
     private var audioFailure: NSObjectProtocol?
     private var timeout: DispatchWorkItem?
     private var paused = false
+    var visibleSlide: Int { slide }
+    var advancing: Bool { !paused && (gallery != nil || (active?.av.rate ?? 0) > 0) }
     var isPausedVideo: Bool { paused && !resumeAfterVoice && active != nil && !failed }
     var hasFrame: Bool {
         guard isCurrentRole, !failed else { return false }

@@ -83,7 +83,8 @@ final class PawlyGramClipsController: ViewController {
     private var audioLease: Disposable?
     private var audioGeneration = 0
     private var audioPlayer: PawlyGramClipsPlayer?
-    var shareLink: ((URL) -> Void)?
+    var shareLink: ((URL, @escaping () -> Void) -> Void)?
+    private var viewing = PGViewing()
     private let gestureFilter = ClipGestures()
     private var overlay: ClipsOverlayWindow?
     private var miniOrigin = CGPoint.zero
@@ -189,6 +190,7 @@ final class PawlyGramClipsController: ViewController {
 
     func setLanguage(_ language: String) {
         russian = language.lowercased().hasPrefix("ru")
+        feed.recommendations.language = russian ? 1 : (language.lowercased().hasPrefix("uk") ? 3 : 2)
         for player in players { player.russian = russian }
         tabBarItem.title = tr("Клипы", "Clips")
         rebuildTabs()
@@ -794,6 +796,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func resetStage() {
+        viewing = PGViewing()
         cancelTaps()
         lastRendered = nil
         lastPostId = nil
@@ -833,14 +836,14 @@ final class PawlyGramClipsController: ViewController {
         beginTracking()
         let leaveLiked = (feed.likedOnly && !preferences.showLikes) || (feed.friends && !preferences.showFriends)
         let refreshFriends = feed.friends && (feed.friendSourcesChanged(preferences) || resetFriends)
-        let changeOrder = !feed.likedOnly && !feed.friends && preferences.shuffle != feed.shuffle
+        let changeOrder = !feed.likedOnly && !feed.friends && (preferences.shuffle != feed.shuffle || preferences.recommendations != feed.personalize || feed.recommendations.reloadNeeded)
         if leaveLiked || changeOrder {
             index = 0
             tabs.selectedSegmentIndex = 0
             clearSender()
         }
         layoutActions()
-        feed.configure(shuffle: preferences.shuffle, preload: preferences.preload, index: index)
+        feed.configure(shuffle: preferences.shuffle, personalize: preferences.recommendations, preload: preferences.preload, index: index)
         if let pending = pendingOpen {
             pendingOpen = nil
             openPost(pending.url, message: pending.message, key: pending.key)
@@ -973,6 +976,8 @@ final class PawlyGramClipsController: ViewController {
                 message = tr("Продолжить поиск клипов", "Keep looking for clips")
             } else if feed.failed {
                 message = tr("Не удалось загрузить публикации", "Could not load posts")
+            } else if feed.finishedCatalog {
+                message = tr("Все клипы просмотрены", "You're all caught up")
             } else if feed.friends && feed.hasWatchedMatches {
                 message = tr("Вы посмотрели все клипы друзей", "All friends’ clips watched")
             } else if feed.friends {
@@ -980,7 +985,9 @@ final class PawlyGramClipsController: ViewController {
             } else {
                 message = feed.likedOnly ? tr("Пока нет лайков", "No liked posts yet") : tr("Пока нет публикаций", "No posts yet")
             }
-            empty.setTitle(message + (feed.hasOlder ? "" : tr("\nНажмите для обновления", "\nTap to refresh")), for: .normal)
+            let repeatSeen = feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed
+            let hint = repeatSeen ? tr("\nПоказать просмотренные", "\nShow watched clips") : tr("\nНажмите для обновления", "\nTap to refresh")
+            empty.setTitle(message + (feed.hasOlder ? "" : hint), for: .normal)
             return
         }
         stageLoading = false
@@ -1441,6 +1448,14 @@ final class PawlyGramClipsController: ViewController {
         guard current != nil else { return }
         stopBoost()
         markDisplayedFriend()
+        if step > 0, let clip = current, let id = feed.learningId(clip), viewing.id == id, viewing.seconds > 0 {
+            let points = viewing.points
+            feed.recommendations.record(id) { value in
+                if !value.seen || points > value.watched { value.watched = points }
+                value.seen = true
+            }
+        }
+        viewing = PGViewing()
         let oldCurrent = players[1]
         let target = step > 0 ? players[2] : players[0]
         oldCurrent.setCurrent(false)
@@ -1470,7 +1485,10 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func emptyTapped() {
-        if feed.hasOlder && feed.items.isEmpty { feed.morePages() } else { refresh() }
+        if feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed {
+            feed.reset(liked: false, reload: true, repeatSeen: true)
+            render()
+        } else if feed.hasOlder && feed.items.isEmpty { feed.morePages() } else { refresh() }
     }
 
     @objc private func includeWatched() {
@@ -1649,6 +1667,9 @@ final class PawlyGramClipsController: ViewController {
         cancelTaps()
         let count = current.flatMap { feed.comments($0) } ?? 0
         let comments = PawlyGramClipComments(context: context, hearts: feed.hearts, postId: id, count: count, russian: russian)
+        if let learn = feed.learningId(clip) {
+            comments.sentForRecommendations = { [weak self] in self?.feed.recommendations.record(learn) { $0.commented = true } }
+        }
         activeComments = comments
         comments.standardKeyboardHeight = { [weak self] in self?.currentlyAppliedLayout?.standardInputHeight }
         comments.audioFocus = { [weak self] busy in
@@ -1682,11 +1703,17 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func shareClip() {
         guard let clip = current else { return }
-        shareLink?(feed.shareURL(clip))
+        let learn = feed.learningId(clip)
+        shareLink?(feed.shareURL(clip), { [weak self] in
+            if let learn { self?.feed.recommendations.record(learn) { $0.shared = true } }
+        })
     }
 
     private func mark(_ positive: Bool) {
         guard let clip = current else { return }
+        if let learn = feed.learningId(clip) {
+            feed.recommendations.record(learn) { $0.mark = positive ? 1 : -1 }
+        }
         let key = "PawlyGram.Clips.interest." + String(describing: context.account.id)
         var marks = UserDefaults.standard.stringArray(forKey: key) ?? []
         marks.removeAll { $0 == "+" + clip.id || $0 == "-" + clip.id }
@@ -1803,7 +1830,15 @@ final class PawlyGramClipsController: ViewController {
         }
         guard (mini || showing), !returningFromMessage, UIApplication.shared.applicationState == .active, activeComments == nil, presentedViewController == nil,
               pagingAnimator == nil, pagingOffset == 0, let clip = current,
-              currentPlayer.hasFrame, !currentPlayer.isPausedVideo else { watchTicks = 0; return }
+              currentPlayer.hasFrame, !currentPlayer.isPausedVideo else { watchTicks = 0; viewing.last = nil; return }
+        if let id = feed.learningId(clip), currentPlayer.advancing {
+            viewing.sample(id: id, time: CACurrentMediaTime(), progress: currentPlayer.progress,
+                           slide: currentPlayer.visibleSlide, count: clip.photos.count)
+            if !viewing.completed && viewing.points >= 3 {
+                viewing.completed = true
+                feed.recommendations.record(id) { $0.seen = true; $0.watched = 3 }
+            }
+        } else { viewing.last = nil }
         let key = clip.friendKey ?? (index == 0 && sharedPost?.url == clip.source ? sourceKey : nil)
         let identity = key ?? clip.id
         guard identity != lastWatched else { return }
@@ -1825,6 +1860,19 @@ final class PawlyGramClipsController: ViewController {
             return
         }
         guard let presenter = context.sharedContext.mainWindow?.viewController?.view.window?.rootViewController else { return }
+        if command.hasPrefix("rank.") {
+            let model = feed.recommendations
+            model.whenReady { [weak presenter, weak self] in
+                guard let presenter, let self else { return }
+                let screen: UIViewController
+                if command == "rank.hidden" { screen = PGHiddenScreen(model: model, russian: self.russian) }
+                else { screen = PGInterestScreen(model: model, command: command, russian: self.russian) }
+                var parent = presenter
+                while let next = parent.presentedViewController { parent = next }
+                parent.present(UINavigationController(rootViewController: screen), animated: true)
+            }
+            return
+        }
         if command == "cache" {
             let cache = feed.videoCache
             let size = ByteCountFormatter.string(fromByteCount: Int64(cache.byteCount), countStyle: .memory)
@@ -1882,7 +1930,40 @@ final class PawlyGramClipsController: ViewController {
             UIAction(title: tr("Чистый экран", "Clear display"), image: UIImage(systemName: "viewfinder")) { [weak self] _ in self?.setClean(true) },
             UIAction(title: tr("Настройки клипов", "Clips settings"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.showClipSettings?() }
         ])
-        return UIMenu(children: [share, feedback, controls])
+        var groups: [UIMenuElement] = [share, feedback]
+        if let clip = current, let id = feed.learningId(clip), let row = feed.recommendations.row(id) {
+            let model = feed.recommendations
+            var actions: [UIMenuElement] = [
+                UIAction(title: tr("Почему этот клип?", "Why this clip?"), image: UIImage(systemName: "info.circle")) { [weak self] _ in
+                    guard let self else { return }
+                    self.notice(model.why(id, russian: self.russian))
+                }
+            ]
+            if row.author != 0 {
+                let hidden = model.history.hiddenAuthors.contains(row.author)
+                let title = hidden ? tr("Вернуть автора", "Unhide creator") : tr("Скрыть автора", "Hide creator")
+                actions.append(UIAction(title: title, image: UIImage(systemName: hidden ? "eye" : "eye.slash")) { [weak self] _ in
+                    guard let self else { return }
+                    model.toggle(author: row.author, handle: clip.handle)
+                    self.buttons.last?.menu = self.menu()
+                    self.notice(self.tr("Применится при обновлении ленты", "Applies on the next refresh"))
+                })
+            }
+            let topics: [UIMenuElement] = row.tags.compactMap { key in
+                guard let name = PGTopics.shared?.names[key] else { return nil }
+                let hidden = model.history.hiddenTags.contains(key)
+                return UIAction(title: name, state: hidden ? .on : .off) { [weak self] _ in
+                    guard let self else { return }
+                    model.toggle(topic: key)
+                    self.buttons.last?.menu = self.menu()
+                    self.notice(self.tr("Применится при обновлении ленты", "Applies on the next refresh"))
+                }
+            }
+            if !topics.isEmpty { actions.append(UIMenu(title: tr("Скрыть тему", "Hide topic"), children: topics)) }
+            groups.append(UIMenu(options: .displayInline, children: actions))
+        }
+        groups.append(controls)
+        return UIMenu(children: groups)
     }
 
     private func watchInChats() {
