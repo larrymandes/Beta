@@ -79,6 +79,9 @@ final class PawlyGramClipsPlayer: UIView {
     private var spares: [String: ClipPlayback] = [:]
     private var activeAudio: ClipAudio?
     private var audioSpares: [String: ClipAudio] = [:]
+    // A single canvas for video, stills and motion slides. Zoom never replaces
+    // the player item or changes the playback / pause state.
+    private let mediaCanvas = UIView()
     private let galleryView = UIView()
     private let photoViews: [UIImageView] = (0..<3).map { _ in UIImageView() }
     private var slotURLs: [Int: URL] = [:]
@@ -243,7 +246,8 @@ final class PawlyGramClipsPlayer: UIView {
         cache.totalCostLimit = imageBudget * 1024 * 1024
         galleryView.clipsToBounds = true
         galleryView.isHidden = true
-        addSubview(galleryView)
+        addSubview(mediaCanvas)
+        mediaCanvas.addSubview(galleryView)
         for view in photoViews {
             view.contentMode = .scaleAspectFit
             view.backgroundColor = .clear
@@ -274,8 +278,36 @@ final class PawlyGramClipsPlayer: UIView {
 
     required init?(coder: NSCoder) { return nil }
 
+    func zoom(from anchor: CGPoint, to center: CGPoint, scale: CGFloat) {
+        let factor = min(5, max(1, scale))
+        func offset(_ from: CGFloat, _ to: CGFloat, _ half: CGFloat) -> CGFloat {
+            let limit = half * (factor - 1)
+            return max(-limit, min(limit, to - half - factor * (from - half)))
+        }
+        mediaCanvas.transform = CGAffineTransform(a: factor, b: 0, c: 0, d: factor,
+            tx: offset(anchor.x, center.x, bounds.midX), ty: offset(anchor.y, center.y, bounds.midY))
+        dots.alpha = 0
+        badge.alpha = 0
+    }
+
+    func resetZoom(animated: Bool) {
+        let reset = {
+            self.mediaCanvas.transform = .identity
+            self.dots.alpha = 1
+            self.badge.alpha = 1
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction], animations: reset)
+        } else {
+            reset()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        // A transformed view's frame is undefined, including during bar transitions.
+        mediaCanvas.bounds = bounds
+        mediaCanvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         surface?.frame = bounds
@@ -506,7 +538,7 @@ final class PawlyGramClipsPlayer: UIView {
     func holds(_ clip: PawlyGramClip) -> Bool {
         if let gallery { return gallery.id == clip.id && gallery.photos == clip.photos }
         guard let active else { return false }
-        return active.clip.id == clip.id && active.clip.media == clip.media && active.surface.superlayer === layer
+        return active.clip.id == clip.id && active.clip.media == clip.media && active.surface.superlayer === mediaCanvas.layer
     }
 
     func show(_ clip: PawlyGramClip, session: URLSession, allowRecovery: Bool = true) {
@@ -571,7 +603,7 @@ final class PawlyGramClipsPlayer: UIView {
         }
         active = slot
         slot.surface.frame = bounds
-        layer.insertSublayer(slot.surface, at: 0)
+        mediaCanvas.layer.insertSublayer(slot.surface, at: 0)
         displayObservation = slot.surface.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak slot] _, _ in
             DispatchQueue.main.async {
                 guard let self, let slot, self.active === slot, slot.surface.isReadyForDisplay else { return }

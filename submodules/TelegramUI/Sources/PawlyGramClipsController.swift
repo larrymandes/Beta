@@ -105,6 +105,8 @@ final class PawlyGramClipsController: ViewController {
     private var sessionActive = false
     private var muted = false
     private var clean = false
+    private var zoomOrigin: (anchor: CGPoint, clean: Bool)?
+    var setZoomBarHidden: ((Bool) -> Void)?
     private var isClosingMini = false
     private var sourceKey: String?
     private var lastFriendKey: String?
@@ -314,6 +316,7 @@ final class PawlyGramClipsController: ViewController {
         root.backgroundColor = .black
         stage.backgroundColor = .black
         stage.clipsToBounds = true
+        stage.isMultipleTouchEnabled = true
         root.addSubview(stage)
         for _ in 0..<3 {
             let player = PawlyGramClipsPlayer(frame: .zero)
@@ -342,6 +345,10 @@ final class PawlyGramClipsController: ViewController {
         root.layer.addSublayer(shade)
         let tapGesture = UITapGestureRecognizer(target: self, action: #selector(singleTap(_:)))
         let dragGesture = UIPanGestureRecognizer(target: self, action: #selector(pan(_:)))
+        dragGesture.maximumNumberOfTouches = 1
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinchMedia(_:)))
+        pinch.delegate = gestureFilter
+        root.addGestureRecognizer(pinch)
         for gesture in [tapGesture as UIGestureRecognizer, dragGesture] {
             gesture.delegate = gestureFilter
             stage.addGestureRecognizer(gesture)
@@ -440,6 +447,8 @@ final class PawlyGramClipsController: ViewController {
         rail.layer.borderWidth = 0.5
         root.addSubview(info)
         metadata.font = .systemFont(ofSize: 13)
+        metadata.adjustsFontSizeToFitWidth = true
+        metadata.minimumScaleFactor = 0.8
         metadata.textColor = UIColor.white.withAlphaComponent(0.7)
         info.addSubview(metadata)
         for label in [nameLabel, audience, caption] {
@@ -520,6 +529,7 @@ final class PawlyGramClipsController: ViewController {
         super.containerLayoutUpdated(layout, transition: transition)
         let size = layout.size
         let rect = CGRect(origin: .zero, size: size)
+        if zoomOrigin != nil && rect.size != stage.bounds.size { endZoom(animated: false) }
         if !mini { stage.frame = rect }
         layoutSlots()
         shade.frame = rect
@@ -637,10 +647,11 @@ final class PawlyGramClipsController: ViewController {
             scrubber.frame = CGRect(x: 56, y: 0, width: w - 112, height: 40)
         }
         caption.numberOfLines = expanded ? 0 : 2
-        let actual = ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
+        let hasCaption = caption.text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let actual = hasCaption ? ceil(caption.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height) : 0
         let h = min(expanded ? min(300, max(64, infoBottom - reserved - 28)) : 40, actual)
         let y: CGFloat = 0
-        let extra: CGFloat = !expanded || metadata.text?.isEmpty != false ? 0 : 24
+        let extra: CGFloat = (expanded || !hasCaption) && metadata.text?.isEmpty == false ? 24 : 0
         let height = senderHeight + y + h + 46 + extra
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height - (seek ? 50 : 0), width: w, height: height)
         let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
@@ -757,6 +768,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func clearStage(loading: Bool) {
+        endZoom(animated: false)
         pagingAnimationID += 1
         pagingAnimator?.stopAnimation(true)
         pagingAnimator = nil
@@ -846,6 +858,7 @@ final class PawlyGramClipsController: ViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        endZoom(animated: false)
         if !mini { markDisplayedFriend() }
         showing = false
         cancelTaps()
@@ -977,6 +990,7 @@ final class PawlyGramClipsController: ViewController {
         let originId = origin?.author?.id ?? origin?.id.peerId
         if senderId != originId { setSender(originId) }
         if lastRendered != clip.id {
+            endZoom(animated: false)
             cancelTaps()
             stopBoost()
             expanded = false
@@ -1040,7 +1054,42 @@ final class PawlyGramClipsController: ViewController {
         return (digits.hasSuffix(".0") ? String(digits.dropLast(2)) : digits) + (scale == 1000 ? "K" : scale == 1_000_000 ? "M" : "B")
     }
 
+    @objc private func pinchMedia(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            cancelTaps()
+            guard showing, !mini, activeComments == nil, !refreshing, !pendingNext,
+                  pagingAnimator == nil, pagingOffset == 0, currentPlayer.hasFrame,
+                  gesture.numberOfTouches == 2, !scrubber.isTracking else { return }
+            stopBoost()
+            zoomOrigin = (gesture.location(in: stage), clean)
+            toast?.removeFromSuperview()
+            setClean(true)
+            setZoomBarHidden?(true)
+        case .changed:
+            break
+        default:
+            endZoom(animated: true)
+            return
+        }
+        guard let origin = zoomOrigin else { return }
+        guard gesture.numberOfTouches == 2, gesture.scale.isFinite else {
+            endZoom(animated: true)
+            return
+        }
+        currentPlayer.zoom(from: origin.anchor, to: gesture.location(in: stage), scale: gesture.scale)
+    }
+
+    private func endZoom(animated: Bool) {
+        guard let origin = zoomOrigin else { return }
+        zoomOrigin = nil
+        currentPlayer.resetZoom(animated: animated)
+        setZoomBarHidden?(false)
+        setClean(origin.clean)
+    }
+
     @objc private func singleTap(_ gesture: UITapGestureRecognizer) {
+        guard zoomOrigin == nil else { return }
         let now = CACurrentMediaTime()
         guard mini || (!clean && preferences.doubleTap && preferences.showLikes && current != nil) else {
             cancelTaps()
@@ -1093,7 +1142,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     override func tabBarSwipeAllowedDirections(at point: CGPoint) -> InteractiveTransitionGestureRecognizerDirections {
-        if !mini && players.count == 3 && (currentPlayer.hasSlides || !seekPanel.isHidden) { return [] }
+        if !mini && players.count == 3 && (zoomOrigin != nil || currentPlayer.hasSlides || !seekPanel.isHidden) { return [] }
         return super.tabBarSwipeAllowedDirections(at: point)
     }
 
@@ -1142,6 +1191,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func pan(_ gesture: UIPanGestureRecognizer) {
+        guard zoomOrigin == nil else { return }
         let reference = stage.superview ?? stage
         let translation = gesture.translation(in: reference)
         let velocity = gesture.velocity(in: reference)
@@ -1386,6 +1436,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func finishStep(_ step: Int) {
+        endZoom(animated: false)
         cancelTaps()
         guard current != nil else { return }
         stopBoost()
@@ -1459,7 +1510,7 @@ final class PawlyGramClipsController: ViewController {
         if gesture.state == .began {
             cancelTaps()
             let at = gesture.location(in: stage)
-            guard preferences.holdToSpeed, !mini, current != nil, at.x >= stage.bounds.width * 0.65,
+            guard zoomOrigin == nil, preferences.holdToSpeed, !mini, current != nil, at.x >= stage.bounds.width * 0.65,
                   at.y < rail.frame.minY, at.y > tabs.frame.maxY else { return }
             boosting = players[1].boost(true)
             speedTag.isHidden = !boosting

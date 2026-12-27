@@ -103,11 +103,21 @@ struct PawlyGramClip {
     let posted: Date?
     let counts: [Int?]
 
-    private static let hashtag = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}_])#[\p{L}\p{N}\p{M}_]+"#)
+    private static let hashtag = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}\p{M}_])(?:#[\p{L}\p{N}\p{M}_]+)+"#)
 
     static func hashtags(in text: String) -> [NSRange] {
-        let range = NSRange(location: 0, length: (text as NSString).length)
-        return hashtag?.matches(in: text, range: range).map { $0.range } ?? []
+        // Apply the word boundary to the entire run, then style each tag in UTF-16.
+        let source = text as NSString
+        var tags: [NSRange] = []
+        for match in hashtag?.matches(in: text, range: NSRange(location: 0, length: source.length)) ?? [] {
+            var start = match.range.location
+            for tag in source.substring(with: match.range).split(separator: "#") {
+                let length = 1 + tag.utf16.count
+                tags.append(NSRange(location: start, length: length))
+                start += length
+            }
+        }
+        return tags
     }
 
     func matches(channelLink: URL, sharedLink: URL, knownId: String?) -> Bool {

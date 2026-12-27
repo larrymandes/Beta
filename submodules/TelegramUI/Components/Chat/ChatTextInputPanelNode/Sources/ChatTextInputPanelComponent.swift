@@ -24,6 +24,7 @@ public final class ChatTextInputPanelComponent: Component {
         // Optional hooks for a chat panel embedded outside ChatController.
         public var embeddedKeyboard: UIInputView?
         public var embeddedRecording: ChatTextInputPanelMediaRecordingState?
+        public var embeddedSlowmode: ChatSlowmodeState?
         public var beginVoice: (() -> Void)?
         public var endVoice: ((Bool) -> Void)?
         public var previewVoice: (() -> Void)?
@@ -934,6 +935,9 @@ public final class ChatTextInputPanelComponent: Component {
                 return interfaceState.withUpdatedEffectiveInputState(component.externalState.textInputState)
             }
             presentationInterfaceState = presentationInterfaceState.updatedSendPaidMessageStars(component.paidMessagePrice)
+            if component.externalState.beginVoice != nil {
+                presentationInterfaceState = presentationInterfaceState.updatedSlowmodeState(component.externalState.embeddedSlowmode)
+            }
             
             if let sendAsConfiguration = component.sendAsConfiguration {
                 presentationInterfaceState = presentationInterfaceState.updatedSendAsPeers([SendAsPeer(

@@ -148,8 +148,11 @@ final class ClipComposer: UIView {
     }
 
     func activateInput() { panel?.activateInput() }
-    func configure(enabled: Bool) {
+    private var waiting: Bool { state.embeddedSlowmode != nil }
+
+    func configure(enabled: Bool, slowmode: ChatSlowmodeState?) {
         self.enabled = enabled
+        state.embeddedSlowmode = slowmode
         isUserInteractionEnabled = enabled && !encoding
     }
 
@@ -160,12 +163,12 @@ final class ClipComposer: UIView {
             inlineActions: [.init(kind: .inputMode(state.embeddedKeyboard == nil ? .stickers : .text), action: { [weak self] in self?.toggleKeyboard() })],
             leftAction: .init(kind: .empty, action: {}), secondaryLeftAction: nil, rightAction: nil,
             secondaryRightAction: nil, sendAsConfiguration: nil, placeholder: placeholder, isEnabled: enabled,
-            paidMessagePrice: nil, sendColor: nil, isSendDisabled: !enabled,
+            paidMessagePrice: nil, sendColor: nil, isSendDisabled: !enabled || waiting,
             hideKeyboard: false, insets: .zero, maxHeight: min(154, maximum), maxLength: 4096, allowConsecutiveNewlines: true,
             sendAction: { [weak self] in
                 guard let self else { return }
                 if self.holding { self.finish(true) }
-                else if self.enabled && !self.encoding { self.send?() }
+                else if self.enabled && !self.encoding && !self.waiting { self.send?() }
             }, sendContextAction: nil
         )
         let controls = (stickers: usingStickers, recording: state.embeddedRecording != nil, send: !inputTextState.isEmpty)
@@ -226,7 +229,7 @@ final class ClipComposer: UIView {
             }
             let interaction = ChatEntityKeyboardInputNode.Interaction(
                 sendSticker: { [weak self] reference, _, scheduled, _, _, _, _, _, _ in
-                    guard let self, self.mayInsert, !scheduled else { return false }
+                    guard let self, self.mayInsert, !self.waiting, !scheduled else { return false }
                     self.media?(reference.media, false)
                     return true
                 },
@@ -253,7 +256,7 @@ final class ClipComposer: UIView {
     }
 
     private func begin() {
-        guard enabled, !holding, !encoding, inputTextState.isEmpty else { return }
+        guard enabled, !waiting, !holding, !encoding, inputTextState.isEmpty else { return }
         generation += 1
         let token = generation
         holding = true

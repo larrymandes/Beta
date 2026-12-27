@@ -131,6 +131,8 @@ jobs:
           python3 build-system/Make/PostboxImportCheck.py
           xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           xcrun swiftc -frontend -parse submodules/MediaPlayer/Sources/MediaPlayer.swift \
+            submodules/TelegramCore/Sources/PendingMessages/StandaloneSendMessage.swift \
+            submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift \
             submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/{ChatTextInputPanelComponent,ChatTextInputPanelNode}.swift
           peer=submodules/TelegramUI/Components/PeerInfo
           xcrun swiftc -frontend -parse submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift \
@@ -170,8 +172,8 @@ jobs:
           precondition(PawlyGramClip.postURL("https://foo@www.tiktok.com/@sample/video/1234567890123456789") == nil)
           precondition(PawlyGramClip.firstPost(in: "Link https://vm.tiktok.com/AbC123/ today")?.host == "vm.tiktok.com")
           precondition(PawlyGramClip.firstPost(in: "https://tiktok.com.invalid/@sample/video/1234567890123456789") == nil)
-          let tags = "🐶 #клипы и #Paw_2 не#тег" as NSString
-          precondition(PawlyGramClip.hashtags(in: tags as String).map { tags.substring(with: $0) } == ["#клипы", "#Paw_2"])
+          let tags = "🐶 #клипы и #Paw_2 не#тег #love#fyp#кот #cafe\u{301}#123" as NSString
+          precondition(PawlyGramClip.hashtags(in: tags as String).map { tags.substring(with: $0) } == ["#клипы", "#Paw_2", "#love", "#fyp", "#кот", "#cafe\u{301}", "#123"])
           let short = URL(string: "https://vm.tiktok.com/AbC123/")!
           let other = URL(string: "https://vm.tiktok.com/Another/")!
           precondition(items[0].matches(channelLink: short, sharedLink: short, knownId: nil))

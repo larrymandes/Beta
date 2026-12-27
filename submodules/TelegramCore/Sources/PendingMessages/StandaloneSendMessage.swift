@@ -32,6 +32,15 @@ public enum StandaloneSendMessageStatus {
 public struct StandaloneSendMessagesError {
     public var peerId: PeerId
     public var reason: PendingMessageFailureReason?
+    public private(set) var slowmodeWait: Int32?
+
+    fileprivate init(peerId: PeerId, failure: PendingMessageFailureReason, description: String) {
+        self.init(peerId: peerId, reason: failure)
+        let prefix = "SLOWMODE_WAIT_"
+        if description.hasPrefix(prefix), let seconds = Int32(description.dropFirst(prefix.count)), seconds > 0 {
+            self.slowmodeWait = seconds
+        }
+    }
     
     public init(
         peerId: PeerId,
@@ -680,7 +689,7 @@ private func sendUploadedMessageContent(
                 if error.errorDescription.hasPrefix("FILEREF_INVALID") || error.errorDescription.hasPrefix("FILE_REFERENCE_") {
                     return StandaloneSendMessagesError(peerId: peerId, reason: nil)
                 } else if let failureReason = sendMessageReasonForError(error.errorDescription) {
-                    return StandaloneSendMessagesError(peerId: peerId, reason: failureReason)
+                    return StandaloneSendMessagesError(peerId: peerId, failure: failureReason, description: error.errorDescription)
                 }
                 return StandaloneSendMessagesError(peerId: peerId, reason: nil)
             }
@@ -830,7 +839,7 @@ private func sendUploadedGroupedMessageContent(
         }
         |> mapError { error -> StandaloneSendMessagesError in
             if let failureReason = sendMessageReasonForError(error.errorDescription) {
-                return StandaloneSendMessagesError(peerId: peerId, reason: failureReason)
+                return StandaloneSendMessagesError(peerId: peerId, failure: failureReason, description: error.errorDescription)
             }
             return StandaloneSendMessagesError(peerId: peerId, reason: nil)
         }
