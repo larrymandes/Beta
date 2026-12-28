@@ -101,15 +101,32 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
             |> then(combineLatest(signals) |> mapToSignal { results -> Signal<GetMessagesResult, GetMessagesError> in
                 return postbox.transaction { transaction -> GetMessagesResult in
                     var confirmed = Set<MessageId>()
+                    var remote = [MessageId: Message]()
                     for (peer, messages, chats, users) in results {
                         if !messages.isEmpty {
                             var storeMessages: [StoreMessage] = []
+                            // Match Telegram's public-channel search. A guest has no durable
+                            // history here, so do not depend on re-reading a random insertion.
+                            var peers: [PeerId: Peer] = [peer.id: peer]
+                            if requireServerResult {
+                                for user in users {
+                                    if let user = TelegramUser.merge(transaction.getPeer(user.peerId) as? TelegramUser, rhs: user) {
+                                        peers[user.id] = user
+                                    }
+                                }
+                                for chat in chats {
+                                    if let channel = mergeGroupOrChannel(lhs: transaction.getPeer(chat.peerId), rhs: chat) {
+                                        peers[channel.id] = channel
+                                    }
+                                }
+                            }
                             
                             for message in messages {
                                 if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum) {
                                     if requireServerResult {
                                         guard case let .Id(receivedId) = message.id, missingMessageIds.contains(receivedId),
                                               receivedId.peerId == peer.id, confirmed.insert(receivedId).inserted else { continue }
+                                        remote[receivedId] = locallyRenderedMessage(message: message, peers: peers)
                                         if transaction.getMessage(receivedId) != nil {
                                             transaction.updateMessage(receivedId, update: { _ in
                                                 return .update(message)
@@ -129,7 +146,7 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                     var loadedMessages:[Message] = []
                     // A deleted post or an empty RPC response must not resurrect stale Postbox data.
                     for messageId in missingMessageIds where !requireServerResult || confirmed.contains(messageId) {
-                        if let message = transaction.getMessage(messageId) {
+                        if let message = remote[messageId] ?? transaction.getMessage(messageId) {
                             loadedMessages.append(message)
                         }
                     }

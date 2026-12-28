@@ -119,6 +119,7 @@ struct PawlyGramClip {
         return nil
     }
 
+    let canSave: Bool
     let photos: [URL]
     let audio: URL?
     var channelId: Int32?
@@ -204,6 +205,9 @@ struct PawlyGramClip {
               handle.range(of: "^[a-zA-Z0-9_.]{1,64}$", options: .regularExpression) != nil,
               post["isAd"] as? Bool != true, post["isProhibited"] as? Bool != true,
               post["privateItem"] as? Bool != true, account["isEmbedBanned"] as? Bool != true else { return nil }
+        let controls = post["itemControl"] as? [String: Any]
+        self.canSave = post["downloadOff"] as? Bool != true && controls?["canDownload"] as? Bool != false &&
+            post["secret"] as? Bool != true && account["privateAccount"] as? Bool != true
         if let gallery = post["imagePost"] as? [String: Any] {
             guard let images = gallery["images"] as? [[String: Any]], !images.isEmpty, images.count <= 100 else { return nil }
             let slides: [URL] = images.compactMap { image in
@@ -264,5 +268,20 @@ struct PawlyGramClip {
             return [clip]
         }
         return []
+    }
+}
+
+// Use all available width for a normal portrait clip. The unused region belongs
+// below it. Shorter clips drift towards the centre of the unobstructed area.
+enum PGVideoLayout {
+    static func fit(_ source: CGSize, in bounds: CGRect, footer: CGFloat) -> CGRect {
+        guard source.width > 0, source.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / source.width, bounds.height / source.height)
+        let width = source.width * scale
+        let height = source.height * scale
+        let free = max(0, bounds.height - height)
+        let portrait = min(1, max(0, (source.height / source.width - 1.0) / (16.0 / 9.0 - 1.0)))
+        let y = max(0, free - footer) * (0.5 - 0.5 * portrait)
+        return CGRect(x: bounds.midX - width * 0.5, y: bounds.minY + y, width: width, height: height)
     }
 }

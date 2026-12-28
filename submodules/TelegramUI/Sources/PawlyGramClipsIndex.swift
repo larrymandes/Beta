@@ -33,6 +33,7 @@ final class PGTelegramWindow {
     func read(
         context: AccountContext,
         snapshot: PGSnapshot,
+        log: PGJournal,
         peerId: EnginePeer.Id,
         ids: [UInt64],
         completion: @escaping (Result) -> Void
@@ -63,13 +64,11 @@ final class PGTelegramWindow {
             self.cancel()
             completion(value)
         }
-        let signal = context.engine.messages.getVerifiedClipMessages(request)
-        subscription.set((signal |> deliverOnMainQueue).start(next: { value in
-            guard case let .result(messages) = value else { return }
+        subscription.set(PGPublicMessages.read(request, context: context, log: log) { result in
+            guard let messages = result else { finish(.unavailable); return }
             var byId = [EngineMessage.Id: EngineMessage]()
             var repeated = Set<EngineMessage.Id>()
-            for raw in messages {
-                let message = EngineMessage(raw)
+            for message in messages {
                 if byId.updateValue(message, forKey: message.id) != nil {
                     repeated.insert(message.id)
                 }
@@ -88,11 +87,7 @@ final class PGTelegramWindow {
                 ready.append(Bound(row: row, message: message, link: link))
             }
             finish(.ready(ready, missing: missing))
-        }, error: { _ in
-            finish(.unavailable)
-        }, completed: {
-            finish(.unavailable)
-        }))
+        })
     }
 }
 
@@ -102,9 +97,11 @@ final class PGIndexMonitor {
     struct Reference {
         let header: PGControl
         let message: EngineMessage.Id
-        let file: TelegramMediaFile
+        let parsed: PGDirectory?
+        let recent: [EngineMessage]
     }
     private let context: AccountContext
+    let log = PGJournal()
     private let key: String
     private let request = MetaDisposable()
     private var timeout: DispatchWorkItem?
@@ -125,7 +122,8 @@ final class PGIndexMonitor {
     }
 
     var checking: Bool { timeout != nil }
-    var allowed: Bool { resolved && (legacy || directory?.header.enabled == true) }
+    var needsUpdate: Bool { lastHeader?.requiresUpdate == true }
+    var allowed: Bool { resolved && !needsUpdate && (legacy || directory?.header.enabled == true) }
     var reason: String? {
         guard let lastHeader, !lastHeader.enabled else { return nil }
         return lastHeader.reason
@@ -137,16 +135,27 @@ final class PGIndexMonitor {
         guard timeout == nil, force || Date().timeIntervalSince(checkedAt) >= (allowed ? 45 : 15) else { return }
         generation &+= 1
         let token = generation
-        let timer = DispatchWorkItem { [weak self] in self?.finish(token, nil) }
+        log.add("Проверка канала индексов")
+        let timer = DispatchWorkItem { [weak self] in
+            self?.log.add("Манифест · тайм-аут")
+            self?.finish(token, nil)
+        }
         timeout = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: timer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22, execute: timer)
         let resolver = MetaDisposable()
         request.set(resolver)
         resolver.set((context.engine.peers.resolvePeerByName(name: "pawlygramindexes", referrer: nil)
         |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self, self.generation == token, case let .result(peer) = value else { return }
             guard let id = peer?.id, id.namespace == Namespaces.Peer.CloudChannel,
-                  id.id._internalGetInt64Value() == PGChannels.index else { self.finish(token, nil); return }
+                  id.id._internalGetInt64Value() == PGChannels.index else {
+                self.log.add("Не удалось подтвердить канал индексов")
+                self.finish(token, nil)
+                return
+            }
+            if case let .channel(channel)? = peer {
+                self.log.add("Канал индексов · \(channel.participationStatus)")
+            }
             self.search(id, token: token, targeted: false)
         }))
     }
@@ -159,14 +168,50 @@ final class PGIndexMonitor {
         |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in
             guard let self, token == self.generation else { return }
             let messages = result.0.messages.filter { $0.id.peerId == peer }.sorted { $0.id.id > $1.id.id }
-            for message in messages where message.text.hasPrefix("PawlyGramManifest") {
-                guard let control = PGControl.parse(message.text),
-                      control.revision >= (self.lastHeader?.revision ?? 0),
-                      let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first,
-                      file.fileName == "pg-manifest-\(control.revision).json",
-                      let size = file.size, (1...4194304).contains(size) else { self.finish(token, nil); return }
-                UserDefaults.standard.set(message.text, forKey: self.key)
-                self.finish(token, Reference(header: control, message: message.id, file: file))
+            self.log.add("Индексы · сообщений \(messages.count) · поиск \(targeted)")
+            for raw in messages {
+                let message = EngineMessage(raw)
+                let file = message.media.compactMap { $0 as? TelegramMediaFile }.first
+                let name = file?.fileName ?? ""
+                let modern = name.hasPrefix("PawlyGramManifest-") && name.hasSuffix(".json")
+                guard modern || message.text.hasPrefix("PawlyGramManifest") else { continue }
+                let old = modern ? nil : PGControl.parse(message.text)
+                guard let file, let size = file.size, (1...4194304).contains(size),
+                      modern || (old != nil && name == "pg-manifest-\(old?.revision ?? 0).json") else {
+                    self.log.add("Манифест · неверное имя или размер")
+                    self.finish(token, nil)
+                    return
+                }
+                let recent = messages.map { EngineMessage($0) }
+                if let current = self.directory, current.message == message.id, modern {
+                    self.finish(token, Reference(header: current.header, message: message.id, parsed: current.parsed, recent: recent))
+                    return
+                }
+                if let old, !old.enabled, old.revision >= (self.lastHeader?.revision ?? 0) {
+                    self.finish(token, Reference(header: old, message: message.id, parsed: nil, recent: recent))
+                    return
+                }
+                let task = MetaDisposable()
+                self.request.set(task)
+                task.set(PGDocument.fetch(message, file: file, context: self.context, log: self.log) { [weak self] bytes in
+                    guard let self, self.generation == token else { return }
+                    guard let bytes else { self.finish(token, nil); return }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let header = old ?? PGControl.document(bytes, filename: name)
+                        let parsed = header.flatMap { PGDirectory.read(bytes, control: $0, message: message.id.id) }
+                        if let header, let subjects = parsed?.subjects { PGTopics.install(subjects, revision: header.revision) }
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.generation == token else { return }
+                            guard let header, header.revision >= (self.lastHeader?.revision ?? 0),
+                                  !header.enabled || parsed != nil else {
+                                self.log.add("Манифест · ошибка версии, хеша или структуры")
+                                self.finish(token, nil)
+                                return
+                            }
+                            self.finish(token, Reference(header: header, message: message.id, parsed: parsed, recent: recent))
+                        }
+                    }
+                })
                 return
             }
             if !targeted {
@@ -188,7 +233,13 @@ final class PGIndexMonitor {
         checkedAt = Date()
         self.legacy = legacy
         directory = reference
-        if let reference { lastHeader = reference.header }
+        if let reference {
+            lastHeader = reference.header
+            if let data = try? JSONEncoder().encode(reference.header) {
+                UserDefaults.standard.set(PGControl.marker + String(decoding: data, as: UTF8.self), forKey: key)
+            }
+            log.add("Манифест v\(reference.header.schema) · \(reference.header.revision) · частей \(reference.parsed?.parts.count ?? 0) · доступ \(reference.header.enabled) · обновление \(needsUpdate)")
+        } else { log.add(legacy ? "Каталог PGC2" : "Манифест недоступен") }
         resolved = true
         changed?()
     }
@@ -391,6 +442,9 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                     result.topics[key] = max(-12, min(12, (result.topics[key] ?? 0) + delta))
                 }
             }
+            if let topics = PGTopics.shared {
+                result.topics = result.topics.filter { UInt16($0.key).flatMap { topics.names[$0] } != nil }
+            }
             let value = result
             DispatchQueue.main.async { completion(value) }
         }
@@ -464,28 +518,6 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         }
     }
 
-    private func fetchDocument(_ file: TelegramMediaFile, token: Int, completion: @escaping (Data?) -> Void) {
-        let resource = EngineMediaResource(file.resource)
-        let read = MetaDisposable()
-        subscription.set(read)
-        read.set((context.engine.resources.data(resource: resource)
-        |> filter { $0.isComplete } |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
-            guard let self, self.generation == token else { return }
-            self.worker.async {
-                let bytes = value.read()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.generation == token else { return }
-                    completion(bytes)
-                }
-            }
-        }))
-        fetch.set((context.engine.resources.fetchedResource(resource: resource)
-        |> deliverOnMainQueue).start(error: { [weak self] _ in
-            guard self?.generation == token else { return }
-            completion(nil)
-        }))
-    }
-
     private func loadCatalog(_ done: @escaping () -> Void) {
         if monitor.legacy { loadLegacy(done); return }
         guard let reference = monitor.directory, reference.header.enabled else {
@@ -528,16 +560,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
             }
             self.loadPart(done)
         }
-        let work = DispatchWorkItem { finish(nil) }
-        timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: work)
-        fetchDocument(reference.file, token: token) { [weak self] bytes in
-            guard let self, let bytes else { finish(nil); return }
-            self.worker.async {
-                let directory = PGDirectory.read(bytes, control: reference.header, message: reference.message.id)
-                DispatchQueue.main.async { finish(directory) }
-            }
-        }
+        finish(reference.parsed)
     }
 
     private func loadPart(_ done: @escaping () -> Void) {
@@ -563,30 +586,51 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
             }
             done()
         }
-        let work = DispatchWorkItem { finish(nil) }
+        let log = monitor.log
+        log.add("Часть \(part.bucket) · #\(part.mid) · \(part.count) клипов")
+        let work = DispatchWorkItem { log.add("Часть · тайм-аут"); finish(nil) }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 24, execute: work)
-        let resolve = MetaDisposable()
-        subscription.set(resolve)
-        resolve.set((context.engine.messages.getVerifiedClipMessages([key]) |> deliverOnMainQueue).start(next: { [weak self] value in
-            guard let self, token == self.generation, case let .result(messages) = value else { return }
-            guard let message = messages.first(where: { $0.id == key }),
-                  let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first,
-                  file.fileName == "pg-part-\(part.bucket)-\(part.revision).bin",
-                  file.size == Int64(part.size) else { finish(nil); return }
-            self.fetchDocument(file, token: token) { [weak self] bytes in
-                guard let self, let bytes else { finish(nil); return }
+        let download: (EngineMessage) -> Void = { [weak self] message in
+            guard let self, self.generation == token else { return }
+            guard message.id == key, let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first,
+                  file.fileName == "pg-part-\(part.bucket)-\(part.revision).bin", file.size == Int64(part.size) else {
+                log.add("Часть · не совпадает имя или размер")
+                finish(nil)
+                return
+            }
+            let task = MetaDisposable()
+            self.fetch.set(task)
+            task.set(PGDocument.fetch(message, file: file, context: self.context, log: log) { [weak self] bytes in
+                guard let self, self.generation == token else { return }
+                guard let bytes else { finish(nil); return }
                 self.worker.async {
                     guard let snapshot = part.read(bytes) else {
-                        DispatchQueue.main.async { finish(nil) }
+                        DispatchQueue.main.async { log.add("Часть · не прошла проверку хеша или записей"); finish(nil) }
                         return
                     }
                     if let cache { try? bytes.write(to: cache, options: .atomic) }
                     let model = PGRanker(snapshot)
-                    DispatchQueue.main.async { finish(model) }
+                    DispatchQueue.main.async { log.add("Проверено записей \(snapshot.rows.count)"); finish(model) }
                 }
+            })
+        }
+        if let message = reference.recent.first(where: { $0.id == key }) {
+            log.add("Часть · из истории публичного канала")
+            download(message)
+            return
+        }
+        let resolve = MetaDisposable()
+        subscription.set(resolve)
+        resolve.set(PGPublicMessages.read([key], context: context, log: log) { [weak self] messages in
+            guard let self, token == self.generation else { return }
+            guard let message = messages?.first(where: { $0.id == key }) else {
+                log.add("Часть · сообщение недоступно")
+                finish(nil)
+                return
             }
-        }, error: { _ in finish(nil) }))
+            download(message)
+        })
     }
 
     private func rememberFeatures(_ model: PGRanker) {
@@ -656,7 +700,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                             DispatchQueue.main.async { finish(model, bytes) }
                         }
                     }))
-                    self.fetch.set((self.context.engine.resources.fetchedResource(resource: resource)
+                    self.fetch.set((self.context.engine.resources.fetch(reference: .media(media: .message(message: MessageReference(message), media: file), resource: file.resource), userLocation: .peer(id), userContentType: .file)
                     |> deliverOnMainQueue).start(error: { _ in finish(nil, nil) }))
                     return
                 }
@@ -690,12 +734,14 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                 let finish: (PGTelegramWindow.Result) -> Void = { [weak self] result in
                     guard let self, self.generation == token else { return }
                     self.cancel()
-                    guard case let .ready(rows, _) = result else {
+                    guard case let .ready(rows, missing) = result else {
+                        self.monitor.log.add("Посты · ошибка запроса или тайм-аут")
                         if self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
                         else { self.fallback = true }
                         done([])
                         return
                     }
+                    self.monitor.log.add("Посты · подтверждено \(rows.count) из \(ids.count), отсутствуют \(missing.count)")
                     for pick in picks { self.reasons[pick.id] = pick }
                     for bound in rows {
                         self.served[bound.row.tiktokId] = bound.row
@@ -714,7 +760,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                 let timer = DispatchWorkItem { finish(.unavailable) }
                 self.timeout = timer
                 DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timer)
-                self.window.read(context: self.context, snapshot: model.snapshot, peerId: peer, ids: ids, completion: finish)
+                self.window.read(context: self.context, snapshot: model.snapshot, log: self.monitor.log, peerId: peer, ids: ids, completion: finish)
             }
         }
     }
@@ -731,7 +777,7 @@ final class PGHiddenScreen: UITableViewController {
         self.model = model
         ru = russian
         super.init(style: .insetGrouped)
-        topics = model.history.hiddenTags.sorted()
+        topics = model.history.hiddenTags.filter { PGTopics.shared?.names[$0] != nil }.sorted()
         authors = model.history.hiddenAuthors.sorted()
     }
     required init?(coder: NSCoder) { fatalError() }

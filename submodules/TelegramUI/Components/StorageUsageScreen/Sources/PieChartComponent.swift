@@ -211,6 +211,7 @@ final class PieChartComponent: Component {
         struct Item: Equatable {
             var id: AnyHashable
             var displayValue: Double
+            var valueLabel: String?
             var displaySize: Int64
             var value: Double
             var color: UIColor
@@ -1352,7 +1353,7 @@ final class PieChartComponent: Component {
                         theme: component.theme,
                         fractionText: fractionString,
                         title: item.title,
-                        sizeText: dataSizeString(Int(item.displaySize), formatting: DataSizeStringFormatting(strings: component.strings, decimalSeparator: "."))
+                        sizeText: item.valueLabel ?? dataSizeString(Int(item.displaySize), formatting: DataSizeStringFormatting(strings: component.strings, decimalSeparator: "."))
                     )),
                     environment: {},
                     containerSize: availableSize
@@ -1395,5 +1396,40 @@ final class PieChartComponent: Component {
     
     func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
         return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
+    }
+}
+
+// Reuse Telegram's segmented ring and selection animation for weighted topics.
+// The tooltip for a score shows points, not a byte count.
+public final class TopicDistributionView: UIView {
+    private let chart = ComponentView<Empty>()
+    private let context: AccountContext
+
+    public init(context: AccountContext) {
+        self.context = context
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    public func display(_ values: [(String, Double, UIColor)], animated: Bool) {
+        let data = context.sharedContext.currentPresentationData.with { $0 }
+        let total = values.reduce(0.0) { $0 + $1.1 }
+        guard total > 0 else { return }
+        let items: [PieChartComponent.ChartData.Item] = values.enumerated().map { index, value in
+            let fraction = value.1 / total
+            var item = PieChartComponent.ChartData.Item(id: AnyHashable(index), displayValue: fraction, displaySize: 0,
+                value: fraction, color: value.2, particle: nil, title: value.0, mergeable: false, mergeFactor: 1.0)
+            item.valueLabel = String(format: "%.2f", value.1)
+            return item
+        }
+        let transition: ComponentTransition = animated && !UIAccessibility.isReduceMotionEnabled
+            ? ComponentTransition(animation: .curve(duration: 0.4, curve: .spring)) : .immediate
+        let size = chart.update(transition: transition, component: AnyComponent(PieChartComponent(
+            theme: data.theme, strings: data.strings, emptyColor: data.theme.list.itemAccentColor,
+            chartData: PieChartComponent.ChartData(items: items))), environment: {}, containerSize: CGSize(width: 240, height: 200))
+        if let chartView = chart.view {
+            if chartView.superview == nil { addSubview(chartView) }
+            chartView.frame = CGRect(origin: .zero, size: size)
+        }
     }
 }

@@ -386,7 +386,7 @@ private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURL
         var friendKey: String?
         if case let .chat(peerId, message, _) = urlContext, let message {
             let clipMessage = EngineMessage(message)
-            if clipMessage.id.peerId == peerId, clipMessage.effectivelyIncoming(context.account.peerId) {
+            if clipMessage.id.peerId == peerId, peerId.namespace != Namespaces.Peer.SecretChat {
                 friendKey = PawlyGramClipsFeed.friendKey(clipMessage.id)
                 sourceMessage = clipMessage
             }

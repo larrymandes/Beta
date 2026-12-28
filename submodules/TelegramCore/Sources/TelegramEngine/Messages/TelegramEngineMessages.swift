@@ -285,6 +285,23 @@ public extension TelegramEngine {
             return _internal_checkUrlAuthMatchCode(account: self.account, url: url, matchCode: matchCode)
         }
 
+        // A newly sent review card may not have reached the full-text search index yet.
+        // For public channels also support a window ending at an exact post id.
+        public func clipHistory(peer: EnginePeer.Id, endingAt id: EngineMessage.Id? = nil) -> Signal<[EngineMessage], NoError> {
+            guard peer.namespace != Namespaces.Peer.SecretChat, id == nil || id?.peerId == peer else { return .single([]) }
+            let location = SearchMessagesLocation.peer(peerId: peer, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+            return _internal_searchMessages(account: self.account, location: location, query: "", state: nil, centerId: id, limit: id == nil ? 12 : 100, clipOffset: id == nil ? 0 : -1)
+            |> map { result, _ in result.messages.filter { $0.id.peerId == peer }.map { EngineMessage($0) } }
+        }
+
+        public func neighboringClips(_ id: EngineMessage.Id, direction: Int) -> Signal<[EngineMessage], NoError> {
+            guard id.namespace == Namespaces.Message.Cloud, id.peerId.namespace != Namespaces.Peer.SecretChat else { return .single([]) }
+            let location = SearchMessagesLocation.peer(peerId: id.peerId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+            let shift: Int32 = direction == 0 ? -25 : (direction > 0 ? -50 : 0)
+            return _internal_searchMessages(account: self.account, location: location, query: "tiktok", state: nil, centerId: id, limit: 50, clipOffset: shift)
+            |> map { result, _ in result.messages.filter { $0.id.peerId == id.peerId }.map { EngineMessage($0) } }
+        }
+
         public func searchMessages(location: SearchMessagesLocation, query: String, state: SearchMessagesState?, centerId: MessageId? = nil, limit: Int32 = 100) -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> {
             return _internal_searchMessages(account: self.account, location: location, query: query, state: state, centerId: centerId, limit: limit)
         }

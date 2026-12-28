@@ -91,6 +91,14 @@ struct PGStatistics {
 final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
     private let model: PGStatisticsModel
     private let ru: Bool
+    var drawChart: ((UIView, [(String, Double, UIColor)]) -> Void)?
+    private let chart = UIView()
+    private let chartTitle = UILabel()
+    private let center = UILabel()
+    private let chartLegend = UILabel()
+    private let mode = UISegmentedControl()
+    private let header = UIView()
+    private var colors = [UInt16: UIColor]()
     private let search = UISearchController(searchResultsController: nil)
     private var stats: PGStatistics?
     private var topics = [PGStatistics.Topic]()
@@ -114,6 +122,73 @@ final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
+        for (i, title) in (ru ? ["Интересы", "Недавние", "Снижение"] : ["Interests", "Recent", "Reduced"]).enumerated() {
+            mode.insertSegment(withTitle: title, at: i, animated: false)
+        }
+        mode.selectedSegmentIndex = 0
+        mode.addTarget(self, action: #selector(changeMode), for: .valueChanged)
+        header.frame = CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 335)
+        for label in [center, chartTitle, chartLegend] {
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.8
+        }
+        center.font = .systemFont(ofSize: 24, weight: .semibold)
+        chartTitle.font = .systemFont(ofSize: 21, weight: .semibold)
+        chartLegend.font = .systemFont(ofSize: 14)
+        chartLegend.textColor = .secondaryLabel
+        chartLegend.numberOfLines = 2
+        header.addSubview(chart)
+        header.addSubview(center)
+        header.addSubview(chartTitle)
+        header.addSubview(chartLegend)
+        header.addSubview(mode)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let w = header.bounds.width
+        chart.frame = CGRect(x: floor((w - 240) / 2), y: 6, width: 240, height: 200)
+        center.frame = CGRect(x: (w - 92) / 2, y: 88, width: 92, height: 36)
+        chartTitle.frame = CGRect(x: 14, y: 213, width: w - 28, height: 26)
+        chartLegend.frame = CGRect(x: 24, y: 243, width: w - 48, height: 39)
+        mode.frame = CGRect(x: 24, y: 294, width: w - 48, height: 35)
+    }
+
+    private func weight(_ item: PGStatistics.Topic) -> Double {
+        if item.hidden { return 0 }
+        switch mode.selectedSegmentIndex {
+        case 1: return max(0, item.recent)
+        case 2: return max(0, -item.total)
+        default: return max(0, item.total)
+        }
+    }
+
+    @objc private func changeMode() { updateSearchResults(for: search) }
+
+    private func refreshChart() {
+        guard !filtering, let drawChart, stats != nil else {
+            if tableView.tableHeaderView != nil { tableView.tableHeaderView = nil }
+            return
+        }
+        let active = topics.filter { weight($0) > 0 }
+        let palette: [UIColor] = [.systemBlue, .systemTeal, .systemOrange, .systemIndigo, .systemPink, .systemGreen]
+        var slices: [(String, Double, UIColor)] = []
+        colors.removeAll()
+        for (i, topic) in active.prefix(5).enumerated() {
+            slices.append((topic.name, weight(topic), palette[i]))
+            colors[topic.id] = palette[i]
+        }
+        if active.count > 5 {
+            slices.append((ru ? "Другие" : "Other", active.dropFirst(5).reduce(0.0) { $0 + weight($1) }, palette[5]))
+        }
+        chartTitle.text = mode.selectedSegmentIndex == 2 ? (ru ? "Реже в ленте" : "Less in your feed") : (ru ? "Влияние тем" : "Topic influence")
+        chartLegend.text = active.isEmpty ? (ru ? "Пока нет оценок. Выберите тему ниже, чтобы изменить её вес." : "No scores yet. Select a topic below to adjust it.") :
+            (ru ? "В центре — число тем. Нажмите на сектор, чтобы увидеть его долю и баллы." : "Topic count in the centre. Tap a slice for its share and score.")
+        center.text = active.isEmpty ? "—" : String(active.count)
+        chart.isHidden = active.isEmpty
+        if !active.isEmpty { drawChart(chart, slices) }
+        if tableView.tableHeaderView == nil { tableView.tableHeaderView = header }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -138,7 +213,9 @@ final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
 
     func updateSearchResults(for searchController: UISearchController) {
         let query = searchController.searchBar.text ?? ""
-        topics = (stats?.topics ?? []).filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || String($0.id) == query }
+        let keys = query.isEmpty ? Set<UInt16>() : Set(PGTopics.shared?.search(query) ?? [])
+        topics = (stats?.topics ?? []).filter { query.isEmpty || keys.contains($0.id) }.sorted { weight($0) > weight($1) }
+        refreshChart()
         tableView.reloadData()
     }
 
@@ -158,14 +235,23 @@ final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         if indexPath.section == 0 {
             let row = overview[indexPath.row]
+            let icons = ["play.rectangle", "photo", "square.stack", "checkmark.circle", "forward.end", "heart", "bubble.left", "paperplane", "hand.thumbsup", "hand.thumbsdown", "app", "arrow.down.circle"]
+            if indexPath.row < icons.count {
+                cell.imageView?.image = UIImage(systemName: icons[indexPath.row])
+                cell.imageView?.tintColor = [UIColor.systemBlue, .systemTeal, .systemIndigo, .systemGreen, .systemOrange, .systemPink][indexPath.row % 6]
+            }
             cell.textLabel?.text = row.0
             cell.detailTextLabel?.text = row.1
             cell.selectionStyle = .none
         } else {
             let t = topics[indexPath.row]
             cell.textLabel?.text = t.name
+            if let color = colors[t.id], !filtering {
+                cell.imageView?.image = UIImage(systemName: "circle.fill")
+                cell.imageView?.tintColor = color
+            }
             cell.textLabel?.numberOfLines = 0
-            cell.detailTextLabel?.text = t.hidden ? (ru ? "Скрыта" : "Hidden") : PGStatistics.Topic.score(t.total)
+            cell.detailTextLabel?.text = t.hidden ? (ru ? "Скрыта" : "Hidden") : PGStatistics.Topic.score(mode.selectedSegmentIndex == 1 ? t.recent : t.total)
             if !t.hidden && t.total != 0 { cell.detailTextLabel?.textColor = t.total > 0 ? .systemGreen : .systemOrange }
             cell.accessoryType = .disclosureIndicator
         }

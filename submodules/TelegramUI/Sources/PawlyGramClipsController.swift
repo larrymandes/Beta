@@ -1,6 +1,7 @@
 import UIKit
 import AccountContext
 import SettingsUI
+import StorageUsageScreen
 import TelegramCore
 import Display
 import AsyncDisplayKit
@@ -167,6 +168,9 @@ final class PawlyGramClipsController: ViewController {
     private let refreshLabel = UILabel()
     private let edgeLoader = UIActivityIndicatorView(style: .medium)
     private let shade = CAGradientLayer()
+    private let gallery = PGGallery()
+    private let reviewBar = PGReviewBar()
+    private let tabGlass = UIVisualEffectView()
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
     private let rail = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let info = UIView()
@@ -247,6 +251,7 @@ final class PawlyGramClipsController: ViewController {
         feed.stopped = { [weak self] in
             guard let self, self.players.count == 3 else { return }
             self.coverTask?.cancel()
+            self.gallery.cancel()
             self.activeComments?.navigationController?.dismiss(animated: false)
             if self.mini { self.closeMini() }
             self.resetStage()
@@ -314,6 +319,7 @@ final class PawlyGramClipsController: ViewController {
         network.cancel()
         watchTimer?.invalidate()
         senderDisposable.dispose()
+        gallery.cancel()
         avatarTask?.cancel()
         coverTask?.cancel()
         overlay?.isHidden = true
@@ -383,13 +389,43 @@ final class PawlyGramClipsController: ViewController {
         tabs.addGestureRecognizer(repeatTap)
         tabs.overrideUserInterfaceStyle = .dark
         tabs.selectedSegmentIndex = 0
-        tabs.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        if #available(iOS 26.0, *) {
+            tabGlass.effect = UIGlassEffect(style: .regular)
+        } else {
+            tabGlass.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            tabGlass.layer.borderWidth = 0.5
+            tabGlass.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        }
+        tabGlass.overrideUserInterfaceStyle = .dark
+        tabGlass.isUserInteractionEnabled = false
+        tabGlass.layer.cornerRadius = 21
+        tabGlass.clipsToBounds = true
+        root.addSubview(tabGlass)
+        tabs.backgroundColor = .clear
         tabs.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.24)
         tabs.setTitleTextAttributes([.foregroundColor: UIColor.white.withAlphaComponent(0.78), .font: UIFont.systemFont(ofSize: 15, weight: .medium)], for: .normal)
         tabs.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 15, weight: .semibold)], for: .selected)
         tabs.layer.cornerRadius = 21
         tabs.layer.masksToBounds = true
         root.addSubview(tabs)
+        reviewBar.context = context
+        reviewBar.pick = { [weak self] picker in
+            let sheet = UINavigationController(rootViewController: picker)
+            sheet.sheetPresentationController?.detents = [.medium(), .large()]
+            sheet.sheetPresentationController?.prefersGrabberVisible = true
+            self?.present(sheet, animated: true)
+        }
+        reviewBar.notice = { [weak self] text in self?.notice(text) }
+        reviewBar.done = { [weak self] from, next in
+            guard let self, self.showing, self.feed.permitted, let clip = self.current, self.feed.sender(clip)?.id == from.source.id else { return }
+            if self.preferences.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+            if let next {
+                self.openPost(next.link, message: next.source, key: PawlyGramClipsFeed.friendKey(next.source.id))
+            } else {
+                self.notice(self.tr("Больше нет заявок на проверку", "Review queue finished"), symbol: "checkmark.circle")
+            }
+        }
+        root.addSubview(reviewBar)
 
         refreshPill.isHidden = true
         refreshPill.clipsToBounds = true
@@ -552,6 +588,9 @@ final class PawlyGramClipsController: ViewController {
         let left = layout.safeInsets.left + 16
         let tabWidth = min(size.width - 30, tabs.numberOfSegments == 3 ? 312 : 218)
         tabs.frame = CGRect(x: (size.width - tabWidth) / 2, y: top, width: tabWidth, height: 42)
+        tabGlass.frame = tabs.frame
+        let reviewWidth = min(390, max(0, size.width - 24))
+        reviewBar.frame = CGRect(x: (size.width - reviewWidth) / 2, y: tabs.frame.maxY + 9, width: reviewWidth, height: 44)
         layoutVideo()
         speedTag.frame = CGRect(x: size.width / 2 - 44, y: top + 50, width: 88, height: 32)
         rail.frame.origin.x = size.width - layout.safeInsets.right - 58
@@ -572,7 +611,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func layoutVideo() {
-        let inset = mini || clean ? UIEdgeInsets.zero : UIEdgeInsets(top: tabs.frame.maxY + 6, left: 0, bottom: bottomExclusion + 6, right: 0)
+        let inset = mini || clean ? UIEdgeInsets.zero : UIEdgeInsets(top: 0, left: 0, bottom: bottomExclusion, right: 0)
         for player in players { player.fitInsets = preferences.fitVideo ? inset : nil }
     }
 
@@ -589,6 +628,7 @@ final class PawlyGramClipsController: ViewController {
     private func layoutActions() {
         layoutVideo()
         tabs.isHidden = clean || tabs.numberOfSegments < 2
+        tabGlass.isHidden = tabs.isHidden
         var offset: CGFloat = 0
         for (i, button) in buttons.enumerated() {
             button.isHidden = (i == 0 && !preferences.showLikes) || (i == 1 && !preferences.showComments)
@@ -626,7 +666,7 @@ final class PawlyGramClipsController: ViewController {
     private func setSender(_ id: EnginePeer.Id?) {
         senderDisposable.set(nil)
         senderId = id
-        let author = sharedPost?.message.author ?? current.flatMap { feed.sender($0)?.author }
+        let author = current.flatMap { feed.sender($0)?.author } ?? sharedPost?.message.author
         senderPeer = author?.id == id ? author : nil
         if let id {
             senderDisposable.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id))
@@ -753,6 +793,7 @@ final class PawlyGramClipsController: ViewController {
         seekPanel.alpha = alpha
         info.alpha = alpha
         rail.alpha = alpha
+        reviewBar.alpha = alpha
     }
 
     private func prepareNeighbors() {
@@ -809,6 +850,7 @@ final class PawlyGramClipsController: ViewController {
             seekPanel.alpha = 1
             info.alpha = 1
             rail.alpha = 1
+            reviewBar.alpha = 1
         }
         layoutSlots()
     }
@@ -935,7 +977,7 @@ final class PawlyGramClipsController: ViewController {
             render()
             return
         }
-        index = min(index, feed.items.count - 1)
+        index = feed.anchorIndex(previous: lastFriendKey) ?? min(index, feed.items.count - 1)
         if pendingNext {
             if index + 1 < feed.items.count {
                 pendingNext = false
@@ -967,6 +1009,10 @@ final class PawlyGramClipsController: ViewController {
 
     private func endNotice() {
         if mini { return }
+        if feed.reviewing {
+            notice(tr("Это последняя карточка в чате", "Last review card in this chat"))
+            return
+        }
         if feed.friends && !feed.failed && !feed.hasOlder {
             notice(tr("Вы посмотрели все клипы друзей", "All friends’ clips watched"), symbol: "checkmark.circle")
             return
@@ -974,9 +1020,16 @@ final class PawlyGramClipsController: ViewController {
         notice(feed.failed ? tr("Часть публикаций недоступна. Обновите ленту", "Some posts are unavailable. Refresh to retry") : tr("Это все публикации", "You're all caught up"))
     }
 
+    private func updateReview() {
+        let card = current.flatMap { feed.sender($0) }.flatMap { PGReviewCard($0) }
+        reviewBar.update(card, russian: russian, hidden: clean || mini || !feed.reviewing)
+    }
+
     private func render() {
         let clip = current
-        tabs.isHidden = clean || tabs.numberOfSegments < 2 || feed.disabledReason != nil
+        updateReview()
+        tabs.isHidden = clean || tabs.numberOfSegments < 2 || feed.disabledReason != nil || feed.recommendations.monitor.needsUpdate
+        tabGlass.isHidden = tabs.isHidden
         empty.isHidden = clip != nil || feed.loading
         seenRow.isHidden = empty.isHidden || !feed.friends || !feed.hasFriendSources
         if !seenRow.isHidden {
@@ -991,7 +1044,10 @@ final class PawlyGramClipsController: ViewController {
             clearStage(loading: feed.loading)
             guard !feed.loading else { return }
             let message: String
-            if let reason = feed.disabledReason {
+            if feed.recommendations.monitor.needsUpdate {
+                message = tr("Доступно новое обновление", "Update available")
+                seenRow.isHidden = true
+            } else if let reason = feed.disabledReason {
                 message = tr("Лента отключена", "Feed disabled") + "\n\n" + reason
                 seenRow.isHidden = true
             } else if !feed.permitted {
@@ -1014,14 +1070,21 @@ final class PawlyGramClipsController: ViewController {
             }
             let repeatSeen = feed.permitted && feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed
             let hint = repeatSeen ? tr("\nПоказать просмотренные", "\nShow watched clips") : tr("\nНажмите для обновления", "\nTap to refresh")
-            empty.setTitle(message + (feed.hasOlder ? "" : hint), for: .normal)
+            if feed.recommendations.monitor.needsUpdate {
+                let text = NSMutableAttributedString(string: message + "\n\n")
+                text.append(NSAttributedString(string: tr("Обновить PawlyGram", "Update PawlyGram"), attributes: [.foregroundColor: UIColor.systemBlue]))
+                empty.setAttributedTitle(text, for: .normal)
+            } else {
+                empty.setAttributedTitle(nil, for: .normal)
+                empty.setTitle(message + (feed.hasOlder ? "" : hint), for: .normal)
+            }
             return
         }
         stageLoading = false
         lastPostId = clip.channelId
         lastFriendKey = clip.friendKey
         let origin = sourceMessage(for: clip)
-        let originId = origin?.author?.id ?? origin?.id.peerId
+        let originId = feed.reviewing ? nil : (origin?.author?.id ?? origin?.id.peerId)
         if senderId != originId { setSender(originId) }
         if lastRendered != clip.id {
             endZoom(animated: false)
@@ -1422,6 +1485,7 @@ final class PawlyGramClipsController: ViewController {
                     seekPanel.alpha = 1
                     info.alpha = 1
                     rail.alpha = 1
+            reviewBar.alpha = 1
                 }
             } else {
                 finishStep(step)
@@ -1519,6 +1583,7 @@ final class PawlyGramClipsController: ViewController {
             seekPanel.alpha = 1
             info.alpha = 1
             rail.alpha = 1
+            reviewBar.alpha = 1
         }
         layoutSlots()
         render()
@@ -1526,6 +1591,10 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func emptyTapped() {
+        if feed.recommendations.monitor.needsUpdate, let url = URL(string: "https://github.com/larrymandes/PawlyGram-iOS/releases/latest") {
+            UIApplication.shared.open(url)
+            return
+        }
         if feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed {
             feed.reset(liked: false, reload: true, repeatSeen: true)
             render()
@@ -1593,7 +1662,9 @@ final class PawlyGramClipsController: ViewController {
         }
         if mini { restore() }
         setClean(false)
-        tabs.selectedSegmentIndex = 0
+        let review = message.flatMap { PGReviewCard($0) } != nil
+        let inChat = review || (preferences.showFriends && preferences.chatSequence)
+        tabs.selectedSegmentIndex = inChat && preferences.showFriends ? 1 : 0
         index = 0
         pendingNext = false
         sharedPost = message.map { (url, $0) }
@@ -1608,7 +1679,7 @@ final class PawlyGramClipsController: ViewController {
         rail.isHidden = true
         empty.isHidden = true
         edgeLoader.stopAnimating()
-        feed.reset(liked: false, link: url)
+        feed.reset(liked: false, link: url, origin: message, friends: inChat)
         render()
     }
 
@@ -1768,13 +1839,15 @@ final class PawlyGramClipsController: ViewController {
         for (i, title) in names.enumerated() { tabs.insertSegment(withTitle: title, at: i, animated: false) }
         tabs.selectedSegmentIndex = selection
         let width: CGFloat = min(max(0, tabs.superview?.bounds.width ?? 0) - 30, names.count == 3 ? 312 : 218)
-        if width > 0 { tabs.bounds.size.width = width }
+        if width > 0 { tabs.bounds.size.width = width; tabGlass.frame = tabs.frame }
     }
 
     private func setClean(_ value: Bool) {
         clean = value
+        updateReview()
         layoutVideo()
         tabs.isHidden = value || tabs.numberOfSegments < 2
+        tabGlass.isHidden = tabs.isHidden
         info.isHidden = value || current == nil
         rail.isHidden = info.isHidden
         shade.isHidden = value
@@ -1909,8 +1982,19 @@ final class PawlyGramClipsController: ViewController {
             model.whenReady { [weak presenter, weak self] in
                 guard let presenter, let self else { return }
                 let screen: UIViewController
-                if command == "rank.hidden" { screen = PGHiddenScreen(model: model, russian: self.russian) }
-                else if command == "rank.stats" { screen = PGStatsScreen(model: model, russian: self.russian) }
+                if command == "rank.log" { screen = PGJournalScreen(model.monitor.log, russian: self.russian) }
+                else if command == "rank.hidden" { screen = PGHiddenScreen(model: model, russian: self.russian) }
+                else if command == "rank.stats" {
+                    let stats = PGStatsScreen(model: model, russian: self.russian)
+                    let chart = TopicDistributionView(context: self.context)
+                    stats.drawChart = { parent, values in
+                        let animated = chart.superview != nil
+                        if !animated { parent.addSubview(chart) }
+                        chart.frame = CGRect(x: 0, y: 0, width: 240, height: 200)
+                        chart.display(values, animated: animated)
+                    }
+                    screen = stats
+                }
                 else { screen = PGInterestScreen(model: model, command: command, russian: self.russian) }
                 var parent = presenter
                 while let next = parent.presentedViewController { parent = next }
@@ -1946,6 +2030,13 @@ final class PawlyGramClipsController: ViewController {
         }
     }
 
+    private func saveToGallery(all: Bool) {
+        guard feed.permitted, let clip = current, clip.canSave, sourceMessage(for: clip)?._asMessage().isCopyProtected() != true else { return }
+        gallery.save(clip: clip, slide: all ? nil : currentPlayer.visibleSlide, session: feed.details, russian: russian) { [weak self] text in
+            self?.notice(text)
+        }
+    }
+
     private func menu() -> UIMenu {
         let share = UIMenu(options: .displayInline, children: [
             UIAction(title: tr("Поделиться", "Share"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.shareClip() },
@@ -1976,6 +2067,17 @@ final class PawlyGramClipsController: ViewController {
             UIAction(title: tr("Настройки клипов", "Clips settings"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.showClipSettings?() }
         ])
         var groups: [UIMenuElement] = [share]
+        if let clip = current, clip.canSave, sourceMessage(for: clip)?._asMessage().isCopyProtected() != true {
+            if clip.photos.count > 1 {
+                groups.append(UIMenu(title: tr("Сохранить в «Фото»", "Save to Photos"), image: UIImage(systemName: "square.and.arrow.down"), children: [
+                    UIAction(title: tr("Текущее фото", "Current photo"), image: UIImage(systemName: "photo")) { [weak self] _ in self?.saveToGallery(all: false) },
+                    UIAction(title: tr("Все фото", "All photos") + " (\(clip.photos.count))", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in self?.saveToGallery(all: true) }
+                ]))
+            } else {
+                let title = clip.photos.isEmpty ? tr("Сохранить видео", "Save video") : tr("Сохранить фото", "Save photo")
+                groups.append(UIAction(title: title, image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in self?.saveToGallery(all: true) })
+            }
+        }
         if let clip = current, let id = feed.learningId(clip), let row = feed.recommendations.row(id) {
             groups.append(feedback)
             let model = feed.recommendations
@@ -2026,6 +2128,7 @@ final class PawlyGramClipsController: ViewController {
         if !mini {
             info.alpha = 1
             rail.alpha = 1
+            reviewBar.alpha = 1
         }
         mini = true
         seekPanel.isHidden = true
@@ -2095,6 +2198,7 @@ final class PawlyGramClipsController: ViewController {
             seekPanel.alpha = 1
             info.alpha = 1
             rail.alpha = 1
+            reviewBar.alpha = 1
         }
         layoutSlots()
     }

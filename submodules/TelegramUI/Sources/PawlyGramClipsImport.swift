@@ -19,6 +19,7 @@ final class PGRepostLoader {
     static let limit = 500
     let progress: (Int, Int, Int) -> Void
     let result: (Result<PGRepostSummary, Failure>) -> Void
+    var profile: ((String, URL?) -> Void)?
     private let session: URLSession
     private let worker = DispatchQueue(label: "PawlyGram.Reposts", qos: .userInitiated)
     private var summary = PGRepostSummary()
@@ -100,6 +101,8 @@ final class PGRepostLoader {
                   (user["uniqueId"] as? String)?.lowercased() == name,
                   user["privateAccount"] as? Bool == false,
                   let key = user["secUid"] as? String, !key.isEmpty else { self.finish(.failure(.profile)); return }
+            let avatar = (user["avatarThumb"] as? String).flatMap { URL(string: $0) }
+            DispatchQueue.main.async { [weak self] in self?.profile?("@" + name, avatar) }
             self.page(key, referrer: url.absoluteString, cursor: "0")
         }
     }
@@ -153,6 +156,12 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
     private let field = UITextField()
     private let action = UIButton(type: .system)
     private let icon = UIImageView()
+    private let profileName = UILabel()
+    private let portrait = UIImageView()
+    private let profileRow = UIStackView()
+    private let summaryRows = UIStackView()
+    private let avatars = URLSession(configuration: .ephemeral, delegate: PGGuestDelegate(), delegateQueue: nil)
+    private var portraitTask: URLSessionDataTask?
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var run: (() -> Void)?
     private var loader: PGRepostLoader?
@@ -168,6 +177,7 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
     required init?(coder: NSCoder) { fatalError() }
     deinit {
         loader?.cancel()
+        avatars.invalidateAndCancel()
         if let url = pendingURL { try? FileManager.default.removeItem(at: url) }
     }
     private func tr(_ a: String, _ b: String) -> String { ru ? a : b }
@@ -181,7 +191,30 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
         scroll.keyboardDismissMode = .interactive
         view.addSubview(scroll)
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView(arrangedSubviews: [icon, caption, field, progress, spinner, detail, action])
+        profileRow.axis = .horizontal
+        profileRow.spacing = 12
+        profileRow.alignment = .center
+        profileRow.isLayoutMarginsRelativeArrangement = true
+        profileRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        profileRow.backgroundColor = .secondarySystemGroupedBackground
+        profileRow.layer.cornerRadius = 20
+        profileRow.addArrangedSubview(portrait)
+        profileRow.addArrangedSubview(profileName)
+        portrait.layer.cornerRadius = 23
+        portrait.clipsToBounds = true
+        portrait.contentMode = .scaleAspectFill
+        portrait.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        portrait.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        profileName.font = .preferredFont(forTextStyle: .headline)
+        profileName.adjustsFontSizeToFitWidth = true
+        profileName.minimumScaleFactor = 0.75
+        summaryRows.axis = .vertical
+        summaryRows.backgroundColor = .secondarySystemGroupedBackground
+        summaryRows.layer.cornerRadius = 20
+        summaryRows.spacing = 12
+        summaryRows.isLayoutMarginsRelativeArrangement = true
+        summaryRows.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 15, leading: 16, bottom: 15, trailing: 16)
+        let stack = UIStackView(arrangedSubviews: [icon, caption, field, profileRow, progress, spinner, summaryRows, detail, action])
         stack.axis = .vertical
         stack.spacing = 18
         scroll.addSubview(stack)
@@ -206,7 +239,14 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
         caption.font = .preferredFont(forTextStyle: .title2)
         detail.font = .preferredFont(forTextStyle: .body)
         detail.textColor = .secondaryLabel
-        field.borderStyle = .roundedRect
+        field.backgroundColor = .secondarySystemGroupedBackground
+        field.layer.cornerRadius = 18
+        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 16, height: 1))
+        field.leftViewMode = .always
+        let minHeight = field.heightAnchor.constraint(greaterThanOrEqualToConstant: 50)
+        minHeight.priority = .defaultHigh
+        minHeight.isActive = true
+        action.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
         field.keyboardType = .URL
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
@@ -231,14 +271,66 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
         field.isHidden = true
         progress.isHidden = true
         spinner.stopAnimating()
-        icon.image = UIImage(systemName: symbol)
+        icon.tintColor = symbol.hasPrefix("checkmark") ? .systemGreen : (symbol.hasPrefix("exclamation") ? .systemOrange : .systemBlue)
+        if view.window != nil && !UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: icon, duration: 0.22, options: .transitionCrossDissolve, animations: {
+                self.icon.image = UIImage(systemName: symbol)
+            })
+        } else { icon.image = UIImage(systemName: symbol) }
         caption.text = heading
         detail.text = text
         action.configuration?.title = button
         run = handler
     }
 
+    private func showProfile(_ name: String, url: URL?, current: Int) {
+        profileName.text = name
+        profileRow.isHidden = false
+        portrait.image = UIImage(systemName: "person.crop.circle.fill")
+        guard let url, url.scheme == "https", url.port == nil, url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), [".tiktokcdn.com", ".tiktokcdn-eu.com", ".tiktokcdn-us.com"].contains(where: { host.hasSuffix($0) }) else { return }
+        portraitTask = avatars.dataTask(with: url) { [weak self] data, _, _ in
+            guard let data, data.count < 4000000, let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.ticket == current else { return }
+                self.portrait.image = image
+            }
+        }
+        portraitTask?.resume()
+    }
+
+    private func showTopics(_ value: PGInterests) {
+        for child in summaryRows.arrangedSubviews { child.removeFromSuperview() }
+        let names = PGTopics.shared?.names ?? [:]
+        let top = value.topics.sorted { abs($0.value) > abs($1.value) }.prefix(5)
+        let peak = max(0.01, abs(top.first?.value ?? 0))
+        for (index, item) in top.enumerated() {
+            guard let id = UInt16(item.key), let name = names[id] else { continue }
+            let label = UILabel()
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.text = name
+            label.numberOfLines = 0
+            let score = UILabel()
+            score.font = .monospacedDigitSystemFont(ofSize: 14, weight: .medium)
+            score.setContentCompressionResistancePriority(.required, for: .horizontal)
+            score.text = String(format: "%+.1f", item.value)
+            let row = UIStackView(arrangedSubviews: [label, score])
+            row.spacing = 10
+            let bar = UIProgressView(progressViewStyle: .default)
+            bar.progressTintColor = item.value < 0 ? .systemOrange : [UIColor.systemBlue, .systemTeal, .systemIndigo, .systemPink, .systemGreen][index]
+            bar.progress = Float(abs(item.value) / peak)
+            let block = UIStackView(arrangedSubviews: [row, bar])
+            block.spacing = 5
+            block.axis = .vertical
+            summaryRows.addArrangedSubview(block)
+        }
+        summaryRows.isHidden = summaryRows.arrangedSubviews.isEmpty
+    }
+
     private func start() {
+        portraitTask?.cancel()
+        profileRow.isHidden = true
+        summaryRows.isHidden = true
         switch command {
         case "rank.reset":
             action.tintColor = .systemRed
@@ -250,6 +342,7 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
                 self?.close()
             }
         case "rank.export":
+            model.export { [weak self] value in self?.showTopics(value) }
             state("square.and.arrow.up", tr("Экспорт интересов", "Export interests"),
                   tr("В файле будут названия тем в виде номеров и их веса. Делитесь им только с теми, кому доверяете.",
                      "Your file will contain topic numbers and weights. Only share it with people you trust."),
@@ -315,19 +408,21 @@ final class PGInterestScreen: UIViewController, UIDocumentPickerDelegate {
                 self.failed(self.tr("TikTok не вернул все данные. Повторите позже или загрузите файл интересов.", "TikTok did not return all the data. Retry later or import a file."))
             }
         })
+        request.profile = { [weak self] name, url in
+            guard let self, self.ticket == current else { return }
+            self.showProfile(name, url: url, current: current)
+        }
         loader = request
         request.load(input)
     }
 
     private func preview(_ value: PGInterests, _ message: String) {
-        guard let topics = PGTopics.shared, !value.topics.isEmpty else {
+        guard !value.topics.isEmpty else {
             failed(tr("В файле нет тем PawlyGram.", "No PawlyGram topics in this file."))
             return
         }
-        let names = value.topics.filter { $0.value > 0 }.sorted { $0.value > $1.value }.prefix(6).compactMap { pair in
-            UInt16(pair.key).flatMap { topics.names[$0] }
-        }
-        let body = [message, names.joined(separator: "  ·  "),
+        showTopics(value)
+        let body = [message,
                     tr("Заменит прошлый импорт. Ваши действия в Клипах продолжат учитываться.", "Replaces the previous import. Your activity in Clips still counts.")].filter { !$0.isEmpty }.joined(separator: "\n\n")
         state("checkmark.circle", tr("Темы подобраны", "Topics ready"), body, tr("Применить", "Apply")) { [weak self] in
             guard let self else { return }

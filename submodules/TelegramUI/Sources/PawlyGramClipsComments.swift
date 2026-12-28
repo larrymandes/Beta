@@ -7,6 +7,7 @@ import LocalizedPeerData
 import TelegramPresentationData
 import SwiftSignalKit
 import AvatarNode
+import DustEffect
 import AppBundle
 import StickerPackPreviewUI
 import SettingsUI
@@ -105,6 +106,13 @@ private final class ClipCommentTextContent {
 private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
     private let authorButton = UIButton(type: .custom)
+    private let relation = UILabel()
+    var relationPeer: EnginePeer.Id?
+    func badge(_ text: String?) {
+        relation.text = text
+        relation.isHidden = text == nil
+        setNeedsLayout()
+    }
     private let replyButton = UIButton(type: .system)
     private let heartButton = UIButton(type: .custom)
     let ageLabel = UILabel()
@@ -154,6 +162,13 @@ private final class ClipCommentCell: UITableViewCell {
         authorButton.titleLabel?.font = .systemFont(ofSize: 14.0, weight: .medium)
         authorButton.addTarget(self, action: #selector(profileTapped), for: .touchUpInside)
         contentView.addSubview(authorButton)
+        relation.font = .systemFont(ofSize: 11, weight: .medium)
+        relation.textColor = .secondaryLabel
+        relation.backgroundColor = .tertiarySystemFill
+        relation.layer.cornerRadius = 5
+        relation.clipsToBounds = true
+        relation.textAlignment = .center
+        contentView.addSubview(relation)
 
         replyButton.titleLabel?.font = .systemFont(ofSize: 13.0, weight: .semibold)
         replyButton.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -236,6 +251,8 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
 
+        relationPeer = peer?.id
+        badge(nil)
         authorButton.setTitle(name, for: .normal)
         authorButton.setTitleColor(.secondaryLabel, for: .normal)
         authorButton.isEnabled = peer != nil
@@ -309,7 +326,10 @@ private final class ClipCommentCell: UITableViewCell {
         let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: showHeart)
 
         avatar.frame = CGRect(x: avatarX, y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
-        authorButton.frame = CGRect(x: textX, y: ClipCommentStyle.topInset, width: textWidth, height: 18.0)
+        let badgeWidth = relation.isHidden ? 0 : ceil(relation.intrinsicContentSize.width) + 10
+        let authorWidth = max(0, min(ceil(authorButton.intrinsicContentSize.width), textWidth - badgeWidth - 5))
+        authorButton.frame = CGRect(x: textX, y: ClipCommentStyle.topInset, width: authorWidth, height: 18.0)
+        relation.frame = CGRect(x: authorButton.frame.maxX + 5, y: authorButton.frame.minY + 1, width: badgeWidth, height: 16)
 
         var bodyBottom = textY
         if let textContent = textContent, let textNode = textNode {
@@ -379,6 +399,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private let localEmojiNote = UILabel()
     private var root: EngineMessage.Id?
     private var comments: [EngineMessage] = []
+    private let relationshipReads = DisposableSet()
+    private var checkedContacts = Set<EnginePeer.Id>()
+    private var relationships = [EnginePeer.Id: String]()
     private var displayRows: [ClipCommentRow] = []
     private var expandedParents = Set<EngineMessage.Id>()
     private var total: Int
@@ -545,6 +568,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     deinit {
+        relationshipReads.dispose()
         resolve.dispose()
         slowmodeData.dispose()
         slowmodeRefresh.dispose()
@@ -1448,6 +1472,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
             let heart = reactions[message.id] ?? ClipHeart(message)
             cell.display(context: context, peer: peer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
+            if let peer { showRelationship(peer, in: cell) }
             cell.ageLabel.text = age
             if let sticker, !sticker.isVoice {
                 cell.onSticker = { [weak self] in self?.openPack(sticker) }
@@ -1540,10 +1565,54 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
+    private func showRelationship(_ peer: EnginePeer, in cell: ClipCommentCell) {
+        let id = peer.id
+        guard id != context.account.peerId, case let .user(user) = peer, user.botInfo == nil, !peer.isDeleted else { return }
+        cell.badge(relationships[id])
+        guard checkedContacts.insert(id).inserted else { return }
+        // Only query conversations already in this account's private chat list.
+        let local = context.engine.data.get(TelegramEngine.EngineData.Item.Messages.ChatListIndex(id: id))
+        relationshipReads.add((local |> take(1) |> deliverOnMainQueue).start(next: { [weak self] index in
+            guard let self, index != nil else { return }
+            self.relation(id, text: self.tr("Знакомый", "Known"))
+            let whereToLook = SearchMessagesLocation.peer(peerId: id, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
+            self.relationshipReads.add((self.context.engine.messages.searchMessages(location: whereToLook, query: "tiktok", state: nil, limit: 30)
+            |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in
+                guard let self, result.0.messages.contains(where: { $0.id.peerId == id && PawlyGramClip.firstPost(in: $0.text) != nil }) else { return }
+                self.relation(id, text: self.tr("Друг", "Friend"))
+            }))
+        }))
+    }
+
+    private func relation(_ id: EnginePeer.Id, text: String) {
+        relationships[id] = text
+        for case let cell as ClipCommentCell in table.visibleCells where cell.relationPeer == id { cell.badge(text) }
+    }
+
+    private func dissolve(_ id: EngineMessage.Id) {
+        guard !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              let n = displayRows.firstIndex(where: { row in
+                  if case let .comment(message, _) = row { return message.id == id }
+                  return false
+              }), let cell = table.cellForRow(at: IndexPath(row: n, section: 0)),
+              !cell.bounds.isEmpty, cell.bounds.height < 1800 else { return }
+        let rect = cell.convert(cell.bounds, to: view)
+        let image = UIGraphicsImageRenderer(bounds: cell.bounds).image { _ in
+            cell.drawHierarchy(in: cell.bounds, afterScreenUpdates: false)
+        }
+        let layer = DustEffectLayer()
+        layer.frame = view.bounds
+        layer.zPosition = 10
+        layer.becameEmpty = { [weak layer] in layer?.removeFromSuperlayer() }
+        view.layer.addSublayer(layer)
+        layer.addItem(frame: rect, image: image)
+    }
+
     private func removeComment(_ message: EngineMessage) {
         guard !posting, let root, message.author?.id == context.account.peerId,
               message.id.peerId == root.peerId, message.id != root, !deleted.contains(message.id) else { return }
         if replyTarget == message.id { cancelReply() }
+        dissolve(message.id)
         deleted.insert(message.id)
         rebuildRows()
         table.reloadData()
