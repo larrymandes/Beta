@@ -1598,7 +1598,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
               !cell.bounds.isEmpty, cell.bounds.height < 1800 else { return }
         let rect = cell.convert(cell.bounds, to: view)
         let image = UIGraphicsImageRenderer(bounds: cell.bounds).image { _ in
-            cell.drawHierarchy(in: cell.bounds, afterScreenUpdates: false)
+            _ = cell.drawHierarchy(in: cell.bounds, afterScreenUpdates: false)
         }
         let layer = DustEffectLayer()
         layer.frame = view.bounds

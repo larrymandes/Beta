@@ -112,8 +112,8 @@ final class PGReviewBar: UIVisualEffectView {
     var notice: ((String) -> Void)?
     var context: AccountContext?
 
-    init() {
-        super.init(effect: UIBlurEffect(style: .systemMaterialDark))
+    init(material: UIBlurEffect.Style) {
+        super.init(effect: UIBlurEffect(style: material))
         layer.cornerRadius = 21
         clipsToBounds = true
         isHidden = true

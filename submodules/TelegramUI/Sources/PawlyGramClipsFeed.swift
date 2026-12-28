@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Append each page once. Loading more posts must not move the clip on screen.
 struct PawlyGramClipOrder {

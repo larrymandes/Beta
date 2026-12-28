@@ -169,7 +169,7 @@ final class PawlyGramClipsController: ViewController {
     private let edgeLoader = UIActivityIndicatorView(style: .medium)
     private let shade = CAGradientLayer()
     private let gallery = PGGallery()
-    private let reviewBar = PGReviewBar()
+    private let reviewBar = PGReviewBar(material: .systemMaterialDark)
     private let tabGlass = UIVisualEffectView()
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
     private let rail = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
@@ -1022,7 +1022,7 @@ final class PawlyGramClipsController: ViewController {
 
     private func updateReview() {
         let card = current.flatMap { feed.sender($0) }.flatMap { PGReviewCard($0) }
-        reviewBar.update(card, russian: russian, hidden: clean || mini || !feed.reviewing)
+        reviewBar.update(card, russian: russian, hidden: clean || mini || !feed.reviewing || card?.link.lastPathComponent != current?.id)
     }
 
     private func render() {
@@ -1031,7 +1031,7 @@ final class PawlyGramClipsController: ViewController {
         tabs.isHidden = clean || tabs.numberOfSegments < 2 || feed.disabledReason != nil || feed.recommendations.monitor.needsUpdate
         tabGlass.isHidden = tabs.isHidden
         empty.isHidden = clip != nil || feed.loading
-        seenRow.isHidden = empty.isHidden || !feed.friends || !feed.hasFriendSources
+        seenRow.isHidden = empty.isHidden || !feed.permitted || !feed.friends || feed.reviewing || !feed.hasFriendSources
         if !seenRow.isHidden {
             seenLabel.text = tr("Показывать просмотренные", "Include watched clips")
             seenToggle.accessibilityLabel = seenLabel.text
@@ -1485,7 +1485,7 @@ final class PawlyGramClipsController: ViewController {
                     seekPanel.alpha = 1
                     info.alpha = 1
                     rail.alpha = 1
-            reviewBar.alpha = 1
+                    reviewBar.alpha = 1
                 }
             } else {
                 finishStep(step)
@@ -1662,7 +1662,7 @@ final class PawlyGramClipsController: ViewController {
         }
         if mini { restore() }
         setClean(false)
-        let review = message.flatMap { PGReviewCard($0) } != nil
+        let review = message.flatMap { PGReviewCard($0) }?.link == url
         let inChat = review || (preferences.showFriends && preferences.chatSequence)
         tabs.selectedSegmentIndex = inChat && preferences.showFriends ? 1 : 0
         index = 0
