@@ -129,6 +129,7 @@ jobs:
           set -euo pipefail
           src=submodules/TelegramUI/Sources
           python3 build-system/Make/PostboxImportCheck.py
+          bash build-system/Make/CheckPawlyGramClips.sh
           xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           xcrun swiftc -frontend -parse submodules/MediaPlayer/Sources/MediaPlayer.swift \
             submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift \
@@ -377,15 +378,17 @@ jobs:
               print(f"Patched SDK-incompatible reservedRegions call in {path.name}")
           PY
 
-      # Cache keys are immutable. Use a fresh key per run/attempt so even a
-      # timed-out build can advance the latest bounded snapshot.
+      # Only prefer snapshots from jobs that reached the app build. Seed the
+      # new prefix with run 52 while it exists (54 saved just the toolchain).
       - name: Restore Bazel caches
         id: bazel_restore
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-ipa-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
+            ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-ipa-
+            ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-52182695456-1
             ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-
             ${{ steps.toolchain.outputs.cache_prefix }}-full-${{ steps.toolchain.outputs.cache_config }}
             ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
@@ -430,6 +433,7 @@ jobs:
           build_target --target=//build-system/lean:lean_version
           echo "Checking SwiftTL on $(sw_vers -productVersion) before compiling the app"
           build_target --target=//submodules/TelegramApi:TelegramApiGenerated
+          touch "$RUNNER_TEMP/pawlygram-ipa-started"
           build_target --outputBuildArtifactsPath="build/artifacts"
 
           IPA="build/artifacts/Telegram.ipa"
@@ -524,6 +528,10 @@ jobs:
           SNAPSHOT_KEY: ${{ steps.bazel_restore.outputs.cache-primary-key }}
         run: |
           set -euo pipefail
+          if [[ ! -f "$RUNNER_TEMP/pawlygram-ipa-started" ]]; then
+            echo "Skipped toolchain-only snapshot. Keeping the previous Bazel cache."
+            exit 0
+          fi
           cache="$HOME/telegram-bazel-cache"
           original="$(mktemp -d "$HOME/bazel-snapshot.XXXXXXXX")/original"
           mv "$cache" "$original"

@@ -122,8 +122,9 @@ final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
         navigationItem.searchController = search
         navigationItem.hidesSearchBarWhenScrolling = false
         definesPresentationContext = true
-        for (i, title) in (ru ? ["Интересы", "Недавние", "Снижение"] : ["Interests", "Recent", "Reduced"]).enumerated() {
-            mode.insertSegment(withTitle: title, at: i, animated: false)
+        let segmentTitles: [String] = ru ? ["Интересы", "Недавние", "Снижение"] : ["Interests", "Recent", "Reduced"]
+        for index in segmentTitles.indices {
+            mode.insertSegment(withTitle: segmentTitles[index], at: index, animated: false)
         }
         mode.selectedSegmentIndex = 0
         mode.addTarget(self, action: #selector(changeMode), for: .valueChanged)

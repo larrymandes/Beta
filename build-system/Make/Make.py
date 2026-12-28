@@ -633,10 +633,6 @@ def build(bazel, arguments):
     if QuickJSImportCheck.run(os.getcwd()) != 0:
         sys.exit(1)
 
-    # Run the Clips contract tests once for the IPA, not for individual Bazel targets.
-    if arguments.outputBuildArtifactsPath is not None and os.environ.get('GITHUB_ACTIONS') == 'true':
-        subprocess.check_call(['bash', 'build-system/Make/CheckPawlyGramClips.sh'])
-
     bazel_command_line = BazelCommandLine(
         bazel=bazel,
         override_bazel_version=arguments.overrideBazelVersion,
