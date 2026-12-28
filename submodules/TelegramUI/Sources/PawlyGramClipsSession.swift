@@ -204,7 +204,10 @@ final class PawlyGramClipsFeed {
     private var beforeLimit = 1
     private var beforeCount = 0
     var anchored: Bool { chatAnchor != nil }
-    var reviewing: Bool { chatAnchor.flatMap { PGReviewCard($0) } != nil }
+    var reviewing: Bool {
+        guard let chatAnchor, let card = PGReviewCard(chatAnchor) else { return false }
+        return card.link == standalone
+    }
     private var friendRows: [(String, URL)] = []
     private var friendMessages: [String: EngineMessage] = [:]
     private var friendSeen = Set<String>()
