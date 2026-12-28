@@ -25,7 +25,36 @@ final class PGTopics {
         let pair: NSRegularExpression?
     }
 
-    static let shared = try? PGTopics()
+    private static let lock = NSLock()
+    private static var current = try? PGTopics()
+    private static var installed: UInt64 = 0
+    static var shared: PGTopics? {
+        lock.lock()
+        defer { lock.unlock() }
+        return current
+    }
+    static func install(_ list: [PGTopicEntry], revision: UInt64) {
+        lock.lock()
+        let newer = revision > installed
+        lock.unlock()
+        guard newer, let fresh = try? PGTopics(list) else { return }
+        lock.lock()
+        if revision > installed {
+            current = fresh
+            installed = revision
+        }
+        lock.unlock()
+    }
+    private let terms: [UInt16: [String]]
+    private let overridden: Set<UInt16>
+
+    func search(_ query: String) -> [UInt16] {
+        let q = clean(query).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+        return names.keys.filter { id in
+            q.isEmpty || String(id) == q || clean(names[id] ?? "").contains(q) ||
+                terms[id]?.contains(where: { $0.contains(q) }) == true
+        }.sorted { (names[$0] ?? "").localizedCaseInsensitiveCompare(names[$1] ?? "") == .orderedAscending }
+    }
     private let patterns: [Pattern]
     private let stop: NSRegularExpression
     private let hashtag: NSRegularExpression
@@ -33,7 +62,7 @@ final class PGTopics {
     private let spaces: NSRegularExpression
     let names: [UInt16: String]
 
-    private init() throws {
+    private init(_ subjects: [PGTopicEntry]? = nil) throws {
         let value = try JSONDecoder().decode(Config.self, from: Data(Self.json.utf8))
         func entire(_ s: String) throws -> NSRegularExpression? {
             return s.isEmpty ? nil : try NSRegularExpression(pattern: "^(?:" + s + ")$")
@@ -42,7 +71,15 @@ final class PGTopics {
         hashtag = try NSRegularExpression(pattern: #"#(\w+)"#)
         captionLinks = try NSRegularExpression(pattern: #"https?://\S+|[#@][\w.]+|[–—-]\s*бар-2\s*💿|\b(?:твич|twitch)\s*:\s*(?:mellsher|5opka)\b"#)
         spaces = try NSRegularExpression(pattern: #"\s+"#)
-        names = Dictionary(uniqueKeysWithValues: value.rules.map { ($0.id, $0.name) })
+        if let subjects {
+            names = Dictionary(uniqueKeysWithValues: subjects.map { ($0.id, $0.name) })
+            terms = Dictionary(uniqueKeysWithValues: subjects.map { ($0.id, $0.keywords) })
+            overridden = Set(subjects.filter { $0.custom }.map { $0.id })
+        } else {
+            names = Dictionary(uniqueKeysWithValues: value.rules.map { ($0.id, $0.name) })
+            terms = [:]
+            overridden = []
+        }
         patterns = try value.rules.map { rule in
             let expression = rule.text.isEmpty ? nil : try NSRegularExpression(pattern: "(?<!\\w)(?:" + rule.text + ")(?!\\w)")
             return try Pattern(rule: rule, hashtag: entire(rule.tag), text: expression,
@@ -77,7 +114,11 @@ final class PGTopics {
         let overlay = clean(String(stickers.joined(separator: " ").prefix(300)))
         let code = (item["diversificationId"] as? NSNumber)?.intValue ?? -1
         var hits = [UInt16: Double]()
-        for pattern in patterns {
+        let words = " " + (desc + " " + overlay).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ") + " "
+        for (id, keys) in terms where keys.contains(where: { tags.contains($0) || words.contains(" " + $0 + " ") }) {
+            hits[id] = 1
+        }
+        for pattern in patterns where names[pattern.rule.id] != nil && !overridden.contains(pattern.rule.id) {
             let rule = pattern.rule
             if !rule.needs.isEmpty && rule.needs.allSatisfy({ hits[$0] != nil }) {
                 hits[rule.id] = 1.15
@@ -93,8 +134,8 @@ final class PGTopics {
         }
         for pattern in patterns.reversed() {
             if let w = hits[pattern.rule.id] {
-                for parent in pattern.rule.parents { hits[parent] = max(hits[parent] ?? 0, w * 0.32) }
-                if pattern.rule.kind == "Настроение" { hits.removeValue(forKey: pattern.rule.id) }
+                for parent in pattern.rule.parents where names[parent] != nil { hits[parent] = max(hits[parent] ?? 0, w * 0.32) }
+                if !overridden.contains(pattern.rule.id) && pattern.rule.kind == "Настроение" { hits.removeValue(forKey: pattern.rule.id) }
             }
         }
         return hits

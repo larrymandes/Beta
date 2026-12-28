@@ -21,12 +21,13 @@ public struct PawlyGramClipsSettings: Equatable {
     public var videoCacheMB = 24
     public var selectedChats: [String: String] = [:]
     public var excludedChats: [String: String] = [:]
+    public var chatSequence = true
     public var prepareReply = true
     public var showFriends = true
     public var includeSeen = false
     public var scrub = false
-    public var preferHD = false
-    public var fitVideo = false
+    public var preferHD = true
+    public var fitVideo = true
     public var doubleTap = true
     public var haptics = true
     public var startMuted = false
@@ -79,7 +80,7 @@ public struct PawlyGramClipsSettings: Equatable {
 
 private enum ClipsOption: String, CaseIterable {
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
-    case prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
+    case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
@@ -90,6 +91,7 @@ private enum ClipsOption: String, CaseIterable {
         case .channels: return \.channelClips
         case .bots: return \.botClips
         case .selectedOnly: return \.selectedOnly
+        case .chatSequence: return \.chatSequence
         case .prepareReply: return \.prepareReply
         case .friends: return \.showFriends
         case .seen: return \.includeSeen
@@ -145,13 +147,38 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
 
+    private func icon(_ key: String) -> UIImage? {
+        switch key {
+        case "recommendations": return PresentationResourcesSettings.effects
+        case "feed": return PresentationResourcesSettings.reactions
+        case "playback", "hd": return PresentationResourcesSettings.videos
+        case "friends", "add": return PresentationResourcesSettings.contacts
+        case "storage", "cache", "limit": return PresentationResourcesSettings.storageUsage
+        case "sources": return PresentationResourcesSettings.chatFolders
+        case "period", "history": return PresentationResourcesSettings.clock
+        case "privateClips": return PresentationResourcesSettings.privateChats
+        case "groups": return PresentationResourcesSettings.groups
+        case "channels": return PresentationResourcesSettings.channels
+        case "bots": return PresentationResourcesSettings.bot
+        case "chatSequence": return PresentationResourcesSettings.links
+        case "fitVideo": return PresentationResourcesSettings.videosBlue
+        case "exclude", "rank.hidden": return PresentationResourcesSettings.block
+        case "rank.stats": return PresentationResourcesSettings.stats
+        case "rank.reposts": return PresentationResourcesSettings.stories
+        case "rank.import": return PresentationResourcesSettings.download
+        case "rank.export": return PresentationResourcesSettings.upload
+        case "rank.log": return PresentationResourcesSettings.recentActions
+        default: return nil
+        }
+    }
+
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         switch content {
         case let .header(text):
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: section)
         case let .toggle(option, title, enabled):
             let update = (arguments as! ClipsSettingsActions).update
-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, maximumNumberOfLines: 0, sectionId: section, style: .blocks, updated: { value in
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, icon: icon(option.rawValue), title: title, value: enabled, maximumNumberOfLines: 0, sectionId: section, style: .blocks, updated: { value in
                 update(option, value)
             })
         case let .check(title, command, selected):
@@ -159,8 +186,13 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .right, checked: selected, zeroSeparatorInsets: false, sectionId: section, action: { choose(command) })
         case let .choose(title, label, command):
             let choose = (arguments as! ClipsSettingsActions).choose
-            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
+            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon(command), title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
         case let .action(title, key, command):
+            if let image = icon(command) {
+                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: image, title: title, label: "", sectionId: section, style: .blocks, action: {
+                    NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
+                })
+            }
             return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: command == "reset" ? .destructive : .generic, alignment: .natural, sectionId: section, style: .blocks, action: {
                 NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
             })
@@ -247,6 +279,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .action(ru ? "Экспорт в файл" : "Export to file", key, "rank.export"))
         row(1, .footer(ru ? "В файле только веса тем. История просмотров, переписка и данные аккаунта в него не попадут." : "Only topic weights are included. Your watch history, chats and account details stay private."))
         row(2, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
+        row(2, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
         row(2, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
     case .feed:
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
@@ -278,8 +311,11 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         link(0, .period, ClipsPage.period.valueTitle(settings.friendDays, ru: ru))
         toggle(0, .seen, ru ? "Просмотренные" : "Include watched")
         row(0, .footer(ru ? "В ленту попадают ссылки на TikTok, которые вам прислали в выбранных чатах за этот период." : "Friends includes TikTok links received from the selected chats during this period."))
+        if settings.showFriends {
+            toggle(1, .chatSequence, ru ? "Сначала клипы из чата" : "Clips from this chat first")
+        }
         toggle(1, .prepareReply, ru ? "Начинать ответ" : "Start a reply")
-        row(1, .footer(ru ? "При переходе к сообщению с клипом сразу откроется поле ответа." : "Opening the original message prepares a reply to it."))
+        row(1, .footer(ru ? "Откройте клип из переписки, чтобы листать соседние ссылки в обе стороны, а затем перейти к другим друзьям. Можно сразу начать ответ при возврате в чат." : "Browse nearby links in both directions, then continue with other friends. Prepare a reply when returning to the chat."))
         row(2, .action(ru ? "Сбросить просмотры" : "Reset watched clips", key, "reset"))
         row(2, .footer(ru ? "Только для вкладки «Друзья»." : "Only affects the Friends tab."))
     case .sources:
@@ -291,12 +327,10 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
             toggle(0, .bots, ru ? "Боты" : "Bots")
         }
         row(0, .footer(ru ? "Избранные учитываются независимо от типа чата. Исключения также скрывают сообщения выбранных авторов в группах." : "Favorites are included regardless of chat type. Exceptions also hide selected authors in groups."))
-        row(1, .header(ru ? "Избранные" : "Favorites"))
-        row(1, .choose(ru ? "Добавить чат" : "Add chat", String(settings.selectedChats.count), "add"))
-        for (id, name) in settings.selectedChats.sorted(by: { $0.value < $1.value }) { row(1, .choose(name, "", id)) }
-        row(2, .header(ru ? "Исключения" : "Exceptions"))
-        row(2, .choose(ru ? "Исключить чат" : "Exclude chat", String(settings.excludedChats.count), "exclude"))
-        for (id, name) in settings.excludedChats.sorted(by: { $0.value < $1.value }) { row(2, .choose(name, "", id)) }
+        row(1, .header(ru ? "Исключения" : "Exceptions"))
+        row(1, .choose(ru ? "Всегда показывать" : "Always include", String(settings.selectedChats.count), "add"))
+        row(1, .choose(ru ? "Никогда не показывать" : "Never include", String(settings.excludedChats.count), "exclude"))
+        row(1, .footer(ru ? "Выберите людей, группы, ботов или каналы. При добавлении чата в один список он удаляется из другого." : "Choose people, groups, bots or channels. Adding a chat moves it out of the other list."))
     case .storage:
         link(0, .limit, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         toggle(0, .smallCache, ru ? "Меньше кэша фото" : "Smaller photo cache")
@@ -332,7 +366,6 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let context = model.context
     let key = PawlyGramClipsSettings.storage(context)
     var push: ((ViewController) -> Void)?
-    var presentAlert: ((ViewController) -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
         if option == .recommendations && value { model.current.shuffle = false }
@@ -354,27 +387,37 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         let ru = strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
         if command == "add" || command == "exclude" {
             let include = command == "add"
-            let title = include ? (ru ? "Добавить в избранные" : "Add to favorites") : (ru ? "Исключить из ленты" : "Exclude from feed")
-            let picker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, filter: [.excludeSecretChats, .excludeSavedMessages, .doNotSearchMessages], hasGlobalSearch: false, title: title))
-            picker.peerSelected = { [weak picker] peer, _ in
-                let id = String(peer.id.toInt64())
-                model.current.selectedChats[id] = include ? peer.compactDisplayTitle : nil
-                model.current.excludedChats[id] = include ? nil : peer.compactDisplayTitle
-                model.commit()
-                picker?.dismiss()
+            let title = include ? (ru ? "Показывать" : "Include") : (ru ? "Не показывать" : "Exclude")
+            let list = include ? model.current.selectedChats : model.current.excludedChats
+            let ids = list.keys.compactMap { key -> EnginePeer.Id? in
+                guard let value = Int64(key) else { return nil }
+                return EnginePeer.Id(value)
             }
-            push?(picker)
-            return
-        }
-        guard let name = model.current.selectedChats[command] ?? model.current.excludedChats[command] else { return }
-        presentAlert?(textAlertController(context: context, title: name, text: ru ? "Убрать из списка?" : "Remove from list?", actions: [
-            TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
-            TextAlertAction(type: .destructiveAction, title: ru ? "Убрать" : "Remove", action: {
-                model.current.selectedChats[command] = nil
-                model.current.excludedChats[command] = nil
-                model.commit()
+            let _ = (context.engine.data.get(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Peer.init)))
+            |> take(1) |> deliverOnMainQueue).start(next: { peers in
+                var initial = [EnginePeer.Id: SelectivePrivacyPeer]()
+                for id in ids {
+                    if let maybePeer = peers[id], let peer = maybePeer {
+                        initial[id] = SelectivePrivacyPeer(peer: peer, participantCount: nil)
+                    }
+                }
+                let screen = selectivePrivacyPeersController(context: context, title: title, allowChannels: true,
+                    initialPeers: initial, initialEnableForPremium: false, displayPremiumCategory: false,
+                    initialEnableForBots: false, displayBotsCategory: false, updated: { peers, _, _ in
+                        var values = [String: String]()
+                        for (id, value) in peers where id != context.account.peerId && id.namespace != Namespaces.Peer.SecretChat {
+                            let key = String(id.toInt64())
+                            values[key] = value.peer.compactDisplayTitle
+                            if include { model.current.excludedChats[key] = nil }
+                            else { model.current.selectedChats[key] = nil }
+                        }
+                        if include { model.current.selectedChats = values }
+                        else { model.current.excludedChats = values }
+                        model.commit()
+                    })
+                push?(screen)
             })
-        ]))
+        }
     })
     let signal = combineLatest(context.sharedContext.presentationData, model.changes.get())
     |> deliverOnMainQueue
@@ -389,9 +432,6 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let controller = ItemListController(context: context, state: signal)
     push = { [weak controller] screen in
         (controller?.navigationController as? NavigationController)?.pushViewController(screen)
-    }
-    presentAlert = { [weak controller] alert in
-        controller?.present(alert, in: .window(.root))
     }
     return controller
 }

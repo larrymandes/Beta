@@ -7,7 +7,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/pawly-check.XXXXXXXX")
 trap 'rm -f "$work/main.swift"; rmdir "$work"' EXIT
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
-cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsFeed.swift" > "$work/main.swift"
+xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsGallery.swift"
+cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" > "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 
 let pgData = Data(base64Encoded: "UEdDMgIAOABlAAAAAAAAAEnSx14BAAAAEAAAAN0AAAC2cYGws/ynOYDzCiZoKYqFEUlT4nMhquTYRxXDGl+7eFt7ImlkIjoxLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMxIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn0seyJpZCI6Miwia2luZCI6IlRoZW1lIiwibmFtZSI6IlRvcGljMiIsIm5lZWRzIjpbXSwicGFyZW50cyI6WzFdLCJ0aWVyIjoyfSx7ImlkIjozLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMzIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn1dAQAAAAEAWqxSz05lAgAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoCAAAAAgBarFLPTmUDAAAAAAAAAAIAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgMAAAADAFqsUs9OZQQAAAAAAAAAAwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBAAAAAQAWqxSz05lBQAAAAAAAAAEAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoFAAAABQBarFLPTmUGAAAAAAAAAAUAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgYAAAAGAFqsUs9OZQcAAAAAAAAABgAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBwAAAAcAWqxSz05lAQAAAAAAAAAHAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoIAAAACABarFLPTmUCAAAAAAAAAAgAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgkAAAAJAFqsUs9OZQMAAAAAAAAACQAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKCgAAAAoAWqxSz05lBAAAAAAAAAAKAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoLAAAACwBarFLPTmUFAAAAAAAAAAsAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgwAAAAMAFqsUs9OZQYAAAAAAAAADAAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKDQAAAA0AWqxSz05lBwAAAAAAAAANAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoOAAAADgBarFLPTmUBAAAAAAAAAA4AAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4Sg8AAAAPAFqsUs9OZQIAAAAAAAAADwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKEAAAABAAWqxSz05lAwAAAAAAAAAQAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEo=")!
@@ -28,6 +30,25 @@ precondition(PGDirectory.read(pgDirectoryData, control: pgHeader, message: 88) =
 let pgOff = PGControl.parse(pgHeaderText.replacingOccurrences(of: "true", with: "false").replacingOccurrences(of: "\"reason\":\"\"", with: "\"reason\":\"Maintenance\""))!
 precondition(!pgOff.enabled && PGDirectory.read(pgDirectoryData, control: pgOff, message: 89) == nil)
 
+let pgNewData = Data(#"{"schema":4,"revision":250,"source":5885121097,"enabled":true,"reason":"","version":"13.5","build":3784,"days":90,"mandatory":true,"subjects":[{"id":999,"name":"Cars","keywords":["cars"],"custom":true}],"parts":[]}"#.utf8)
+let pgFilename = "PawlyGramManifest-250-\(PGControl.digest(pgNewData)).json"
+let pgNew = PGControl.document(pgNewData, filename: pgFilename)!
+precondition(PGControl.document(pgNewData, filename: pgFilename + ".old") == nil)
+precondition(PGControl.document(pgNewData + Data([32]), filename: pgFilename) == nil)
+precondition(pgNew.requiresUpdate(build: 3783) && !pgNew.requiresUpdate(build: 3784))
+precondition(!pgHeader.requiresUpdate(build: 3782))
+let pgSubjects = PGDirectory.read(pgNewData, control: pgNew, message: 90)!.subjects!
+PGTopics.install(pgSubjects, revision: pgNew.revision)
+precondition(PGTopics.shared?.search("#cars") == [999])
+precondition(PGTopics.shared?.names[101] == nil)
+var pgSample = PGRepostSummary()
+pgSample.analyze(["id":"7300000000000000002", "desc":"#fyp#cars"], topics: PGTopics.shared!)
+precondition(pgSample.interests.topics["999"] != nil)
+let pgBounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+let pgTall = PGVideoLayout.fit(CGSize(width: 1080, height: 1920), in: pgBounds, footer: 110)
+let pgWide = PGVideoLayout.fit(CGSize(width: 1920, height: 1080), in: pgBounds, footer: 110)
+precondition(abs(pgTall.minY) < 0.1 && abs(pgTall.width - 390) < 0.1 && pgTall.maxY < 734)
+precondition(abs(pgWide.width - 390) < 0.1 && abs(pgWide.midY - 367) < 0.1)
 var pgAlbum = PGViewing()
 for tick in 0...8 { pgAlbum.sample(id: 55, time: Double(tick)*0.5, progress: nil, slide: tick / 5, count: 2) }
 precondition(pgAlbum.points == 3 && pgAlbum.slides.count == 2)

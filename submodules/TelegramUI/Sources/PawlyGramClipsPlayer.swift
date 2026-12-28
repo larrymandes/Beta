@@ -161,6 +161,7 @@ final class PawlyGramClipsPlayer: UIView {
         syncMotion()
     }
 
+    private var sizeObservation: NSKeyValueObservation?
     private var displayObservation: NSKeyValueObservation?
     private var observation: NSKeyValueObservation?
     private var itemStatus: NSKeyValueObservation?
@@ -180,8 +181,12 @@ final class PawlyGramClipsPlayer: UIView {
     }
     private func positionVideo(_ layer: AVPlayerLayer?) {
         layer?.videoGravity = fitInsets == nil ? .resizeAspectFill : .resizeAspect
-        let rect = bounds.inset(by: fitInsets ?? .zero)
-        layer?.frame = rect.height > 0 ? rect : bounds
+        guard let fitInsets, let size = layer?.player?.currentItem?.presentationSize,
+              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            layer?.frame = bounds
+            return
+        }
+        layer?.frame = PGVideoLayout.fit(size, in: bounds, footer: fitInsets.bottom)
     }
 
     var advancing: Bool { !paused && (gallery != nil || (active?.av.rate ?? 0) > 0) }
@@ -427,6 +432,7 @@ final class PawlyGramClipsPlayer: UIView {
         dots.numberOfPages = 0
         reportAudio(false)
         timeout?.cancel()
+        sizeObservation = nil
         displayObservation = nil
         observation = nil
         status = nil
@@ -627,6 +633,12 @@ final class PawlyGramClipsPlayer: UIView {
         slot.resource.initialRequestFailed = { [weak self, weak slot] in
             guard let self, let slot, self.active === slot, !slot.surface.isReadyForDisplay else { return }
             self.fail()
+        }
+        sizeObservation = slot.av.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self, weak slot] _, _ in
+            DispatchQueue.main.async {
+                guard let self, let slot, self.active === slot else { return }
+                self.setNeedsLayout()
+            }
         }
         displayObservation = slot.surface.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak slot] _, _ in
             DispatchQueue.main.async {

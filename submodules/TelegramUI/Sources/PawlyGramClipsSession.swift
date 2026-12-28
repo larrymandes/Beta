@@ -196,6 +196,15 @@ final class PawlyGramClipsFeed {
     private var skipped = Set<URL>()
     private var standalone: URL?
     private var friendState: SearchMessagesState?
+    private var chatAnchor: EngineMessage?
+    private var earlier: [(String, URL)] = []
+    private var olderCursor: EngineMessage.Id?
+    private var newerCursor: EngineMessage.Id?
+    private var didSearchChat = false
+    private var beforeLimit = 1
+    private var beforeCount = 0
+    var anchored: Bool { chatAnchor != nil }
+    var reviewing: Bool { chatAnchor.flatMap { PGReviewCard($0) } != nil }
     private var friendRows: [(String, URL)] = []
     private var friendMessages: [String: EngineMessage] = [:]
     private var friendSeen = Set<String>()
@@ -265,7 +274,7 @@ final class PawlyGramClipsFeed {
         }
     }
     private var pageBudget = 4
-    private var hd = false
+    private var hd = true
     private var rejected = [String: Set<URL>]()
     private var refreshed = Set<String>()
     private(set) var friends = false
@@ -279,6 +288,12 @@ final class PawlyGramClipsFeed {
 
     func sender(_ clip: PawlyGramClip) -> EngineMessage? {
         clip.friendKey.flatMap { friendMessages[$0] }
+    }
+
+    func anchorIndex(previous: String?) -> Int? {
+        guard let chatAnchor else { return nil }
+        let key = previous ?? Self.friendKey(chatAnchor.id)
+        return items.firstIndex { $0.friendKey == key }
     }
 
     func markSeen(_ key: String) {
@@ -332,7 +347,45 @@ final class PawlyGramClipsFeed {
         request(nil)
     }
 
+    // Keep an independent older prefix so a slow previous clip never holds up
+    // the link the user tapped. Only fetch more of it near the upper edge.
+    private func readChat(_ anchor: EngineMessage, direction: Int) {
+        guard !reading else { return }
+        let token = generation
+        let cursor = (direction < 0 ? olderCursor : newerCursor) ?? anchor.id
+        reading = true
+        didSearchChat = true
+        page.set((context.engine.messages.neighboringClips(cursor, direction: direction)
+        |> take(1) |> deliverOnMainQueue).start(next: { [weak self] messages in
+            guard let self, self.generation == token else { return }
+            self.reading = false
+            let sorted = messages.sorted { $0.id.id < $1.id.id }
+            let older = sorted.filter { $0.id.id < cursor.id }
+            let newer = sorted.filter { $0.id.id > cursor.id }
+            if direction <= 0 { self.olderCursor = older.first?.id }
+            if direction >= 0 { self.newerCursor = newer.last?.id }
+            func add(_ message: EngineMessage, before: Bool) {
+                guard message.id.peerId == anchor.id.peerId, message.id != anchor.id,
+                      let url = PawlyGramClip.firstPost(in: message.text),
+                      !self.reviewing || PGReviewCard(message) != nil else { return }
+                let key = Self.friendKey(message.id)
+                guard self.friendMessages[key] == nil else { return }
+                self.friendMessages[key] = message
+                if before { self.earlier.append((key, url)) }
+                else { self.friendRows.append((key, url)) }
+            }
+            if direction <= 0 { for message in older.reversed() { add(message, before: true) } }
+            if direction >= 0 { for message in newer { add(message, before: false) } }
+            self.pump()
+        }))
+    }
+
     private func readFriends() {
+        if let anchor = chatAnchor {
+            if !didSearchChat { readChat(anchor, direction: 0); return }
+            if newerCursor != nil { readChat(anchor, direction: 1); return }
+            if reviewing { friendEnd = true; return }
+        }
         guard !reading, !friendEnd, pageBudget > 0, let filter = friendFilter else { return }
         guard hasFriendSources else { friendEnd = true; return }
         reading = true
@@ -349,7 +402,8 @@ final class PawlyGramClipsFeed {
             self.friendState = cursor
             for raw in batch.messages {
                 let message = EngineMessage(raw)
-                guard message.timestamp >= (self.friendSince ?? 0), self.accepts(message, filter: filter),
+                guard message.id.peerId != self.chatAnchor?.id.peerId, PGReviewCard(message) == nil,
+                      message.timestamp >= (self.friendSince ?? 0), self.accepts(message, filter: filter),
                       let link = PawlyGramClip.firstPost(in: message.text) else { continue }
                 let key = Self.friendKey(message.id)
                 if self.friendSeen.contains(key) { self.hasWatchedMatches = true; continue }
@@ -476,10 +530,10 @@ final class PawlyGramClipsFeed {
         warmingStartup = false
         self.shuffle = shuffle
         lookAhead = preload ? 7 : 2
-        limit = index + lookAhead
+        limit = max(0, index - beforeCount) + lookAhead
     }
 
-    func reset(liked: Bool, link: URL? = nil, reload: Bool = false, friends: Bool = false, repeatSeen: Bool = false) {
+    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, repeatSeen: Bool = false) {
         warmingStartup = false
         self.friends = friends
         recommendations.reset()
@@ -487,6 +541,14 @@ final class PawlyGramClipsFeed {
         if !liked && !friends { recommendations.reloadNeeded = false }
         friendRows.removeAll()
         friendMessages.removeAll()
+        chatAnchor = friends ? origin : nil
+        didSearchChat = false
+        earlier.removeAll()
+        newerCursor = nil
+        olderCursor = nil
+        beforeLimit = 1
+        beforeCount = 0
+        if let chatAnchor { friendMessages[Self.friendKey(chatAnchor.id)] = chatAnchor }
         friendState = nil
         friendEnd = false
         pageBudget = 4
@@ -529,7 +591,8 @@ final class PawlyGramClipsFeed {
     func open(at index: Int = 0) {
         if failures >= 5 { failures = 0 }
         if hasOlder && index + 1 >= items.count && !items.isEmpty { pageBudget = 4 }
-        limit = max(limit, index + lookAhead)
+        if anchored && index <= 2 { beforeLimit = max(beforeLimit, beforeCount + 3) }
+        limit = max(limit, max(0, index - beforeCount) + lookAhead)
         pump()
     }
 
@@ -548,6 +611,7 @@ final class PawlyGramClipsFeed {
                    resolved.id._internalGetInt64Value() == PGChannels.source {
                     self.peerId = resolved
                 } else {
+                    self.recommendations.monitor.log.add("Не удалось подтвердить канал публикаций")
                     self.exhausted = true
                     self.failed = true
                     self.failures = 5
@@ -664,7 +728,7 @@ final class PawlyGramClipsFeed {
         var queue: [(Int32?, URL, String?)] = []
         if let standalone {
             if let clip = resolved[standalone]?.1 { locate(standalone, clip: clip) }
-            queue.append((match, standalone, nil))
+            queue.append((match, standalone, chatAnchor.map { Self.friendKey($0.id) }))
         }
         let mixing = (shuffle || ranked) && !likedOnly
         var seenIds = Set<String>()
@@ -692,6 +756,9 @@ final class PawlyGramClipsFeed {
             }
             if queue.count >= limit + 1 { break }
         }
+        if let anchor = chatAnchor, didSearchChat, olderCursor != nil, earlier.count < beforeLimit {
+            readChat(anchor, direction: -1)
+        }
         if queue.count < limit && failures < 5 {
             if friends { readFriends() }
             else if !likedOnly || pageBudget > 0 { readPage() }
@@ -704,7 +771,7 @@ final class PawlyGramClipsFeed {
                     clip = clip.quality(hd, excluding: rejected[clip.id] ?? [])
                     clip.friendKey = friend
                     clip.channelId = id
-                    if friend != nil {
+                    if friend != nil && id == nil {
                         let matchedPost = order.recent.first(where: { key in
                             guard let post = posts[key] else { return false }
                             return matches(post, clip: clip, link: url)
@@ -722,6 +789,24 @@ final class PawlyGramClipsFeed {
                 if failures >= 5 && tasks[url] == nil { break }
                 blocked = true
                 if tasks[url] == nil && tasks.count < 2 { resolve(url) }
+            }
+        }
+        if anchored {
+            var prefix = [PawlyGramClip]()
+            for (key, url) in earlier where !skipped.contains(url) {
+                if prefix.count >= beforeLimit { break }
+                guard var clip = resolved[url]?.1 else {
+                    if tasks[url] == nil && tasks.count < 2 { resolve(url) }
+                    break
+                }
+                clip = clip.quality(hd, excluding: rejected[clip.id] ?? [])
+                clip.friendKey = key
+                clip.source = url
+                prefix.append(clip)
+            }
+            if !result.isEmpty {
+                beforeCount = prefix.count
+                result.insert(contentsOf: prefix.reversed(), at: 0)
             }
         }
         loading = reading || blocked || !tasks.isEmpty
@@ -760,6 +845,9 @@ final class PawlyGramClipsFeed {
             let clip = valid ? data.flatMap { PawlyGramClip.parse($0).first(where: { path.hasSuffix("/" + $0.id) }) } : nil
             DispatchQueue.main.async {
                 guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
+                if clip == nil && !preview {
+                    self.recommendations.monitor.log.add("Метаданные TikTok · HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0) · \(data?.count ?? 0) Б · запись не найдена")
+                }
                 self.finish(url, clip, preview: preview)
             }
         }

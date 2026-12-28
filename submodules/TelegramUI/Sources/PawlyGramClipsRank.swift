@@ -152,13 +152,31 @@ struct PGControl: Codable {
     let days: Int
     let version: String
     let build: Int
-    let sha256: String
+    let sha256: String?
+    let mandatory: Bool?
+
+    var requiresUpdate: Bool {
+        let local = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+        return requiresUpdate(build: local)
+    }
+
+    func requiresUpdate(build local: Int) -> Bool {
+        mandatory == true && local > 0 && build > local
+    }
+
+    static func document(_ data: Data, filename: String) -> Self? {
+        guard data.count <= 4 * 1024 * 1024,
+              let value = try? JSONDecoder().decode(Self.self, from: data), value.schema == 4,
+              filename == "PawlyGramManifest-\(value.revision)-\(digest(data)).json",
+              let cached = try? JSONEncoder().encode(value) else { return nil }
+        return parse(marker + String(decoding: cached, as: UTF8.self))
+    }
 
     static func parse(_ caption: String) -> Self? {
         guard caption.hasPrefix(marker), caption.utf8.count <= 4096,
               let value = try? JSONDecoder().decode(Self.self, from: Data(caption.dropFirst(marker.count).utf8)),
-              value.schema == 3, value.source == PGChannels.source, value.revision > 0,
-              value.sha256.count == 64, value.reason.count <= 180, value.enabled || !value.reason.isEmpty,
+              (value.schema == 3 || value.schema == 4), value.source == PGChannels.source, value.revision > 0,
+              (value.schema == 4 ? value.mandatory != nil : value.sha256?.count == 64), value.reason.count <= 180, value.enabled || !value.reason.isEmpty,
               (0...3650).contains(value.days), value.version.count <= 32, (0...2147483647).contains(value.build) else { return nil }
         return value
     }
@@ -172,7 +190,15 @@ struct PGControl: Codable {
     }
 }
 
+struct PGTopicEntry: Codable {
+    let id: UInt16
+    let name: String
+    let keywords: [String]
+    let custom: Bool
+}
+
 struct PGDirectory: Decodable {
+    let subjects: [PGTopicEntry]?
     struct Part: Decodable {
         let bucket: Int
         let mid: Int32
@@ -198,9 +224,17 @@ struct PGDirectory: Decodable {
     let parts: [Part]
 
     static func read(_ data: Data, control: PGControl, message: Int32) -> Self? {
-        guard control.enabled, data.count <= 4 * 1024 * 1024, PGControl.digest(data) == control.sha256,
+        guard control.enabled, data.count <= 4 * 1024 * 1024, (control.schema == 4 || PGControl.digest(data) == control.sha256),
               let value = try? JSONDecoder().decode(Self.self, from: data),
               value.revision == control.revision, value.parts.count <= 12000 else { return nil }
+        if control.schema == 4 {
+            guard let subjects = value.subjects, (1...4096).contains(subjects.count),
+                  Set(subjects.map { $0.id }).count == subjects.count else { return nil }
+            for topic in subjects {
+                guard topic.id > 0, (1...256).contains(topic.name.utf8.count),
+                      topic.keywords.count <= 24, topic.keywords.allSatisfy({ (1...160).contains($0.utf8.count) }) else { return nil }
+            }
+        }
         var previous = Int.max
         var seen = Set<Int32>()
         for item in value.parts {
