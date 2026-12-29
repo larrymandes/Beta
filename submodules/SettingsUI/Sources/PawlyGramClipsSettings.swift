@@ -28,7 +28,6 @@ public struct PawlyGramClipsSettings: Equatable {
     public var scrub = false
     public var preferHD = true
     public var fitVideo = true
-    public var centerVideo = false
     public var doubleTap = true
     public var haptics = true
     public var startMuted = false
@@ -81,7 +80,7 @@ public struct PawlyGramClipsSettings: Equatable {
 
 private enum ClipsOption: String, CaseIterable {
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
-    case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, centerVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
+    case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
@@ -99,7 +98,6 @@ private enum ClipsOption: String, CaseIterable {
         case .scrub: return \.scrub
         case .hd: return \.preferHD
         case .fitVideo: return \.fitVideo
-        case .centerVideo: return \.centerVideo
         case .doubleTap: return \.doubleTap
         case .haptics: return \.haptics
         case .mute: return \.startMuted
@@ -149,13 +147,56 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.order < rhs.order }
 
+    // SettingsUI uses 30pt tiles with an 8pt radius. Use Telegram's assets
+    // where available and matching SF Symbols for Clips-specific gestures.
+    private static let tiles = NSCache<NSString, UIImage>()
+
+    private func tile(_ symbol: String, _ color: UIColor) -> UIImage? {
+        let key = symbol as NSString
+        if let image = Self.tiles.object(forKey: key) { return image }
+        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        guard let glyph = UIImage(systemName: symbol, withConfiguration: config)?.withTintColor(.white, renderingMode: .alwaysOriginal) else {
+            return PresentationResourcesSettings.effects
+        }
+        let size = CGSize(width: 30, height: 30)
+        let image = UIGraphicsImageRenderer(size: size).image { _ in
+            color.setFill()
+            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 8).fill()
+            let scale = min(1, 21 / max(glyph.size.width, glyph.size.height))
+            let w = glyph.size.width * scale
+            let h = glyph.size.height * scale
+            glyph.draw(in: CGRect(x: (30 - w) / 2, y: (30 - h) / 2, width: w, height: h))
+        }
+        Self.tiles.setObject(image, forKey: key)
+        return image
+    }
+
     private func icon(_ key: String) -> UIImage? {
         switch key {
         case "recommendations": return PresentationResourcesSettings.effects
         case "feed": return PresentationResourcesSettings.reactions
-        case "playback", "hd": return PresentationResourcesSettings.videos
+        case "playback": return PresentationResourcesSettings.videos
+        case "hd": return tile("video.fill", .systemBlue)
+        case "popular": return tile("flame.fill", .systemOrange)
+        case "startup": return tile("bolt.fill", .systemOrange)
+        case "selectedOnly": return tile("star.fill", .systemYellow)
+        case "prepareReply": return tile("arrowshape.turn.up.left.fill", .systemBlue)
+        case "seen": return tile("eye.fill", .systemTeal)
+        case "scrub": return tile("slider.horizontal.3", .systemIndigo)
+        case "doubleTap": return tile("hand.tap.fill", .systemPink)
+        case "haptics": return tile("waveform", .systemTeal)
+        case "mute": return tile("speaker.slash.fill", .systemOrange)
+        case "smallCache": return PresentationResourcesSettings.photosBlue
+        case "shuffle": return tile("shuffle", .systemIndigo)
+        case "likes": return tile("heart.fill", .systemPink)
+        case "comments": return PresentationResourcesSettings.messages
+        case "counts": return tile("number", .systemGreen)
+        case "preload": return PresentationResourcesSettings.download
+        case "speed": return tile("forward.fill", .systemBlue)
         case "friends", "add": return PresentationResourcesSettings.contacts
-        case "storage", "cache", "limit": return PresentationResourcesSettings.storageUsage
+        case "storage", "limit": return PresentationResourcesSettings.storageUsage
+        case "cache": return tile("trash.fill", .systemRed)
+        case "library": return tile("play.rectangle.fill", .systemBlue)
         case "sources": return PresentationResourcesSettings.chatFolders
         case "period", "history": return PresentationResourcesSettings.clock
         case "privateClips": return PresentationResourcesSettings.privateChats
@@ -190,12 +231,12 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             let choose = (arguments as! ClipsSettingsActions).choose
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon(command), title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
         case let .action(title, key, command):
-            if let image = icon(command) {
+            if let image = icon(command == "history" ? "library" : command) {
                 return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: image, title: title, label: "", sectionId: section, style: .blocks, action: {
                     NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
                 })
             }
-            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: command == "reset" ? .destructive : .generic, alignment: .natural, sectionId: section, style: .blocks, action: {
+            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: (command == "reset" || command == "rank.reset") ? .destructive : .generic, alignment: .center, sectionId: section, style: .blocks, action: {
                 NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
             })
         case let .footer(text):
@@ -263,14 +304,16 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
     }
     switch page {
     case .main:
-        link(0, .recommendations)
-        link(0, .feed)
-        link(0, .playback)
-        link(0, .friends, settings.showFriends ? "" : (ru ? "Выкл." : "Off"))
-        link(0, .storage)
+        let off = ru ? "Выкл." : "Off"
+        link(0, .recommendations, settings.recommendations ? (ru ? "Вкл." : "On") : off)
+        link(0, .feed, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : "")
+        link(0, .playback, settings.preferHD ? "HD" : (ru ? "Обычное" : "Standard"))
+        link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
+        link(0, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         row(1, .header(ru ? "История" : "History"))
         toggle(1, .history, ru ? "Сохранять историю" : "Save history")
         row(1, .action(ru ? "История просмотров" : "Watch history", key, "history"))
+        row(1, .footer(ru ? "У каждого аккаунта своя история на этом устройстве. Её можно очистить отдельно от рекомендаций." : "Each account has its own watch history on this device. Clearing it preserves your recommendations."))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
         row(0, .footer(ru ? "Просмотры и реакции в «Для вас» влияют на следующие подборки. Профиль хранится на этом устройстве отдельно для каждого аккаунта." : "Views and reactions in For You shape upcoming clips. Your profile is stored on this device for each account."))
@@ -282,8 +325,10 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .footer(ru ? "В файле только веса тем. История просмотров, переписка и данные аккаунта в него не попадут." : "Only topic weights are included. Your watch history, chats and account details stay private."))
         row(2, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
         row(2, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
-        row(2, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
-        row(2, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
+        row(3, .header(ru ? "Начать заново" : "Start over"))
+        row(3, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
+        row(3, .footer(ru ? "Клипы снова появятся в ленте. Интересы, лайки и скрытые темы сохранятся." : "Show watched clips again while keeping interests, likes and hidden topics."))
+        row(4, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
     case .feed:
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
         row(0, .footer(ru ? "Перемешивание отключает персональную ленту. Нажмите «Для вас» ещё раз для обновления." : "Shuffle turns off personalization. Tap For You again to refresh."))
@@ -298,47 +343,58 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
             row(2, .footer(ru ? "Выключите, чтобы видеть новые комментарии первыми." : "Turn off to see the newest comments first."))
         }
     case .playback:
+        row(0, .header(ru ? "Звук и качество" : "Sound and quality"))
         toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
         toggle(0, .hd, ru ? "Лучшее качество (HD)" : "Best quality (HD)")
-        row(0, .footer(ru ? "HD выбирает лучшее доступное разрешение и может расходовать больше трафика." : "HD prefers the highest available resolution and may use more data."))
+        if settings.preferHD {
+            row(0, .footer(ru ? "Плеер выбирает самое высокое доступное разрешение. Это может увеличить расход трафика." : "Clips plays the highest available resolution, which may use more data."))
+        } else {
+            row(0, .footer(ru ? "Плеер предпочитает обычное качество. Если оно недоступно, клип откроется в другом доступном качестве." : "Clips prefers standard quality and tries another version if needed."))
+        }
         row(1, .header(ru ? "Размер видео" : "Video layout"))
+        row(1, .check(ru ? "Умный" : "Smart", "video.fit", settings.fitVideo))
         row(1, .check(ru ? "На весь экран" : "Fill screen", "video.fill", !settings.fitVideo))
-        row(1, .check(ru ? "Видео целиком" : "Fit entire video", "video.fit", settings.fitVideo && !settings.centerVideo))
-        row(1, .check(ru ? "По центру · тест" : "Centered · beta", "video.center", settings.fitVideo && settings.centerVideo))
-        row(1, .footer(ru ? "По центру кадр виден целиком. Под строкой состояния и у нижней панели края плавно уходят в чёрный." : "Centered keeps the full frame visible with a soft fade below the status bar and above the bottom bar."))
+        row(1, .footer(ru ? "Умный режим показывает видео целиком. Если пропорции почти совпадают с экраном, кадр заполняет его с минимальной обрезкой." : "Smart keeps the full video in view. Videos close to the screen’s shape fill it with minimal cropping."))
         row(2, .header(ru ? "Управление" : "Controls"))
         toggle(2, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
         toggle(2, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
         toggle(2, .doubleTap, ru ? "Двойной тап для лайка" : "Double tap to like")
         toggle(2, .haptics, ru ? "Тактильный отклик" : "Haptic feedback")
-        row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Чтобы приблизить видео или фото, разведите два пальца." : "Hold above the buttons on the right to speed up. Spread two fingers to zoom in on a video or photo."))
+        row(2, .footer(ru ? "Для ускорения удерживайте левый или правый край видео. Чтобы приблизить видео или фото, разведите два пальца. В карусели проведите по точкам для быстрого перехода к фото." : "Hold either edge of the video to speed up. Spread two fingers to zoom in. Drag across the dots to jump to a photo."))
     case .friends:
         toggle(0, .friends, ru ? "Вкладка «Друзья»" : "Show Friends tab")
         link(0, .sources)
         link(0, .period, ClipsPage.period.valueTitle(settings.friendDays, ru: ru))
-        toggle(0, .seen, ru ? "Просмотренные" : "Include watched")
-        row(0, .footer(ru ? "В ленту попадают ссылки на TikTok, которые вам прислали в выбранных чатах за этот период." : "Friends includes TikTok links received from the selected chats during this period."))
+        toggle(0, .seen, ru ? "Показывать просмотренные" : "Include watched")
+        row(0, .footer(ru ? "Здесь собраны клипы, которыми вы и ваши собеседники делились в выбранных чатах за этот период." : "Friends includes clips you sent and received in the selected chats during this period."))
         if settings.showFriends {
-            toggle(1, .chatSequence, ru ? "Сначала клипы из чата" : "Clips from this chat first")
+            toggle(1, .chatSequence, ru ? "Листать клипы этого чата" : "Browse clips in this chat")
         }
         toggle(1, .prepareReply, ru ? "Начинать ответ" : "Start a reply")
-        row(1, .footer(ru ? "Откройте клип из переписки, чтобы листать соседние ссылки в обе стороны, а затем перейти к другим друзьям. Можно сразу начать ответ при возврате в чат." : "Browse nearby links in both directions, then continue with other friends. Prepare a reply when returning to the chat."))
+        if settings.showFriends && settings.chatSequence {
+            row(1, .footer(ru ? "Откройте клип из сообщения и листайте в обе стороны. Чтобы вернуться к подборке из всех чатов, нажмите «Друзья»." : "Open a clip in a message and swipe in either direction. Tap Friends to return to all chats."))
+        } else {
+            row(1, .footer(ru ? "Нажмите на имя рядом с клипом, чтобы перейти к сообщению. С включённым ответом сразу откроется поле ввода." : "Tap the name to jump to the message. Start a reply also opens the composer."))
+        }
         row(2, .action(ru ? "Сбросить просмотры" : "Reset watched clips", key, "reset"))
         row(2, .footer(ru ? "Только для вкладки «Друзья»." : "Only affects the Friends tab."))
     case .sources:
-        toggle(0, .selectedOnly, ru ? "Только избранные" : "Favorites only")
+        row(0, .header(ru ? "Искать клипы" : "Look for clips in"))
+        toggle(0, .selectedOnly, ru ? "Только выбранные чаты" : "Selected chats only")
         if !settings.selectedOnly {
             toggle(0, .privateClips, ru ? "Личные чаты" : "Private chats")
             toggle(0, .groups, ru ? "Группы" : "Groups")
             toggle(0, .channels, ru ? "Каналы" : "Channels")
             toggle(0, .bots, ru ? "Боты" : "Bots")
         }
-        row(0, .footer(ru ? "Избранные учитываются независимо от типа чата. Исключения также скрывают сообщения выбранных авторов в группах." : "Favorites are included regardless of chat type. Exceptions also hide selected authors in groups."))
+        row(0, .footer(ru ? "Чаты из списка «Всегда показывать» учитываются независимо от типа. Исключения также скрывают сообщения выбранных авторов в группах." : "Always Include overrides chat type. Exceptions also hide selected authors in groups."))
         row(1, .header(ru ? "Исключения" : "Exceptions"))
-        row(1, .choose(ru ? "Всегда показывать" : "Always include", String(settings.selectedChats.count), "add"))
-        row(1, .choose(ru ? "Никогда не показывать" : "Never include", String(settings.excludedChats.count), "exclude"))
+        let none = ru ? "Нет" : "None"
+        row(1, .choose(ru ? "Всегда показывать" : "Always include", settings.selectedChats.isEmpty ? none : String(settings.selectedChats.count), "add"))
+        row(1, .choose(ru ? "Никогда не показывать" : "Never include", settings.excludedChats.isEmpty ? none : String(settings.excludedChats.count), "exclude"))
         row(1, .footer(ru ? "Выберите людей, группы, ботов или каналы. При добавлении чата в один список он удаляется из другого." : "Choose people, groups, bots or channels. Adding a chat moves it out of the other list."))
     case .storage:
+        row(0, .header(ru ? "В памяти устройства" : "On this device"))
         link(0, .limit, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         toggle(0, .smallCache, ru ? "Меньше кэша фото" : "Smaller photo cache")
         row(0, .action(ru ? "Размер и очистка кэша" : "View and clear cache", key, "cache"))
@@ -381,7 +437,6 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     }, choose: { command in
         if page == .playback && command.hasPrefix("video.") {
             model.current.fitVideo = command != "video.fill"
-            model.current.centerVideo = command == "video.center"
             model.commit()
             return
         }
@@ -457,7 +512,7 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history"]),
         (.recommendations, ["рекомендации", "статистика", "баллы", "темы", "stats", "репосты", "импорт", "экспорт", "reposts", "recommendations", "export", "import"]),
         (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
-        (.playback, ["звук", "видео целиком", "размер", "fit video", "жесты", "качество", "перемотка", "HD", "playback", "quality", "mute", "seek"]),
+        (.playback, ["звук", "видео целиком", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
         (.period, ["период", "дни", "days", "time range"]),

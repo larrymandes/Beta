@@ -294,12 +294,29 @@ public extension TelegramEngine {
             |> map { result, _ in result.messages.filter { $0.id.peerId == peer }.map { EngineMessage($0) } }
         }
 
-        public func neighboringClips(_ id: EngineMessage.Id, direction: Int) -> Signal<[EngineMessage], NoError> {
+        public func neighboringClips(_ id: EngineMessage.Id, direction: Int) -> Signal<[EngineMessage]?, NoError> {
             guard id.namespace == Namespaces.Message.Cloud, id.peerId.namespace != Namespaces.Peer.SecretChat else { return .single([]) }
             let location = SearchMessagesLocation.peer(peerId: id.peerId, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
             let shift: Int32 = direction == 0 ? -25 : (direction > 0 ? -50 : 0)
-            return _internal_searchMessages(account: self.account, location: location, query: "tiktok", state: nil, centerId: id, limit: 50, clipOffset: shift)
-            |> map { result, _ in result.messages.filter { $0.id.peerId == id.peerId }.map { EngineMessage($0) } }
+            func window(_ query: String) -> Signal<[EngineMessage]?, NoError> {
+                return _internal_searchMessages(account: self.account, location: location, query: query, state: nil, centerId: id, limit: 50, clipOffset: shift)
+                |> map { result, _ -> [EngineMessage]? in
+                    if result.clipPageUnavailable { return nil }
+                    return result.messages.filter { $0.id.peerId == id.peerId }.map { EngineMessage($0) }
+                }
+            }
+            let search = window("tiktok")
+            guard direction == 0 else { return search }
+            // Recent links may not be searchable yet. Merge by message, never by URL.
+            // A slow history lookup must not stall a successful search.
+            let recent = window("") |> timeout(1.2, queue: .mainQueue(), alternate: .single(nil))
+            return combineLatest(search, recent)
+            |> map { results, history -> [EngineMessage]? in
+                guard var results else { return nil }
+                let indexed = Set(results.map { $0.id })
+                results.append(contentsOf: (history ?? []).filter { !indexed.contains($0.id) && $0.text.localizedCaseInsensitiveContains("tiktok") })
+                return results
+            }
         }
 
         public func searchMessages(location: SearchMessagesLocation, query: String, state: SearchMessagesState?, centerId: MessageId? = nil, limit: Int32 = 100) -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> {

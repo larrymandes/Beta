@@ -33,15 +33,14 @@ struct PawlyGramClip {
     var media: URL
     private(set) var sourceSize: CGSize = .zero
     private var streams: [URL] = []
-    private var mirrors: [URL] = []
-    private var original: URL?
+    private var standard: [URL] = []
     var friendKey: String?
     var playbackRevision = 0
     func quality(_ high: Bool, excluding: Set<URL> = []) -> Self {
         var copy = self
-        guard let original else { return copy }
-        var order = high ? streams : [original] + mirrors + streams
-        if !order.contains(original) { order.append(original) }
+        // Quality is a preference, never a filter. SD and HD can each
+        // fall back to every playable rendition of this same post.
+        let order = high ? streams : standard + streams
         if let next = order.first(where: { !excluding.contains($0) }) { copy.media = next }
         return copy
     }
@@ -64,17 +63,16 @@ struct PawlyGramClip {
         return nil
     }
 
-    private static func playableStreams(_ video: [String: Any], original: URL?) -> (all: [URL], mirrors: [URL]) {
+    private static func playableStreams(_ video: [String: Any], original: URL?) -> (all: [URL], standard: [URL]) {
         let options = video["bitrateInfo"] as? [[String: Any]] ?? video["bitrate_info"] as? [[String: Any]] ?? []
         func dimension(_ item: [String: Any]) -> Int {
             let width = number(item["Width"] ?? item["width"])
             let height = number(item["Height"] ?? item["height"])
             return min(width, height)
         }
-        var candidates: [(Int, Int, [URL])] = []
-        var alternates = [URL]()
+        var candidates: [(side: Int, bitrate: Int, urls: [URL], avc: Bool)] = []
         if let original {
-            candidates.append((dimension(video), number(video["bitrate"] ?? video["bitRate"]), [original]))
+            candidates.append((dimension(video), number(video["bitrate"] ?? video["bitRate"]), [original], true))
         }
         for option in options.prefix(32) {
             let bitrate = number(option["Bitrate"] ?? option["bitRate"] ?? option["bit_rate"] ?? option["bitrate"])
@@ -93,25 +91,38 @@ struct PawlyGramClip {
                 side = Int(label.dropLast()) ?? 0
             }
             guard !hevc || side > 0 else { continue }
-            let rawURLs = info["UrlList"] ?? info["urlList"] ?? info["url_list"]
+            let rawURLs = info["UrlList"] ?? info["urlList"] ?? info["url_list"] ?? info["URLList"]
             let mirrors = (rawURLs as? [String] ?? []).prefix(4).compactMap { progressive($0) }
-            if let original, original == url || mirrors.contains(original) {
-                alternates = mirrors.filter { $0.host != original.host }.prefix(1).map { $0 }
-            }
-            candidates.append((side, bitrate, [url] + mirrors))
+            candidates.append((side, bitrate, [url] + mirrors, !hevc))
         }
-        candidates.sort { ($0.0, $0.1) > ($1.0, $1.1) }
+        candidates.sort { ($0.side, $0.bitrate) > ($1.side, $1.bitrate) }
+
+        // A top-level playAddr is not necessarily the SD file. Prefer
+        // the best standard size below 720p, then a different CDN for it.
+        // If only higher qualities exist, keep the smallest playable one.
+        let sized = candidates.filter { $0.side > 0 }
+        let targetSide = sized.first(where: { $0.side < 720 })?.side ?? sized.last?.side ?? 0
+        let standard = candidates.filter { $0.side == targetSide }
+        let preferred = standard.first(where: { $0.avc && $0.urls.count > 1 })
+            ?? standard.first(where: { $0.avc }) ?? standard.first
+        var standardURLs: [URL] = []
+        if let preferred, let first = preferred.urls.first {
+            standardURLs.append(first)
+            if let other = preferred.urls.first(where: { $0.host != first.host }) {
+                standardURLs.append(other)
+            }
+        }
         var unique = Set<URL>()
         // Keep one alternate CDN at the selected resolution before falling back.
         var result: [URL] = []
         for candidate in candidates {
             var hosts = Set<String>()
-            for url in candidate.2 where hosts.count < 2 {
+            for url in candidate.urls where hosts.count < 2 {
                 guard hosts.insert(url.host ?? "").inserted, unique.insert(url).inserted else { continue }
                 result.append(url)
             }
         }
-        return (result, alternates)
+        return (result, standardURLs)
     }
 
     // One entry per slide. Never associate a neighbouring slide's motion with a still.
@@ -180,18 +191,44 @@ struct PawlyGramClip {
         return path.range(of: #"^/@[a-zA-Z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}$"#, options: .regularExpression) != nil
     }
 
-    static func firstPost(in text: String) -> URL? {
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
-            let value = String(token).trimmingCharacters(in: CharacterSet(charactersIn: ".,;()[]<>!"))
-            if let url = postURL(value) { return url }
+    private static let shareLink = try? NSRegularExpression(
+        pattern: #"(?i)(?<![\p{L}\p{N}_:/])https://(?:(?:www|m|vm|vt)\.)?tiktok\.com/(?:@[a-z0-9_.]{1,64}/(?:video|photo)/[0-9]{12,24}/?|(?:t/)?[a-z0-9_-]{4,64}/?)(?:[?#][^\s<>"«»]*)?(?![a-z0-9_/-])"#
+    )
+
+    private static func postLinks(_ text: String) -> [(range: NSRange, url: URL)] {
+        let source = text as NSString
+        let matches = shareLink?.matches(in: text, range: NSRange(location: 0, length: source.length)) ?? []
+        return matches.compactMap { match -> (range: NSRange, url: URL)? in
+            guard let url = postURL(source.substring(with: match.range)) else { return nil }
+            return (match.range, url)
         }
-        return nil
+    }
+
+    static func firstPost(in text: String) -> URL? {
+        postLinks(text).first?.url
+    }
+
+    static func shareNote(in text: String) -> String? {
+        let links = postLinks(text)
+        guard !links.isEmpty else { return nil }
+        let note = NSMutableString(string: text)
+        for link in links.reversed() { note.deleteCharacters(in: link.range) }
+        let lines = (note as String).components(separatedBy: .newlines).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let value = lines.filter { !$0.isEmpty }.joined(separator: "\n")
+        guard !value.trimmingCharacters(in: CharacterSet(charactersIn: "()[]<>«»., \n")).isEmpty else { return nil }
+        return value
     }
 
     static func postURL(_ text: String) -> URL? {
         guard var parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
               let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil, parts.port == nil else { return nil }
-        let path = parts.path
+        var path = parts.path
+        if path.hasSuffix("/"), isPostPath(String(path.dropLast())) {
+            path.removeLast()
+            parts.path = path
+        }
         if ["www.tiktok.com", "m.tiktok.com", "tiktok.com"].contains(host), isPostPath(path) {
             parts.host = "www.tiktok.com"
         } else if ["vm.tiktok.com", "vt.tiktok.com"].contains(host) {
@@ -220,8 +257,7 @@ struct PawlyGramClip {
         if let gallery = post["imagePost"] as? [String: Any] {
             guard let images = gallery["images"] as? [[String: Any]], !images.isEmpty, images.count <= 100 else { return nil }
             let slides: [URL] = images.compactMap { image in
-                guard let imageURL = image["imageURL"] as? [String: Any], let list = imageURL["urlList"] as? [String] else { return nil }
-                return list.compactMap { Self.mediaURL($0) }.first
+                return Self.progressive(image["imageURL"] ?? image["imageUrl"] ?? image["image_url"])
             }
             guard slides.count == images.count, let first = slides.first else { return nil }
             let music = post["music"] as? [String: Any]
@@ -237,13 +273,12 @@ struct PawlyGramClip {
             if (1...32768).contains(width), (1...32768).contains(height) {
                 sourceSize = CGSize(width: CGFloat(width), height: CGFloat(height))
             }
-            let primary = Self.progressive(video["playAddr"] ?? video["play_addr"])
+            let primary = Self.progressive(video["playAddr"] ?? video["play_addr"] ?? video["PlayAddr"])
             let choices = Self.playableStreams(video, original: primary)
             guard let media = primary ?? choices.all.first else { return nil }
             self.photos = []
-            self.original = media
+            self.standard = choices.standard
             self.streams = choices.all
-            self.mirrors = choices.mirrors
             self.media = media
             self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
             self.audio = nil
@@ -269,7 +304,14 @@ struct PawlyGramClip {
     }
 
     static func parse(_ data: Data, requestedID: String? = nil) -> [PawlyGramClip] {
-        guard data.count <= 8 * 1024 * 1024, let html = String(data: data, encoding: .utf8) else { return [] }
+        readPage(data, requestedID: requestedID).clips
+    }
+
+    static func readPage(_ data: Data, requestedID: String?) -> (clips: [PawlyGramClip], issue: String) {
+        guard data.count <= 8 * 1024 * 1024, let html = String(data: data, encoding: .utf8) else {
+            return ([], "неверный размер или кодировка")
+        }
+        var issue = "нет данных о публикации"
         typealias Object = [String: Any]
         func script(_ id: String) -> Object? {
             let tag = #"<script\b[^>]*\sid\s*=\s*["']"# + id + #"["'][^>]*>"#
@@ -280,18 +322,25 @@ struct PawlyGramClip {
         func matched(_ post: Object) -> PawlyGramClip? {
             let raw = post["id"] as? String ?? (post["id"] as? NSNumber)?.stringValue
             if let requestedID, raw != requestedID { return nil }
-            return PawlyGramClip(post)
+            let clip = PawlyGramClip(post)
+            if clip == nil { issue = "публикация недоступна или нет подходящего медиа" }
+            return clip
         }
         if let scope = script("__UNIVERSAL_DATA_FOR_REHYDRATION__")?["__DEFAULT_SCOPE__"] as? Object {
+            issue = "нет нужной записи"
             // Detail and an unrelated For You list can coexist on the same page.
             for key in ["webapp.video-detail", "webapp.reflow.video.detail", "webapp.photo-detail"] {
-                guard let detail = scope[key] as? Object, let info = detail["itemInfo"] as? Object,
-                      let post = info["itemStruct"] as? Object else { continue }
-                if let clip = matched(post) { return [clip] }
+                guard let detail = scope[key] as? Object else { continue }
+                if let code = detail["statusCode"] as? NSNumber, code.intValue != 0 {
+                    issue = "код TikTok " + String(code.intValue)
+                }
+                let info = detail["itemInfo"] as? Object ?? detail
+                guard let post = info["itemStruct"] as? Object else { continue }
+                if let clip = matched(post) { return ([clip], "") }
             }
             if let feed = scope["webapp.foryou.video"] as? Object, let posts = feed["itemList"] as? [Object] {
                 let clips = posts.compactMap(matched)
-                if !clips.isEmpty { return clips }
+                if !clips.isEmpty { return (clips, "") }
             }
         }
         if let requestedID, let state = script("SIGI_STATE"), let items = state["ItemModule"] as? Object,
@@ -300,27 +349,82 @@ struct PawlyGramClip {
                let accounts = users["users"] as? Object, let user = accounts[key] as? Object {
                 item["author"] = user
             }
-            if let clip = matched(item) { return [clip] }
+            if let clip = matched(item) { return ([clip], "") }
         }
-        return []
+        return ([], issue)
     }
 }
 
-// Use all available width for a normal portrait clip. The unused region belongs
-// below it. Shorter clips drift towards the centre of the unobstructed area.
+// A row is a share in Telegram. Downloads may be coalesced by URL, rows may not.
+// Both directions are stored nearest-first and stop at their first unresolved row.
+struct PGChatWindow {
+    typealias Row = (key: String, url: URL)
+    private var keys = Set<String>()
+    private var rows: [Row] = []
+
+    mutating func append(_ key: String, _ url: URL) {
+        if keys.insert(key).inserted { rows.append((key, url)) }
+    }
+
+    struct Plan {
+        var visible: [Row] = []
+        var requests: [URL] = []
+        var needsPage = true
+        var skippedTail = false
+    }
+
+    func plan(limit: Int, skipped: Set<URL>, ready: (URL) -> Bool) -> Plan {
+        var plan = Plan()
+        var count = 0
+        for row in rows {
+            if skipped.contains(row.url) {
+                plan.skippedTail = true
+                continue
+            }
+            plan.skippedTail = false
+            if !ready(row.url) {
+                if plan.requests.count < 2 && !plan.requests.contains(row.url) { plan.requests.append(row.url) }
+            } else if plan.requests.isEmpty {
+                plan.visible.append(row)
+            }
+            count += 1
+            if count >= limit {
+                plan.needsPage = false
+                break
+            }
+        }
+        return plan
+    }
+}
+
 enum PGVideoLayout {
-    static func fit(_ source: CGSize, in bounds: CGRect, footer: CGFloat, centeredTop: CGFloat? = nil) -> CGRect {
-        guard source.width > 0, source.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-        let top = min(bounds.height * 0.25, max(0, centeredTop ?? 0))
-        let scale = min(bounds.width / source.width, (bounds.height - top) / source.height)
-        let width = source.width * scale
-        let height = source.height * scale
-        let free = max(0, bounds.height - height)
-        let portrait = min(1, max(0, (source.height / source.width - 1.0) / (16.0 / 9.0 - 1.0)))
-        // Keep 9:16 edge-to-edge on a tall phone. Shorter frames share the
-        // remaining height between the status area and floating bottom bar.
-        let y = centeredTop == nil ? max(0, free - footer) * (0.5 - 0.5 * portrait)
-            : top + max(0, free - top - max(0, footer)) * 0.5
-        return CGRect(x: bounds.midX - width * 0.5, y: bounds.minY + y, width: width, height: height)
+    // Limit automatic cropping to 3% of one axis. A phone recording should
+    // use the actual display, including the area behind the status bar.
+    static func smart(_ source: CGSize, in bounds: CGRect, top: CGFloat, footer: CGFloat) -> CGRect {
+        guard source.width.isFinite, source.height.isFinite, source.width > 0, source.height > 0,
+              bounds.width > 0, bounds.height > 0 else { return bounds }
+        let fullWidthHeight = bounds.width * (source.height / source.width)
+        guard fullWidthHeight.isFinite, fullWidthHeight > 0 else { return bounds }
+        let ratio = fullWidthHeight / bounds.height
+        if bounds.height > bounds.width, source.height > source.width, min(ratio, 1 / ratio) >= 0.97 {
+            let width = max(bounds.width, bounds.width / ratio)
+            let height = max(bounds.height, fullWidthHeight)
+            return CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+        }
+        // Keep the entire frame. Spend the spare height on the two bars
+        // before resizing anything. Shrink the margins together on short screens.
+        let height = min(bounds.height, fullWidthHeight)
+        let width = fullWidthHeight <= bounds.height ? bounds.width : bounds.width / ratio
+        let space = bounds.height - height
+        let upper = max(0, top)
+        let margins = upper + max(0, footer)
+        let y = space >= margins ? upper + (space - margins) / 2 : space * (upper / margins)
+        return CGRect(x: bounds.midX - width / 2, y: bounds.minY + y, width: width, height: height)
+    }
+
+    static func speedEdge(_ point: CGPoint, in bounds: CGRect) -> Bool {
+        guard bounds.contains(point) else { return false }
+        let edge = min(160, bounds.width / 3)
+        return point.x - bounds.minX <= edge || bounds.maxX - point.x <= edge
     }
 }

@@ -193,6 +193,7 @@ private final class ClipCommentCell: UITableViewCell {
     }
 
     private func clearContent() {
+        layer.removeAnimation(forKey: "clipDeletion")
         heartButton.imageView?.layer.removeAnimation(forKey: "reaction")
         ageLabel.text = nil
         voiceRow?.stop()
@@ -412,6 +413,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var pendingText: String?
     private var pendingEntities: [MessageTextEntity] = []
     private var deleted = Set<EngineMessage.Id>()
+    private var menuVisible = false
+    private var pendingDeletion: EngineMessage?
     private var retryThread = false
     private var retryPage = false
     var updatedCount: ((Int) -> Void)?
@@ -1536,6 +1539,25 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
+    // UIKit lifts the cell out of the table while its context menu is
+    // visible. Wait until it has returned before taking the dust snapshot.
+    func tableView(_ tableView: UITableView, willDisplayContextMenu configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        menuVisible = true
+    }
+
+    func tableView(_ tableView: UITableView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        let finish: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.menuVisible = false
+            if let message = self.pendingDeletion {
+                self.pendingDeletion = nil
+                self.removeComment(message)
+            }
+        }
+        if let animator { animator.addCompletion(finish) }
+        else { DispatchQueue.main.async(execute: finish) }
+    }
+
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
         guard displayRows.indices.contains(indexPath.row), case let .comment(message, _) = displayRows[indexPath.row] else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
@@ -1557,7 +1579,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 })
                 if peer.id == self.context.account.peerId {
                     actions.append(UIAction(title: self.tr("Удалить", "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                        self?.removeComment(message)
+                        guard let self else { return }
+                        if self.menuVisible { self.pendingDeletion = message }
+                        else { self.removeComment(message) }
                     })
                 }
             }
@@ -1590,22 +1614,46 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func dissolve(_ id: EngineMessage.Id) {
-        guard !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+        table.layoutIfNeeded()
+        guard view.window != nil,
               let n = displayRows.firstIndex(where: { row in
                   if case let .comment(message, _) = row { return message.id == id }
                   return false
               }), let cell = table.cellForRow(at: IndexPath(row: n, section: 0)),
-              !cell.bounds.isEmpty, cell.bounds.height < 1800 else { return }
-        let rect = cell.convert(cell.bounds, to: view)
-        let image = UIGraphicsImageRenderer(bounds: cell.bounds).image { _ in
-            _ = cell.drawHierarchy(in: cell.bounds, afterScreenUpdates: false)
+              !cell.bounds.isEmpty else { return }
+        let content = cell.contentView
+        let visible = content.convert(content.bounds, to: view).intersection(table.convert(table.bounds, to: view)).intersection(view.bounds)
+        guard !visible.isNull, visible.width >= 1, visible.height >= 1 else { return }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(2, format.scale)
+        format.opaque = false
+        let origin = content.convert(content.bounds, to: view).origin
+        let image = UIGraphicsImageRenderer(size: visible.size, format: format).image { renderer in
+            renderer.cgContext.translateBy(x: origin.x - visible.minX, y: origin.y - visible.minY)
+            content.layer.render(in: renderer.cgContext)
         }
+
+        // Bridge the first Metal frame, or fade in place with Reduce Motion.
+        let snapshot = UIImageView(image: image)
+        snapshot.frame = visible
+        snapshot.isUserInteractionEnabled = false
+        view.addSubview(snapshot)
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        UIView.animate(withDuration: reduced ? 0.22 : 0.14, animations: {
+            snapshot.alpha = 0
+        }, completion: { _ in snapshot.removeFromSuperview() })
+        guard !reduced else { return }
+
+        // Limit the render target to the row and its particle trail.
+        let area = visible.insetBy(dx: -32, dy: -96).intersection(view.bounds)
         let layer = DustEffectLayer()
-        layer.frame = view.bounds
+        layer.frame = area
         layer.zPosition = 10
         layer.becameEmpty = { [weak layer] in layer?.removeFromSuperlayer() }
         view.layer.addSublayer(layer)
-        layer.addItem(frame: rect, image: image)
+        layer.addItem(frame: visible.offsetBy(dx: -area.minX, dy: -area.minY), image: image)
+        // If texture creation fails, becameEmpty is never called.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak layer] in layer?.removeFromSuperlayer() }
     }
 
     private func removeComment(_ message: EngineMessage) {
@@ -1613,9 +1661,32 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
               message.id.peerId == root.peerId, message.id != root, !deleted.contains(message.id) else { return }
         if replyTarget == message.id { cancelReply() }
         dissolve(message.id)
+        var positions: [EngineMessage.Id: CGFloat] = [:]
+        if !UIAccessibility.isReduceMotionEnabled {
+            for path in table.indexPathsForVisibleRows ?? [] where displayRows.indices.contains(path.row) {
+                guard case let .comment(item, _) = displayRows[path.row] else { continue }
+                positions[item.id] = table.rectForRow(at: path).minY - table.contentOffset.y
+            }
+        }
         deleted.insert(message.id)
         rebuildRows()
         table.reloadData()
+        table.layoutIfNeeded()
+        // Parent removal may promote replies and change multiple rows.
+        // Match by message ID so a reused cell never inherits a neighbour’s motion.
+        for path in table.indexPathsForVisibleRows ?? [] where displayRows.indices.contains(path.row) {
+            guard case let .comment(item, _) = displayRows[path.row],
+                  let cell = table.cellForRow(at: path), let oldY = positions[item.id] else { continue }
+            let delta = oldY - (table.rectForRow(at: path).minY - table.contentOffset.y)
+            guard abs(delta) > 0.5 else { continue }
+            let shift = CABasicAnimation(keyPath: "position.y")
+            shift.isAdditive = true
+            shift.fromValue = delta
+            shift.toValue = 0
+            shift.duration = 0.34
+            shift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            cell.layer.add(shift, forKey: "clipDeletion")
+        }
         let _ = (context.engine.messages.deleteMessagesInteractively(messageIds: [message.id], type: .forEveryone)
         |> deliverOnMainQueue).start(completed: { [weak self] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
