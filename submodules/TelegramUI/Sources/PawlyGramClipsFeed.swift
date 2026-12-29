@@ -93,7 +93,11 @@ struct PawlyGramClip {
             guard !hevc || side > 0 else { continue }
             let rawURLs = info["UrlList"] ?? info["urlList"] ?? info["url_list"] ?? info["URLList"]
             let mirrors = (rawURLs as? [String] ?? []).prefix(4).compactMap { progressive($0) }
-            candidates.append((side, bitrate, [url] + mirrors, !hevc))
+            // The first progressive URL is generally also in UrlList.
+            // Count only a different host as a backup for this rendition.
+            let backup = mirrors.first { $0.host != url.host }
+            let urls = backup.map { [url, $0] } ?? [url]
+            candidates.append((side, bitrate, urls, !hevc))
         }
         candidates.sort { ($0.side, $0.bitrate) > ($1.side, $1.bitrate) }
 
@@ -101,24 +105,28 @@ struct PawlyGramClip {
         // the best standard size below 720p, then a different CDN for it.
         // If only higher qualities exist, keep the smallest playable one.
         let sized = candidates.filter { $0.side > 0 }
-        let targetSide = sized.first(where: { $0.side < 720 })?.side ?? sized.last?.side ?? 0
-        let standard = candidates.filter { $0.side == targetSide }
-        let preferred = standard.first(where: { $0.avc && $0.urls.count > 1 })
-            ?? standard.first(where: { $0.avc }) ?? standard.first
-        var standardURLs: [URL] = []
-        if let preferred, let first = preferred.urls.first {
-            standardURLs.append(first)
-            if let other = preferred.urls.first(where: { $0.host != first.host }) {
-                standardURLs.append(other)
-            }
+        let standardSide = sized.first(where: { $0.side < 720 })?.side
+        let standardURLs: [URL]
+        if standardSide == nil, let original, !sized.contains(where: { $0.urls.contains(original) }) {
+            // With no dimensions for playAddr and no known SD variant,
+            // keep TikTok's default. The first bitrate-sorted entry is HD.
+            let backup = candidates.first { $0.urls.count > 1 && $0.urls.contains(original) }
+            standardURLs = [original] + (backup?.urls.filter { $0 != original } ?? [])
+        } else if let targetSide = standardSide ?? sized.last?.side {
+            let standard = sized.filter { $0.side == targetSide }
+            let preferred = standard.first(where: { $0.avc && $0.urls.count > 1 })
+                ?? standard.first(where: { $0.avc }) ?? standard.first
+            standardURLs = preferred?.urls ?? []
+        } else {
+            // No playAddr or dimensions. Pick the lowest advertised bitrate.
+            let lightest = candidates.last(where: { $0.bitrate > 0 }) ?? candidates.first
+            standardURLs = lightest?.urls ?? []
         }
         var unique = Set<URL>()
         // Keep one alternate CDN at the selected resolution before falling back.
         var result: [URL] = []
         for candidate in candidates {
-            var hosts = Set<String>()
-            for url in candidate.urls where hosts.count < 2 {
-                guard hosts.insert(url.host ?? "").inserted, unique.insert(url).inserted else { continue }
+            for url in candidate.urls where unique.insert(url).inserted {
                 result.append(url)
             }
         }
