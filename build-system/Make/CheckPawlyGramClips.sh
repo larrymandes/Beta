@@ -209,6 +209,22 @@ precondition(pgOne.quality(false).quality(true).media == pgOne.media)
 let pgNoPrimary = hevcFormats.replacingOccurrences(of: #""playAddr":"https://v16-webapp-prime.tiktok.com/576.mp4","#, with: "")
 let pgVariants = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgNoPrimary)}").first!
 precondition(pgVariants.quality(false).media.lastPathComponent == "576.mp4" && pgVariants.quality(true).media.lastPathComponent == "1080.mp4")
+// Some pages report bitrate but no dimensions. Toggling HD off must
+// restore playAddr and use its mirror before trying a higher bitrate.
+let pgUnscaled = #"{"id":"7300000000000000002","author":{"uniqueId":"sample"},"video":{"playAddr":"https://v16.tiktok.com/normal.mp4","bitrateInfo":[{"Bitrate":5000,"playAddr":{"urlList":["https://v16.tiktok.com/high.mp4"]}},{"Bitrate":1000,"playAddr":{"urlList":["https://v16.tiktok.com/normal.mp4","https://v19.tiktok.com/normal.mp4"]}},{"Bitrate":400,"playAddr":"https://v16.tiktok.com/low.mp4"}]}}"#
+let pgDefault = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgUnscaled)}").first!
+let pgBest = pgDefault.quality(true)
+let pgNormal = pgBest.quality(false)
+let pgMirror = pgNormal.quality(false, excluding: [pgNormal.media])
+precondition(pgBest.media.lastPathComponent == "high.mp4")
+precondition(pgNormal.media == pgDefault.media && pgNormal.media.lastPathComponent == "normal.mp4")
+precondition(pgMirror.media.host == "v19.tiktok.com" && pgMirror.media.lastPathComponent == "normal.mp4")
+precondition(pgMirror.quality(false, excluding: [pgNormal.media, pgMirror.media]).media == pgBest.media)
+let pgBitratesOnly = pgUnscaled.replacingOccurrences(of: #""playAddr":"https://v16.tiktok.com/normal.mp4","#, with: "")
+let pgNoSizes = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgBitratesOnly)}").first!
+precondition(pgNoSizes.quality(true).media.lastPathComponent == "high.mp4")
+precondition(pgNoSizes.quality(true).quality(false).media.lastPathComponent == "low.mp4")
+
 let pgNoItem = #"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"statusCode":10216}}}</script>"#
 let pgError = PawlyGramClip.readPage(Data(pgNoItem.utf8), requestedID: detailId)
 precondition(pgError.clips.isEmpty && pgError.issue.contains("10216"))
