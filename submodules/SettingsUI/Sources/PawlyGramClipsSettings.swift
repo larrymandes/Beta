@@ -407,7 +407,7 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
                         var values = [String: String]()
                         for (id, value) in peers where id != context.account.peerId && id.namespace != Namespaces.Peer.SecretChat {
                             let key = String(id.toInt64())
-                            values[key] = value.peer.compactDisplayTitle
+                            values[key] = EnginePeer(value.peer).compactDisplayTitle
                             if include { model.current.excludedChats[key] = nil }
                             else { model.current.selectedChats[key] = nil }
                         }
@@ -419,7 +419,7 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
             })
         }
     })
-    let signal = combineLatest(context.sharedContext.presentationData, model.changes.get())
+    let signal: Signal<(ItemListControllerState, (ItemListNodeState, Any)), NoError> = combineLatest(context.sharedContext.presentationData, model.changes.get())
     |> deliverOnMainQueue
     |> map { presentation, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let ru = presentation.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
