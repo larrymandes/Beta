@@ -97,6 +97,67 @@ let hevcMirror = hevcChoice.quality(true, excluding: [hevcChoice.media])
 precondition(hevcMirror.media.host == "v19-webapp-prime.tiktok.com")
 precondition(hevcMirror.quality(true, excluding: [hevcMirror.media, hevcChoice.media]).media.lastPathComponent == "576.mp4")
 precondition(hevcFixture.quality(false, excluding: [hevcFixture.media]).media.host == "v19-webapp-prime.tiktok.com")
-print("PawlyGram manifest, preferences, photo completion, HEVC and CDN failover passed")
+// Same document on a fresh public history response, an interrupted request,
+// and an explicit restriction must take different paths.
+precondition(pgHeader.matches(pgHeader, filename: "pg-manifest-201.json"))
+precondition(!pgHeader.matches(pgOff, filename: "pg-manifest-201.json"))
+precondition(pgHeader.toleratesInterruption(age: 22))
+precondition(!pgHeader.toleratesInterruption(age: 180))
+precondition(!pgHeader.toleratesInterruption(age: -1))
+precondition(!pgOff.toleratesInterruption(age: 1))
+precondition(pgDir.parts[0].matches(pgSnapshot))
+let wrappedText = PGControl.marker + #"{"schema":3,"revision":250,"source":5885121097,"enabled":true,"reason":"","version":"13.5","build":3784,"days":90,"mandatory":true,"sha256":"\#(PGControl.digest(pgNewData))"}"#
+let wrapped = PGControl.parse(wrappedText)!
+precondition(PGDirectory.read(pgNewData, control: wrapped, message: 100)?.subjects?.count == 1)
+let inconsistent = PGControl.parse(wrappedText.replacingOccurrences(of: "3784", with: "3785"))!
+precondition(PGDirectory.read(pgNewData, control: inconsistent, message: 100) == nil)
+
+// The only previously seen candidate becomes eligible. Negative feedback,
+// hidden authors, historical samples and learned weights must survive a restart.
+var replay = PGHistory()
+for row in pgSnapshot.rows {
+    replay.record(row.tiktokId, at: 100) { event in
+        event.seen = true
+        event.watched = 3
+        event.liked = true
+        event.seconds = 12
+    }
+}
+let firstClip = pgSnapshot.rows[0].tiktokId
+let secondClip = pgSnapshot.rows[1].tiktokId
+replay.events[secondClip]?.mark = -1
+replay.hiddenAuthors.insert(pgSnapshot.rows[2].author)
+let otherClips = Set(pgSnapshot.rows.dropFirst(2).map { $0.tiktokId })
+func replayPage(_ state: PGHistory) -> [UInt64] {
+    pgModel.page(history: state, reserved: otherClips, previous: [], language: 1, now: 100).map { $0.id }
+}
+precondition(replayPage(replay).isEmpty)
+replay.resetSeen()
+var reopened = try JSONDecoder().decode(PGHistory.self, from: JSONEncoder().encode(replay))
+precondition(replayPage(reopened) == [firstClip])
+precondition(reopened.events[firstClip]?.points == 8 && reopened.events[firstClip]?.seconds == 12)
+precondition(reopened.events[firstClip]?.seen == true && reopened.hiddenAuthors == replay.hiddenAuthors)
+reopened.events[firstClip]?.saveSample(PGViewing())
+precondition(replayPage(reopened).isEmpty)
+precondition(PawlyGramClipOrder.pinned([10, 11, 12, 13], displayed: [11, 12]) == [11, 12, 10, 13])
+precondition(PawlyGramClipOrder.pinned([10, 11, 13], displayed: [11, 12]) == [11, 10, 13])
+
+let phone = CGRect(x: 0, y: 0, width: 393, height: 852)
+let centered = PGVideoLayout.fit(CGSize(width: 1080, height: 1920), in: phone, footer: 105, centeredTop: 59)
+precondition(abs(centered.width - phone.width) < 0.1 && centered.minY >= 59 && centered.minY < 70)
+for source in [CGSize(width: 540, height: 1280), CGSize(width: 900, height: 900), CGSize(width: 1920, height: 1080)] {
+    let box = PGVideoLayout.fit(source, in: phone, footer: 105, centeredTop: 59)
+    precondition(box.minY >= 58.99 && box.maxY <= phone.maxY + 0.01 && box.width <= phone.width + 0.01)
+    precondition(abs(box.midX - phone.midX) < 0.01 && abs(box.width / box.height - source.width / source.height) < 0.001)
+}
+
+let detailId = "7300000000000000002"
+let another = hevcFormats.replacingOccurrences(of: detailId, with: "7300000000000000004")
+let mixedPage = #"<SCRIPT type="application/json" id = '__UNIVERSAL_DATA_FOR_REHYDRATION__'>{"__DEFAULT_SCOPE__":{"webapp.foryou.video":{"itemList":[\#(another)]},"webapp.reflow.video.detail":{"itemInfo":{"itemStruct":\#(hevcFormats)}}}}</SCRIPT>"#
+precondition(PawlyGramClip.parse(Data(mixedPage.utf8), requestedID: detailId).first?.id == detailId)
+precondition(PawlyGramClip.parse(Data(mixedPage.utf8), requestedID: "7300000000000000099").isEmpty)
+let oldPage = #"<script id="SIGI_STATE">{"ItemModule":{"\#(detailId)":\#(hevcFormats)}}</script>"#
+precondition(PawlyGramClip.parse(Data(oldPage.utf8), requestedID: detailId).first?.id == detailId)
+print("PawlyGram catalog recovery, replay, centered video, mixed pages, photos and CDN failover passed")
 SWIFT
 xcrun swift "$work/main.swift"

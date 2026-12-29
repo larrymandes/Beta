@@ -16,6 +16,13 @@ struct PawlyGramClipOrder {
         shuffled.append(contentsOf: fresh.shuffled())
     }
 
+    static func pinned(_ ranked: [Int32], displayed: [Int32]) -> [Int32] {
+        if ranked.starts(with: displayed) { return ranked }
+        let visible = Set(displayed)
+        let available = Set(ranked)
+        return displayed.filter { available.contains($0) } + ranked.filter { !visible.contains($0) }
+    }
+
     func ids(shuffle: Bool, likedOnly: Bool) -> [Int32] {
         return shuffle && !likedOnly ? shuffled : recent
     }
@@ -24,6 +31,7 @@ struct PawlyGramClipOrder {
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
     var media: URL
+    private(set) var sourceSize: CGSize = .zero
     private var streams: [URL] = []
     private var mirrors: [URL] = []
     private var original: URL?
@@ -201,7 +209,7 @@ struct PawlyGramClip {
     }
 
     init?(_ post: [String: Any]) {
-        guard let id = post["id"] as? String, id.range(of: "^[0-9]{12,24}$", options: .regularExpression) != nil,
+        guard let id = post["id"] as? String ?? (post["id"] as? NSNumber)?.stringValue, id.range(of: "^[0-9]{12,24}$", options: .regularExpression) != nil,
               let account = post["author"] as? [String: Any], let handle = account["uniqueId"] as? String,
               handle.range(of: "^[a-zA-Z0-9_.]{1,64}$", options: .regularExpression) != nil,
               post["isAd"] as? Bool != true, post["isProhibited"] as? Bool != true,
@@ -224,6 +232,11 @@ struct PawlyGramClip {
             self.audio = Self.mediaURL(music?["playUrl"]) ?? Self.mediaURL(music?["playUrlV2"])
         } else {
             guard let video = post["video"] as? [String: Any] else { return nil }
+            let width = Self.number(video["width"] ?? video["Width"])
+            let height = Self.number(video["height"] ?? video["Height"])
+            if (1...32768).contains(width), (1...32768).contains(height) {
+                sourceSize = CGSize(width: CGFloat(width), height: CGFloat(height))
+            }
             let primary = Self.progressive(video["playAddr"] ?? video["play_addr"])
             let choices = Self.playableStreams(video, original: primary)
             guard let media = primary ?? choices.all.first else { return nil }
@@ -255,18 +268,39 @@ struct PawlyGramClip {
         self.counts = ["diggCount", "commentCount", "shareCount"].map { stats?[$0] as? Int ?? (statsV2?[$0] as? String).flatMap { Int($0) } }
     }
 
-    static func parse(_ data: Data) -> [PawlyGramClip] {
-        guard let html = String(data: data, encoding: .utf8),
-              let start = html.range(of: #"<script[^>]+id=["']__UNIVERSAL_DATA_FOR_REHYDRATION__["'][^>]*>"#, options: .regularExpression),
-              let end = html.range(of: "</script>", range: start.upperBound..<html.endIndex),
-              let page = try? JSONSerialization.jsonObject(with: Data(html[start.upperBound..<end.lowerBound].utf8)) as? [String: Any],
-              let scope = page["__DEFAULT_SCOPE__"] as? [String: Any] else { return [] }
-        if let feed = scope["webapp.foryou.video"] as? [String: Any], let posts = feed["itemList"] as? [[String: Any]] {
-            return posts.compactMap { PawlyGramClip($0) }
+    static func parse(_ data: Data, requestedID: String? = nil) -> [PawlyGramClip] {
+        guard data.count <= 8 * 1024 * 1024, let html = String(data: data, encoding: .utf8) else { return [] }
+        typealias Object = [String: Any]
+        func script(_ id: String) -> Object? {
+            let tag = #"<script\b[^>]*\sid\s*=\s*["']"# + id + #"["'][^>]*>"#
+            guard let start = html.range(of: tag, options: [.regularExpression, .caseInsensitive]),
+                  let end = html.range(of: "</script>", options: .caseInsensitive, range: start.upperBound..<html.endIndex) else { return nil }
+            return (try? JSONSerialization.jsonObject(with: Data(html[start.upperBound..<end.lowerBound].utf8))) as? Object
         }
-        if let detail = (scope["webapp.video-detail"] ?? scope["webapp.reflow.video.detail"]) as? [String: Any], let info = detail["itemInfo"] as? [String: Any],
-           let post = info["itemStruct"] as? [String: Any], let clip = PawlyGramClip(post) {
-            return [clip]
+        func matched(_ post: Object) -> PawlyGramClip? {
+            let raw = post["id"] as? String ?? (post["id"] as? NSNumber)?.stringValue
+            if let requestedID, raw != requestedID { return nil }
+            return PawlyGramClip(post)
+        }
+        if let scope = script("__UNIVERSAL_DATA_FOR_REHYDRATION__")?["__DEFAULT_SCOPE__"] as? Object {
+            // Detail and an unrelated For You list can coexist on the same page.
+            for key in ["webapp.video-detail", "webapp.reflow.video.detail", "webapp.photo-detail"] {
+                guard let detail = scope[key] as? Object, let info = detail["itemInfo"] as? Object,
+                      let post = info["itemStruct"] as? Object else { continue }
+                if let clip = matched(post) { return [clip] }
+            }
+            if let feed = scope["webapp.foryou.video"] as? Object, let posts = feed["itemList"] as? [Object] {
+                let clips = posts.compactMap(matched)
+                if !clips.isEmpty { return clips }
+            }
+        }
+        if let requestedID, let state = script("SIGI_STATE"), let items = state["ItemModule"] as? Object,
+           var item = items[requestedID] as? Object {
+            if let key = item["author"] as? String, let users = state["UserModule"] as? Object,
+               let accounts = users["users"] as? Object, let user = accounts[key] as? Object {
+                item["author"] = user
+            }
+            if let clip = matched(item) { return [clip] }
         }
         return []
     }
@@ -275,14 +309,18 @@ struct PawlyGramClip {
 // Use all available width for a normal portrait clip. The unused region belongs
 // below it. Shorter clips drift towards the centre of the unobstructed area.
 enum PGVideoLayout {
-    static func fit(_ source: CGSize, in bounds: CGRect, footer: CGFloat) -> CGRect {
+    static func fit(_ source: CGSize, in bounds: CGRect, footer: CGFloat, centeredTop: CGFloat? = nil) -> CGRect {
         guard source.width > 0, source.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-        let scale = min(bounds.width / source.width, bounds.height / source.height)
+        let top = min(bounds.height * 0.25, max(0, centeredTop ?? 0))
+        let scale = min(bounds.width / source.width, (bounds.height - top) / source.height)
         let width = source.width * scale
         let height = source.height * scale
         let free = max(0, bounds.height - height)
         let portrait = min(1, max(0, (source.height / source.width - 1.0) / (16.0 / 9.0 - 1.0)))
-        let y = max(0, free - footer) * (0.5 - 0.5 * portrait)
+        // Keep 9:16 edge-to-edge on a tall phone. Shorter frames share the
+        // remaining height between the status area and floating bottom bar.
+        let y = centeredTop == nil ? max(0, free - footer) * (0.5 - 0.5 * portrait)
+            : top + max(0, free - top - max(0, footer)) * 0.5
         return CGRect(x: bounds.midX - width * 0.5, y: bounds.minY + y, width: width, height: height)
     }
 }

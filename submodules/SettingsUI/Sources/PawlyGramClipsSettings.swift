@@ -28,6 +28,7 @@ public struct PawlyGramClipsSettings: Equatable {
     public var scrub = false
     public var preferHD = true
     public var fitVideo = true
+    public var centerVideo = false
     public var doubleTap = true
     public var haptics = true
     public var startMuted = false
@@ -80,7 +81,7 @@ public struct PawlyGramClipsSettings: Equatable {
 
 private enum ClipsOption: String, CaseIterable {
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
-    case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
+    case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, centerVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
@@ -98,6 +99,7 @@ private enum ClipsOption: String, CaseIterable {
         case .scrub: return \.scrub
         case .hd: return \.preferHD
         case .fitVideo: return \.fitVideo
+        case .centerVideo: return \.centerVideo
         case .doubleTap: return \.doubleTap
         case .haptics: return \.haptics
         case .mute: return \.startMuted
@@ -280,6 +282,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .footer(ru ? "В файле только веса тем. История просмотров, переписка и данные аккаунта в него не попадут." : "Only topic weights are included. Your watch history, chats and account details stay private."))
         row(2, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
         row(2, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
+        row(2, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
         row(2, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
     case .feed:
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
@@ -296,15 +299,19 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         }
     case .playback:
         toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
-        toggle(0, .fitVideo, ru ? "Видео целиком" : "Fit entire video")
         toggle(0, .hd, ru ? "Лучшее качество (HD)" : "Best quality (HD)")
-        row(0, .footer(ru ? "«Видео целиком» сохраняет края кадра и оставляет тёмные поля. HD выбирает лучшее доступное разрешение и может расходовать больше трафика." : "Fit keeps the entire frame visible with dark margins. HD prefers the highest available resolution and may use more data."))
-        row(1, .header(ru ? "Управление" : "Controls"))
-        toggle(1, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
-        toggle(1, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
-        toggle(1, .doubleTap, ru ? "Двойной тап для лайка" : "Double tap to like")
-        toggle(1, .haptics, ru ? "Тактильный отклик" : "Haptic feedback")
-        row(1, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Чтобы приблизить видео или фото, разведите два пальца." : "Hold above the buttons on the right to speed up. Spread two fingers to zoom in on a video or photo."))
+        row(0, .footer(ru ? "HD выбирает лучшее доступное разрешение и может расходовать больше трафика." : "HD prefers the highest available resolution and may use more data."))
+        row(1, .header(ru ? "Размер видео" : "Video layout"))
+        row(1, .check(ru ? "На весь экран" : "Fill screen", "video.fill", !settings.fitVideo))
+        row(1, .check(ru ? "Видео целиком" : "Fit entire video", "video.fit", settings.fitVideo && !settings.centerVideo))
+        row(1, .check(ru ? "По центру · тест" : "Centered · beta", "video.center", settings.fitVideo && settings.centerVideo))
+        row(1, .footer(ru ? "По центру кадр виден целиком. Под строкой состояния и у нижней панели края плавно уходят в чёрный." : "Centered keeps the full frame visible with a soft fade below the status bar and above the bottom bar."))
+        row(2, .header(ru ? "Управление" : "Controls"))
+        toggle(2, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
+        toggle(2, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
+        toggle(2, .doubleTap, ru ? "Двойной тап для лайка" : "Double tap to like")
+        toggle(2, .haptics, ru ? "Тактильный отклик" : "Haptic feedback")
+        row(2, .footer(ru ? "Для ускорения удерживайте палец справа над кнопками. Чтобы приблизить видео или фото, разведите два пальца." : "Hold above the buttons on the right to speed up. Spread two fingers to zoom in on a video or photo."))
     case .friends:
         toggle(0, .friends, ru ? "Вкладка «Друзья»" : "Show Friends tab")
         link(0, .sources)
@@ -372,6 +379,12 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         if option == .shuffle && value { model.current.recommendations = false }
         model.commit()
     }, choose: { command in
+        if page == .playback && command.hasPrefix("video.") {
+            model.current.fitVideo = command != "video.fill"
+            model.current.centerVideo = command == "video.center"
+            model.commit()
+            return
+        }
         if let destination = ClipsPage(rawValue: command) {
             push?(clipsPageController(destination, model: model))
             return

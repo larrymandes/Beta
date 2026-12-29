@@ -92,7 +92,6 @@ final class PawlyGramClipsController: ViewController {
     private var mini = false
     private let captionScroll = UIScrollView()
     private var expanded = false
-    private var metadataBase = ""
     var openProfile: ((EnginePeer) -> Void)?
     private var resetFriends = false
     private let senderPill = UIButton(type: .custom)
@@ -148,6 +147,7 @@ final class PawlyGramClipsController: ViewController {
     private let seenToggle = UISwitch()
     private let seenLabel = UILabel()
     private let seenRow = UIStackView()
+    private var topExclusion: CGFloat = 0
     private var bottomExclusion: CGFloat = 0
     private let stage = UIView()
     private var players: [PawlyGramClipsPlayer] = []
@@ -258,6 +258,10 @@ final class PawlyGramClipsController: ViewController {
             self.clearSender()
         }
         feed.changed = { [weak self] in self?.received() }
+        feed.recoveryFailed = { [weak self] url in
+            guard let self, self.players.count == 3, let clip = self.current, (clip.source ?? clip.link) == url else { return }
+            self.currentPlayer.recoveryFailed()
+        }
         feed.postError = { [weak self] in
             guard let self else { return }
             self.clearSender()
@@ -343,8 +347,8 @@ final class PawlyGramClipsController: ViewController {
                 self.audioChanged(player, active)
             }
             player.streamFailed = { [weak self, weak player] url in
-                guard let self, self.currentPlayer === player, let clip = self.current, clip.media == url else { return }
-                self.feed.retry(clip, automatic: true)
+                guard let self, self.currentPlayer === player, let clip = self.current, clip.media == url else { return false }
+                return self.feed.retry(clip, automatic: true)
             }
             player.playbackFailed = { [weak self] in
                 self?.retryCurrentClip()
@@ -578,12 +582,12 @@ final class PawlyGramClipsController: ViewController {
         let rect = CGRect(origin: .zero, size: size)
         if zoomOrigin != nil && rect.size != stage.bounds.size { endZoom(animated: false) }
         if !mini { stage.frame = rect }
-        layoutSlots()
         shade.frame = rect
-        let top = max(layout.statusBarHeight ?? 0, layout.safeInsets.top) + 10
+        topExclusion = max(layout.statusBarHeight ?? 0, layout.safeInsets.top, view.window?.safeAreaInsets.top ?? 0)
+        let top = topExclusion + 10
         // The tab controller sometimes sends the insets of a neighbouring tab
         // while it is transitioning. Reserve the floating bar even in that pass.
-        bottomExclusion = max(layout.intrinsicInsets.bottom, max(view.safeAreaInsets.bottom, layout.safeInsets.bottom) + 64)
+        bottomExclusion = max(layout.intrinsicInsets.bottom, max(view.window?.safeAreaInsets.bottom ?? 0, layout.safeInsets.bottom) + 64)
         let bottom = size.height - bottomExclusion - 14
         let left = layout.safeInsets.left + 16
         let tabWidth = min(size.width - 30, tabs.numberOfSegments == 3 ? 312 : 218)
@@ -591,15 +595,15 @@ final class PawlyGramClipsController: ViewController {
         tabGlass.frame = tabs.frame
         let reviewWidth = min(390, max(0, size.width - 24))
         reviewBar.frame = CGRect(x: (size.width - reviewWidth) / 2, y: tabs.frame.maxY + 9, width: reviewWidth, height: 44)
-        layoutVideo()
+        layoutSlots()
         speedTag.frame = CGRect(x: size.width / 2 - 44, y: top + 50, width: 88, height: 32)
         rail.frame.origin.x = size.width - layout.safeInsets.right - 58
         let emptyHeight = min(size.height * 0.62, 320)
         empty.frame = CGRect(x: 20, y: (size.height - emptyHeight) / 2, width: size.width - 40, height: emptyHeight)
         let rowWidth = min(300, max(0, size.width - 44))
         seenRow.frame = CGRect(x: (size.width - rowWidth) / 2, y: size.height / 2 + 54, width: rowWidth, height: 44)
-        edgeLoader.center = edgeLoaderCenter()
         infoBottom = bottom
+        edgeLoader.center = edgeLoaderCenter()
         info.frame = CGRect(x: left, y: bottom - 84, width: size.width - left - layout.safeInsets.right - 18, height: 84)
         layoutInfo()
         layoutRefreshIndicator()
@@ -611,7 +615,8 @@ final class PawlyGramClipsController: ViewController {
     }
 
     private func layoutVideo() {
-        let inset = mini || clean ? UIEdgeInsets.zero : UIEdgeInsets(top: 0, left: 0, bottom: bottomExclusion, right: 0)
+        let top = preferences.centerVideo ? max(1, topExclusion) : 0
+        let inset = mini || clean ? UIEdgeInsets.zero : UIEdgeInsets(top: top, left: 0, bottom: bottomExclusion, right: 0)
         for player in players { player.fitInsets = preferences.fitVideo ? inset : nil }
     }
 
@@ -691,9 +696,6 @@ final class PawlyGramClipsController: ViewController {
         let w = info.bounds.width
         guard w > 140 else { return }
         let titleWidth = w - 46
-        if shade.bounds.height > 0 {
-            infoBottom = shade.bounds.height - max(bottomExclusion, view.safeAreaInsets.bottom + 64) - 14
-        }
         let reserved = tabs.frame.maxY + rail.frame.height + 70
         let senderShown = senderVisible
         let senderHeight: CGFloat = senderShown ? 36 : 0
@@ -872,8 +874,9 @@ final class PawlyGramClipsController: ViewController {
 
     private func retryCurrentClip() {
         guard let clip = current else { return }
-        slotClips[1] = nil
-        feed.retry(clip)
+        if clip.photos.isEmpty { currentPlayer.waitingForRecovery() }
+        else { slotClips[1] = nil }
+        if !feed.retry(clip) { currentPlayer.recoveryFailed() }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -891,6 +894,7 @@ final class PawlyGramClipsController: ViewController {
         if previous.startMuted != preferences.startMuted { muted = preferences.startMuted }
         for player in players { player.imageBudget = preferences.smallCache ? 5 : 16 }
         if previous.preferHD != preferences.preferHD { resetStage() }
+        layoutVideo()
         feed.checkControl()
         feed.preferHighQuality(preferences.preferHD)
         rebuildTabs()
@@ -1009,6 +1013,18 @@ final class PawlyGramClipsController: ViewController {
 
     private func endNotice() {
         if mini { return }
+        if feed.canReplay {
+            guard presentedViewController == nil else { return }
+            let alert = UIAlertController(title: tr("Новых клипов пока нет", "You're all caught up"),
+                message: tr("Можно снова посмотреть клипы из рекомендаций. Ваши интересы сохранятся.", "Watch your recommendations again without changing your interests."),
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: tr("Показать просмотренные", "Show watched clips"), style: .default) { [weak self] _ in
+                self?.replayWatched()
+            })
+            alert.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
+            present(alert, animated: true)
+            return
+        }
         if feed.reviewing {
             notice(tr("Это последняя карточка в чате", "Last review card in this chat"))
             return
@@ -1057,6 +1073,8 @@ final class PawlyGramClipsController: ViewController {
                 message = tr("Выберите чаты в настройках клипов", "Choose chats in Clips Settings")
             } else if feed.hasOlder {
                 message = tr("Продолжить поиск клипов", "Keep looking for clips")
+            } else if feed.canReplay {
+                message = tr("Новых клипов пока нет", "You're all caught up")
             } else if feed.failed {
                 message = tr("Не удалось загрузить публикации", "Could not load posts")
             } else if feed.finishedCatalog {
@@ -1068,7 +1086,7 @@ final class PawlyGramClipsController: ViewController {
             } else {
                 message = feed.likedOnly ? tr("Пока нет лайков", "No liked posts yet") : tr("Пока нет публикаций", "No posts yet")
             }
-            let repeatSeen = feed.permitted && feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed
+            let repeatSeen = feed.canReplay
             let hint = repeatSeen ? tr("\nПоказать просмотренные", "\nShow watched clips") : tr("\nНажмите для обновления", "\nTap to refresh")
             if feed.recommendations.monitor.needsUpdate {
                 let text = NSMutableAttributedString(string: message + "\n\n")
@@ -1125,10 +1143,7 @@ final class PawlyGramClipsController: ViewController {
             if !russian { fmt.dateFormat = "MMM d, yyyy HH:mm" }
             parts.append(fmt.string(from: date))
         }
-        metadataBase = parts.joined(separator: "  ·  ")
-        if slotClips[1] == clip.id, clip.photos.isEmpty, let size = currentPlayer.decodedSize {
-            metadata.text = metadataBase.isEmpty ? size : metadataBase + "  ·  " + size
-        } else { metadata.text = metadataBase }
+        metadata.text = parts.joined(separator: "  ·  ")
         updateSenderPresentation()
         layoutInfo()
         updateButtons()
@@ -1595,10 +1610,21 @@ final class PawlyGramClipsController: ViewController {
             UIApplication.shared.open(url)
             return
         }
-        if feed.finishedCatalog && !feed.recommendations.includeSeen && !feed.failed {
-            feed.reset(liked: false, reload: true, repeatSeen: true)
-            render()
-        } else if feed.hasOlder && feed.items.isEmpty { feed.morePages() } else { refresh() }
+        if feed.canReplay { replayWatched() }
+        else if feed.hasOlder && feed.items.isEmpty { feed.morePages() }
+        else { refresh() }
+    }
+
+    private func replayWatched() {
+        guard feed.permitted, !feed.likedOnly, !feed.friends else { return }
+        sharedPost = nil
+        sourceKey = nil
+        lastWatched = nil
+        index = 0
+        clearSender()
+        resetStage()
+        feed.reset(liked: false, repeatSeen: true)
+        render()
     }
 
     @objc private func includeWatched() {
@@ -1933,10 +1959,6 @@ final class PawlyGramClipsController: ViewController {
     private func trackVisible() {
         if (showing || mini) && UIApplication.shared.applicationState == .active { feed.checkControl() }
         guard players.count == 3 else { return }
-        if let size = currentPlayer.decodedSize, current?.photos.isEmpty == true {
-            let label = metadataBase.isEmpty ? size : metadataBase + "  ·  " + size
-            if metadata.text != label { metadata.text = label; layoutInfo() }
-        }
         // Duration can arrive after an early pause, before the first frame.
         if showing && activeComments == nil && !mini && !clean && preferences.scrub && seekPanel.isHidden &&
             currentPlayer.isPausedVideo && currentPlayer.progress != nil {
@@ -1981,6 +2003,19 @@ final class PawlyGramClipsController: ViewController {
             let model = feed.recommendations
             model.whenReady { [weak presenter, weak self] in
                 guard let presenter, let self else { return }
+                if command == "rank.seen" {
+                    let alert = UIAlertController(title: self.tr("Снова показывать просмотренные клипы?", "Show watched clips again?"),
+                        message: self.tr("Рекомендации начнутся заново. Баллы, статистика, лайки и скрытые темы сохранятся.", "Restart the feed and keep your scores, statistics, likes and hidden topics."),
+                        preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: self.tr("Отмена", "Cancel"), style: .cancel))
+                    alert.addAction(UIAlertAction(title: self.tr("Сбросить просмотренные", "Reset watched clips"), style: .default) { _ in
+                        model.resetSeen()
+                    })
+                    var parent = presenter
+                    while let next = parent.presentedViewController { parent = next }
+                    parent.present(alert, animated: true)
+                    return
+                }
                 let screen: UIViewController
                 if command == "rank.log" { screen = PGJournalScreen(model.monitor.log, russian: self.russian) }
                 else if command == "rank.hidden" { screen = PGHiddenScreen(model: model, russian: self.russian) }
