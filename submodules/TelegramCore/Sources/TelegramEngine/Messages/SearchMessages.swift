@@ -42,6 +42,8 @@ private struct SearchMessagesPeerState: Equatable {
 }
 
 public struct SearchMessagesResult: Equatable {
+    // A failed anchored request must not be interpreted as the end of a conversation.
+    var clipPageUnavailable = false
     public let messages: [Message]
     public let threadInfo: [MessageId: MessageHistoryThreadData]
     public let readStates: [PeerId: CombinedPeerReadState]
@@ -677,7 +679,9 @@ func _internal_searchMessages(account: Account, location: SearchMessagesLocation
             }
             
             let updatedState = SearchMessagesState(main: mergedState(transaction: transaction, seedConfiguration: account.postbox.seedConfiguration, accountPeerId: account.peerId, state: state?.main, result: result) ?? SearchMessagesPeerState(messages: [], readStates: [:], threadInfo: [:], totalCount: 0, completed: true, nextRate: nil), additional: additional)
-            return (mergedResult(updatedState), updatedState)
+            var page = mergedResult(updatedState)
+            page.clipPageUnavailable = clipOffset != nil && result == nil
+            return (page, updatedState)
         }
     }
 }

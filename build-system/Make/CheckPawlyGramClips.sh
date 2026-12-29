@@ -45,10 +45,10 @@ var pgSample = PGRepostSummary()
 pgSample.analyze(["id":"7300000000000000002", "desc":"#fyp#cars"], topics: PGTopics.shared!)
 precondition(pgSample.interests.topics["999"] != nil)
 let pgBounds = CGRect(x: 0, y: 0, width: 390, height: 844)
-let pgTall = PGVideoLayout.fit(CGSize(width: 1080, height: 1920), in: pgBounds, footer: 110)
-let pgWide = PGVideoLayout.fit(CGSize(width: 1920, height: 1080), in: pgBounds, footer: 110)
-precondition(abs(pgTall.minY) < 0.1 && abs(pgTall.width - 390) < 0.1 && pgTall.maxY < 734)
-precondition(abs(pgWide.width - 390) < 0.1 && abs(pgWide.midY - 367) < 0.1)
+let pgTall = PGVideoLayout.smart(CGSize(width: 1080, height: 1920), in: pgBounds, top: 47, footer: 83)
+let pgWide = PGVideoLayout.smart(CGSize(width: 1920, height: 1080), in: pgBounds, top: 47, footer: 83)
+precondition(abs(pgTall.midY - 404) < 0.1 && abs(pgTall.width - 390) < 0.1 && pgTall.maxY < 761)
+precondition(abs(pgWide.width - 390) < 0.1 && abs(pgWide.midY - 404) < 0.1)
 var pgAlbum = PGViewing()
 for tick in 0...8 { pgAlbum.sample(id: 55, time: Double(tick)*0.5, progress: nil, slide: tick / 5, count: 2) }
 precondition(pgAlbum.points == 3 && pgAlbum.slides.count == 2)
@@ -143,21 +143,81 @@ precondition(PawlyGramClipOrder.pinned([10, 11, 12, 13], displayed: [11, 12]) ==
 precondition(PawlyGramClipOrder.pinned([10, 11, 13], displayed: [11, 12]) == [11, 10, 13])
 
 let phone = CGRect(x: 0, y: 0, width: 393, height: 852)
-let centered = PGVideoLayout.fit(CGSize(width: 1080, height: 1920), in: phone, footer: 105, centeredTop: 59)
-precondition(abs(centered.width - phone.width) < 0.1 && centered.minY >= 59 && centered.minY < 70)
-for source in [CGSize(width: 540, height: 1280), CGSize(width: 900, height: 900), CGSize(width: 1920, height: 1080)] {
-    let box = PGVideoLayout.fit(source, in: phone, footer: 105, centeredTop: 59)
-    precondition(box.minY >= 58.99 && box.maxY <= phone.maxY + 0.01 && box.width <= phone.width + 0.01)
-    precondition(abs(box.midX - phone.midX) < 0.01 && abs(box.width / box.height - source.width / source.height) < 0.001)
+let recording = CGSize(width: 576, height: 1256)
+let display = PGVideoLayout.smart(recording, in: phone, top: 59, footer: 83)
+precondition(abs(display.width - phone.width) < 0.01 && display.minY <= 0 && display.maxY >= 852)
+let landscape = PGVideoLayout.smart(CGSize(width: 922, height: 720), in: phone, top: 59, footer: 83)
+precondition(abs(landscape.midY - 414) < 0.01 && abs(landscape.width - phone.width) < 0.01)
+for screen in [phone, pgBounds, CGRect(x: 0, y: 0, width: 375, height: 667), CGRect(x: 0, y: 0, width: 844, height: 390)] {
+    for source in [recording, CGSize(width: 540, height: 1280), CGSize(width: 900, height: 900), CGSize(width: 1920, height: 1080), CGSize(width: 1080, height: 1920)] {
+        let box = PGVideoLayout.smart(source, in: screen, top: 59, footer: 83)
+        precondition(abs(box.midX - screen.midX) < 0.01 && abs(box.width / box.height - source.width / source.height) < 0.001)
+        let visible = box.intersection(screen)
+        precondition(visible.width * visible.height / (box.width * box.height) >= 0.96999)
+        if source.width >= source.height { precondition(abs(visible.height - box.height) < 0.01 && abs(visible.width - box.width) < 0.01) }
+    }
 }
+precondition(PGVideoLayout.smart(.zero, in: phone, top: 0, footer: 0) == phone)
+precondition(PGVideoLayout.speedEdge(CGPoint(x: 15, y: 620), in: phone))
+precondition(PGVideoLayout.speedEdge(CGPoint(x: 350, y: 420), in: phone))
+precondition(!PGVideoLayout.speedEdge(CGPoint(x: phone.midX, y: 200), in: phone))
 
 let detailId = "7300000000000000002"
+let pgShareA = hevcFixture.link
+let pgShareB = URL(string: "https://vm.tiktok.com/ABCD1234/")!
+let pgShareText = "🐶 мы\n\n\(pgShareA.absoluteString)/?lang=ru\n  смотри \n\(pgShareB.absoluteString)"
+precondition(PawlyGramClip.firstPost(in: pgShareText) == pgShareA)
+precondition(PawlyGramClip.shareNote(in: pgShareText) == "🐶 мы\nсмотри")
+precondition(PawlyGramClip.shareNote(in: pgShareB.absoluteString) == nil)
+precondition(PawlyGramClip.shareNote(in: "\(pgShareB.absoluteString)\n??") == "??")
+precondition(PawlyGramClip.firstPost(in: "https://vm.tiktok.com.other.site/ABCD1234/") == nil)
+precondition(PawlyGramClip.firstPost(in: "https://example.org/https://vm.tiktok.com/ABCD1234/") == nil)
+precondition(hevcFixture.matches(channelLink: pgShareA, sharedLink: pgShareB, knownId: nil))
+precondition(hevcFixture.matches(channelLink: pgShareB, sharedLink: pgShareA, knownId: detailId))
+precondition(!hevcFixture.matches(channelLink: pgShareB, sharedLink: pgShareA, knownId: "7300000000000000003"))
+
+// Allow identical links in distinct messages. A later, faster result may
+// not jump over the neighbour that the user just swiped towards.
+var pgChat = PGChatWindow()
+pgChat.append("room.41", pgShareA)
+pgChat.append("room.41", pgShareA)
+pgChat.append("room.42", pgShareA)
+pgChat.append("room.43", pgShareB)
+let pgPending = pgChat.plan(limit: 3, skipped: []) { $0 == pgShareB }
+precondition(pgPending.visible.isEmpty && pgPending.requests == [pgShareA] && !pgPending.needsPage)
+let pgReady = pgChat.plan(limit: 4, skipped: []) { _ in true }
+precondition(pgReady.visible.map { $0.key } == ["room.41", "room.42", "room.43"] && pgReady.needsPage)
+let pgLimited = pgChat.plan(limit: 1, skipped: []) { _ in true }
+precondition(pgLimited.visible.count == 1 && !pgLimited.needsPage)
+let pgOmitted = pgChat.plan(limit: 3, skipped: [pgShareB]) { _ in true }
+precondition(pgOmitted.skippedTail && pgOmitted.visible.count == 2 && pgOmitted.needsPage)
+let pgOther = pgChat.plan(limit: 3, skipped: [pgShareA]) { _ in true }
+precondition(!pgOther.skippedTail && pgOther.visible.first?.key == "room.43")
+
+// A top-level HD playAddr, a single-stream clip, and a bitrate-only clip
+// must all survive toggling back and forth without a new metadata request.
+let pgHDMain = hevcFormats.replacingOccurrences(of: #""playAddr":"https://v16-webapp-prime.tiktok.com/576.mp4","width":576,"height":1024"#, with: #""playAddr":"https://v16-webapp-prime.tiktok.com/1080.mp4","width":1080,"height":1920"#)
+let pgDual = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgHDMain)}").first!
+let pgSD = pgDual.quality(false)
+let pgBackup = pgSD.quality(false, excluding: [pgSD.media])
+precondition(pgSD.media.lastPathComponent == "576.mp4" && pgBackup.media.host == "v19-webapp-prime.tiktok.com")
+precondition(pgSD.quality(true).media.lastPathComponent == "1080.mp4")
+precondition(pgSD.quality(false, excluding: [pgSD.media, pgBackup.media]).media.lastPathComponent == "1080.mp4")
+let pgOnly = #"{"id":"7300000000000000002","author":{"uniqueId":"sample"},"video":{"PlayAddr":{"URLList":["https://v16-webapp-prime.tiktok.com/one.mp4"]}}}"#
+let pgOne = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgOnly)}").first!
+precondition(pgOne.quality(false).quality(true).media == pgOne.media)
+let pgNoPrimary = hevcFormats.replacingOccurrences(of: #""playAddr":"https://v16-webapp-prime.tiktok.com/576.mp4","#, with: "")
+let pgVariants = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgNoPrimary)}").first!
+precondition(pgVariants.quality(false).media.lastPathComponent == "576.mp4" && pgVariants.quality(true).media.lastPathComponent == "1080.mp4")
+let pgNoItem = #"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"statusCode":10216}}}</script>"#
+let pgError = PawlyGramClip.readPage(Data(pgNoItem.utf8), requestedID: detailId)
+precondition(pgError.clips.isEmpty && pgError.issue.contains("10216"))
 let another = hevcFormats.replacingOccurrences(of: detailId, with: "7300000000000000004")
 let mixedPage = #"<SCRIPT type="application/json" id = '__UNIVERSAL_DATA_FOR_REHYDRATION__'>{"__DEFAULT_SCOPE__":{"webapp.foryou.video":{"itemList":[\#(another)]},"webapp.reflow.video.detail":{"itemInfo":{"itemStruct":\#(hevcFormats)}}}}</SCRIPT>"#
 precondition(PawlyGramClip.parse(Data(mixedPage.utf8), requestedID: detailId).first?.id == detailId)
 precondition(PawlyGramClip.parse(Data(mixedPage.utf8), requestedID: "7300000000000000099").isEmpty)
 let oldPage = #"<script id="SIGI_STATE">{"ItemModule":{"\#(detailId)":\#(hevcFormats)}}</script>"#
 precondition(PawlyGramClip.parse(Data(oldPage.utf8), requestedID: detailId).first?.id == detailId)
-print("PawlyGram catalog recovery, replay, centered video, mixed pages, photos and CDN failover passed")
+print("PawlyGram catalog recovery, replay, shared messages, smart layout, HD/SD failover, mixed pages and photos passed")
 SWIFT
 xcrun swift "$work/main.swift"

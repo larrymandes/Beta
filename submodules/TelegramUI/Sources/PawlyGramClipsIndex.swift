@@ -289,6 +289,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     private var generation = 0
     private var ranker: PGRanker?
     private var checked = false
+    private(set) var preparingSharedCatalog = false
     private var previous: [UInt64] = []
     private var reserved = Set<UInt64>()
     private var misses = 0
@@ -500,6 +501,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
 
     func reset() {
         cancel()
+        preparingSharedCatalog = false
         includeSeen = false
         reasons.removeAll()
         served.removeAll()
@@ -541,6 +543,22 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         fallback = false
         catalogFailed = false
         misses = 0
+    }
+
+    // Entering Friends before For You must not depend on pages already played.
+    // Reuse the validated catalog without advancing the recommendation cursor.
+    func prepareSharedCatalog(_ completion: @escaping () -> Void) {
+        guard !checked, monitor.allowed, monitor.directory?.parsed != nil else { return }
+        checked = true
+        preparingSharedCatalog = true
+        let token = generation
+        whenReady { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.loadCatalog { [weak self] in
+                self?.preparingSharedCatalog = false
+                completion()
+            }
+        }
     }
 
     func next(peer: EnginePeer.Id, completion: @escaping ([PGTelegramWindow.Bound]) -> Void) {

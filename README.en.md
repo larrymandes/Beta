@@ -52,11 +52,11 @@ This guide covers `main`. Some features may arrive in the next release. Each rel
 | Feed | What you’ll find |
 | --- | --- |
 | **For You** | Public clips from [@pawlygramvideos](https://t.me/pawlygramvideos), ranked using views, skips and reactions in this feed. See why a clip was recommended or hide an author or topic. |
-| **Friends** | Unwatched clips from private chats over the last seven days by default. Include groups, channels and bots, select specific chats or add exceptions. |
+| **Friends** | By default, unwatched clips you sent and received in private chats over the last seven days. Include groups, channels and bots, select specific chats or add exceptions. |
 | **Liked** | Channel posts you reacted to with ❤️ on Telegram, newest first. |
 
-- **From chat to feed.** Open a link and swipe in either direction to browse nearby clips from that chat. Tap the sender to return to the message with a reply ready to compose. You decide when to send it.
-- **Video and photos.** Tap to pause, hold the right edge for 2× playback or swipe across photos. Pinch to zoom and temporarily hide the controls.
+- **From chat to feed.** Open a link and swipe in either direction within that chat. Each share is a separate entry. Tap a long note to expand it or tap the name to reply in the original chat. Tap **Friends** to return to all selected chats.
+- **Video and photos.** Tap to pause, hold either edge for 2× playback or swipe across photos. Drag along the dots to jump to a photo. Pinch to zoom and temporarily hide the controls.
 - **Mini player.** Select **… → Watch in Chats** to keep watching while you message. Drag the top edge to move the player or tap it to return to the feed.
 - **Save to Photos.** When available, save a video, the current photo or a complete carousel from the clip menu.
 - **Discussions.** Channel posts support threaded replies, voice messages, reactions and stickers. The most popular loaded threads appear first by default.
@@ -72,7 +72,7 @@ Open **Settings → Clips Settings** or use the **…** menu in the player.
 | --- | --- |
 | **Recommendations** | View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
 | **Feed and reactions** | Shuffle clips instead of personalizing the feed, hide counts and controls, or change the comment order. |
-| **Playback** | Adjust audio, speed controls and framing. New installations enable **Fit entire video** and **Best quality (HD)**. Resolution depends on the available sources. |
+| **Playback** | Adjust audio, speed controls and framing. New installations enable **Best quality (HD)** and **Smart** framing. Smart fills the display when cropping would remove at most 3% of the picture and fits other videos in full. You can also choose **Fill screen**. With HD off, the player prefers standard quality and keeps other streams available as backups. |
 | **Friends** | Choose chats and time range, include watched clips, and control chat browsing and reply preparation. |
 | **Data and cache** | Manage preloading, clear cached media and set the video fragment limit. The default is 24 MB. |
 
@@ -92,7 +92,9 @@ Tap the active **For You** or **Friends** tab again to refresh. Watch history, w
 <details>
 <summary><strong>Why are comments missing on a clip from a chat?</strong></summary>
 
-Comments belong to a Telegram channel post. If no match is found, the heart is stored locally and the clip stays out of the Liked feed. The count shown below the heart comes from TikTok. Telegram reactions do not change it.
+When you open a clip from a chat or Friends, PawlyGram looks for the same clip in the public channel. Tap the comments icon to open its discussion. This lookup may take a few seconds. To reply in the original chat, tap the name.
+
+If no match is found, the heart is stored locally and the clip stays out of the Liked feed. The count shown below the heart comes from TikTok. Telegram reactions do not change it.
 
 </details>
 

@@ -24,10 +24,12 @@ final class PGJournal {
     }
 }
 
-final class PGJournalScreen: UIViewController {
+final class PGJournalScreen: UIViewController, UISearchBarDelegate {
     private let log: PGJournal
     private let ru: Bool
     private let body = UITextView()
+    private let search = UISearchBar()
+    private var shownText = ""
     init(_ log: PGJournal, russian: Bool) {
         self.log = log
         self.ru = russian
@@ -37,18 +39,43 @@ final class PGJournalScreen: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = ru ? "Журнал клипов" : "Clips log"
-        body.backgroundColor = .systemGroupedBackground
+        view.backgroundColor = .systemGroupedBackground
+        search.searchBarStyle = .minimal
+        search.placeholder = ru ? "Поиск по журналу" : "Search log"
+        search.autocapitalizationType = .none
+        search.autocorrectionType = .no
+        search.delegate = self
+        search.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(search)
+        body.backgroundColor = .secondarySystemGroupedBackground
+        body.layer.cornerRadius = 18
+        body.layer.cornerCurve = .continuous
+        body.keyboardDismissMode = .interactive
         body.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
         body.isEditable = false
         body.textContainerInset = UIEdgeInsets(top: 18, left: 12, bottom: 24, right: 12)
-        body.frame = view.bounds
-        body.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        body.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(body)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            search.topAnchor.constraint(equalTo: safe.topAnchor),
+            search.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 4),
+            search.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -4),
+            body.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6),
+            body.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            body.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            body.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10)
+        ])
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
         let menu = UIMenu(children: [
             UIAction(title: ru ? "Скопировать журнал" : "Copy log", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                 guard let self else { return }
                 UIPasteboard.general.setItems([["public.utf8-plain-text": self.log.text]], options: [.localOnly: true])
+                self.navigationItem.prompt = self.ru ? "Скопировано" : "Copied"
+            },
+            UIAction(title: ru ? "Скопировать видимые записи" : "Copy filtered log", image: UIImage(systemName: "line.3.horizontal.decrease.circle")) { [weak self] _ in
+                guard let self else { return }
+                UIPasteboard.general.setItems([["public.utf8-plain-text": self.shownText]], options: [.localOnly: true])
                 self.navigationItem.prompt = self.ru ? "Скопировано" : "Copied"
             },
             UIAction(title: ru ? "Очистить" : "Clear", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
@@ -63,8 +90,35 @@ final class PGJournalScreen: UIViewController {
     @objc private func close() { dismiss(animated: true) }
     @objc private func reload() {
         navigationItem.prompt = nil
-        body.text = log.text
-        body.scrollRangeToVisible(NSRange(location: (body.text as NSString).length, length: 0))
+        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = log.text.components(separatedBy: "\n")
+        let visible = lines.dropFirst().filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+        shownText = ([lines.first ?? "PawlyGram"] + visible).joined(separator: "\n")
+        let empty = query.isEmpty ? (ru ? "Записей пока нет" : "No entries yet") : (ru ? "Ничего не найдено" : "No matches")
+        let display = visible.isEmpty ? shownText + "\n\n" + empty : shownText
+        let formatted = NSMutableAttributedString(string: display, attributes: [
+            .font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular), .foregroundColor: UIColor.label
+        ])
+        var start = 0
+        for line in display.components(separatedBy: "\n") {
+            let count = line.utf16.count
+            if start == 0 {
+                formatted.addAttribute(.foregroundColor, value: UIColor.systemBlue, range: NSRange(location: 0, length: count))
+            } else if count > 12 && !visible.isEmpty {
+                formatted.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: NSRange(location: start, length: 12))
+            }
+            start += count + 1
+        }
+        body.attributedText = formatted
+        body.scrollRangeToVisible(NSRange(location: formatted.length, length: 0))
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        reload()
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.resignFirstResponder()
     }
 }
 
