@@ -100,6 +100,17 @@ jobs:
           echo "cache_prefix=pawlygram-v3-bazel-$RUNNER_OS-$RUNNER_ARCH-$xcode_build" >> "$GITHUB_OUTPUT"
           echo "cache_config=${{ hashFiles('versions.json', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc') }}" >> "$GITHUB_OUTPUT"
 
+      # Parse-only checks cannot catch UIKit selector and type conflicts.
+      - name: Type-check Clips moderation controls with the iPhone SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=submodules/TelegramUI/Sources
+          xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" \
+            "$src/PawlyGramClipsReviewControls.swift"
+
       - name: Ensure Metal compiler is available
         shell: bash
         timeout-minutes: 25
@@ -378,8 +389,8 @@ jobs:
               print(f"Patched SDK-incompatible reservedRegions call in {path.name}")
           PY
 
-      # Only prefer snapshots from jobs that reached the app build. Seed the
-      # new prefix with run 52 while it exists (54 saved just the toolchain).
+      # Keep fallback keys as prefixes. An exact fallback pinned builds to
+      # run 52 even after a newer IPA snapshot was available.
       - name: Restore Bazel caches
         id: bazel_restore
         uses: actions/cache/restore@v4
@@ -388,7 +399,6 @@ jobs:
           key: ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-ipa-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-ipa-
-            ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-52182695456-1
             ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-
             ${{ steps.toolchain.outputs.cache_prefix }}-full-${{ steps.toolchain.outputs.cache_config }}
             ${{ steps.toolchain.outputs.cache_prefix }}-partial-${{ steps.toolchain.outputs.cache_config }}
