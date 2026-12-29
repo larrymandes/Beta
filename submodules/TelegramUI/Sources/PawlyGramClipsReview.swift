@@ -37,69 +37,7 @@ struct PGReviewCard {
     }
 }
 
-final class PGTopicPicker: UITableViewController, UISearchResultsUpdating {
-    private let topics: PGTopics
-    private var ids: [UInt16]
-    private var chosen: [UInt16]
-    private let search = UISearchController(searchResultsController: nil)
-    private let save: ([UInt16]) -> Void
-    private let ru: Bool
-
-    init(topics: PGTopics, selected: [UInt16], russian: Bool, save: @escaping ([UInt16]) -> Void) {
-        self.topics = topics
-        chosen = selected.filter { topics.names[$0] != nil }
-        self.save = save
-        self.ru = russian
-        ids = topics.search("")
-        super.init(style: .insetGrouped)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        search.searchResultsUpdater = self
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = ru ? "Название или ключевое слово" : "Name or keyword"
-        navigationItem.searchController = search
-        navigationItem.hidesSearchBarWhenScrolling = false
-        definesPresentationContext = true
-        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(close))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(apply))
-        updateSearchResults(for: search)
-    }
-    @objc private func close() { navigationController?.dismiss(animated: true) }
-    @objc private func apply() { save(chosen); close() }
-    func updateSearchResults(for searchController: UISearchController) {
-        title = (ru ? "Темы" : "Topics") + " · \(chosen.count)/8"
-        ids = topics.search(searchController.searchBar.text ?? "")
-        ids = ids.filter { chosen.contains($0) } + ids.filter { !chosen.contains($0) }
-        tableView.reloadData()
-    }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { ids.count }
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "tag") ?? UITableViewCell(style: .default, reuseIdentifier: "tag")
-        let key = ids[indexPath.row]
-        cell.textLabel?.text = topics.names[key]
-        cell.textLabel?.numberOfLines = 0
-        cell.accessoryType = chosen.contains(key) ? .checkmark : .none
-        return cell
-    }
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let id = ids[indexPath.row]
-        tableView.deselectRow(at: indexPath, animated: true)
-        if let n = chosen.firstIndex(of: id) { chosen.remove(at: n) }
-        else if chosen.count < 8 { chosen.append(id) }
-        else { UINotificationFeedbackGenerator().notificationOccurred(.warning); return }
-        title = (ru ? "Темы" : "Topics") + " · \(chosen.count)/8"
-        tableView.reloadRows(at: [indexPath], with: .none)
-    }
-}
-
-final class PGReviewBar: UIVisualEffectView {
-    private let row = UIStackView()
-    private let topics = UIButton(type: .system)
-    private let approve = UIButton(type: .system)
-    private let reject = UIButton(type: .system)
-    private let skip = UIButton(type: .system)
+final class PGReviewBar: PGReviewControls {
     private var ru = false
     private var edits = [EngineMessage.Id: [UInt16]]()
     private var handled = Set<EngineMessage.Id>()
@@ -112,43 +50,13 @@ final class PGReviewBar: UIVisualEffectView {
     var notice: ((String) -> Void)?
     var context: AccountContext?
 
-    init(material: UIBlurEffect.Style) {
-        super.init(effect: UIBlurEffect(style: material))
-        layer.cornerRadius = 21
-        clipsToBounds = true
-        isHidden = true
-        row.alignment = .fill
-        row.spacing = 4
-        contentView.addSubview(row)
-        for button in [reject, topics, approve, skip] {
-            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-            button.titleLabel?.lineBreakMode = .byTruncatingTail
-            button.layer.cornerRadius = 17
-            button.clipsToBounds = true
-            row.addArrangedSubview(button)
-        }
-        reject.tintColor = .systemRed
-        reject.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
-        approve.backgroundColor = .systemBlue
-        approve.tintColor = .white
-        skip.tintColor = .white
-        skip.setImage(UIImage(systemName: "forward.end.fill"), for: .normal)
-        topics.tintColor = .white
-        topics.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        reject.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        skip.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        approve.widthAnchor.constraint(equalToConstant: 94).isActive = true
-        topics.addTarget(self, action: #selector(selectTopics), for: .touchUpInside)
-        approve.addTarget(self, action: #selector(accept), for: .touchUpInside)
-        reject.addTarget(self, action: #selector(decline), for: .touchUpInside)
-        skip.addTarget(self, action: #selector(next), for: .touchUpInside)
+    override init(material: UIBlurEffect.Style) {
+        super.init(material: material)
+        onTopics = { [weak self] in self?.selectTopics() }
+        onDecision = { [weak self] decision in self?.send(decision) }
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { callback.dispose(); nextCard.dispose() }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        row.frame = bounds.insetBy(dx: 5, dy: 4)
-    }
     private func labels(_ card: PGReviewCard) -> [UInt16] {
         let names = PGTopics.shared?.names ?? [:]
         return Array((edits[card.source.id] ?? card.suggested).filter { names[$0] != nil }.prefix(8))
@@ -161,18 +69,9 @@ final class PGReviewBar: UIVisualEffectView {
         let selected = labels(card)
         var topic = selected.first.flatMap { PGTopics.shared?.names[$0] } ?? (ru ? "Выбрать темы" : "Select topics")
         if selected.count > 1 { topic += " +\(selected.count - 1)" }
-        topics.setTitle(topic, for: .normal)
-        let finished = handled.contains(card.source.id)
-        topics.isEnabled = !finished
-        approve.isEnabled = !finished
-        reject.isEnabled = !finished
-        approve.setTitle(finished ? (ru ? "Готово" : "Done") : (ru ? "Одобрить" : "Approve"), for: .normal)
-        reject.accessibilityLabel = ru ? "Отклонить" : "Reject"
-        skip.accessibilityLabel = ru ? "Далее без решения" : "Skip without deciding"
-        row.isUserInteractionEnabled = waiting == nil
-        row.alpha = waiting == nil ? 1 : 0.45
+        showReview(topic: topic, finished: handled.contains(card.source.id), busy: waiting != nil, russian: ru)
     }
-    @objc private func selectTopics() {
+    private func selectTopics() {
         guard let card, let topics = PGTopics.shared else { return }
         pick?(PGTopicPicker(topics: topics, selected: labels(card), russian: ru) { [weak self] selected in
             guard let self, self.card?.source.id == card.source.id else { return }
@@ -180,14 +79,11 @@ final class PGReviewBar: UIVisualEffectView {
             self.update(card, russian: self.ru, hidden: self.isHidden)
         })
     }
-    @objc private func accept() { send("a") }
-    @objc private func decline() { send("r") }
-    @objc private func next() { send("n") }
-    private func send(_ action: String) {
+    private func send(_ action: PGReviewDecision) {
         guard let card, let context, waiting == nil else { return }
-        let selected = action == "a" ? labels(card) : []
-        if action == "a", selected.isEmpty { selectTopics(); return }
-        let raw = "pg:\(action):\(card.number):\(card.version):" + selected.map { String($0) }.joined(separator: ",")
+        let selected = action == .approve ? labels(card) : []
+        if action == .approve, selected.isEmpty { selectTopics(); return }
+        let raw = "pg:\(action.rawValue):\(card.number):\(card.version):" + selected.map { String($0) }.joined(separator: ",")
         guard raw.utf8.count <= 64 else { notice?(ru ? "Выберите меньше тем" : "Select fewer topics"); return }
         waiting = card.source.id
         update(card, russian: ru, hidden: false)
@@ -199,7 +95,7 @@ final class PGReviewBar: UIVisualEffectView {
                 if case let .alert(text) = result { self.failed(text) } else { self.failed(nil) }
                 return
             }
-            if action != "n" { self.handled.insert(card.source.id) }
+            if action != .skip { self.handled.insert(card.source.id) }
             guard number > 0 else { self.complete(card, nil); return }
             self.find(number, after: card, attempt: 0)
         }, error: { [weak self] _ in self?.failed(nil) }))
