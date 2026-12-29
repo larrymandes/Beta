@@ -531,7 +531,7 @@ final class PGRanker {
         let authorWeight: Double
         let languageMatch: Bool
     }
-    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, minDay: Int = 0) -> [Pick] {
+    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, includeSeen: Bool = false, minDay: Int = 0) -> [Pick] {
         let model = learn(history, now: now)
         var near = Table()
         for (tag, w) in model.long {
@@ -543,7 +543,7 @@ final class PGRanker {
         var pools = Array(repeating: [(Double, Int)](), count: 5)
         for (i, row) in snapshot.rows.enumerated() {
             if Int(row.day) < minDay || reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
-            if let event = history.events[row.tiktokId], event.mark < 0 || event.excludedAsSeen { continue }
+            if let event = history.events[row.tiktokId], event.mark < 0 || (event.excludedAsSeen && !includeSeen) { continue }
             let weights = features[i]
             if !history.hiddenTags.isDisjoint(with: weights.keys) { continue }
             func affinity(_ table: Table) -> Double {
