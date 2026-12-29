@@ -69,7 +69,7 @@ final class PGJournalScreen: UIViewController {
 }
 
 enum PGDocument {
-    static func fetch(_ message: EngineMessage, file: TelegramMediaFile, context: AccountContext, log: PGJournal, completion: @escaping (Data?) -> Void) -> Disposable {
+    static func fetch(_ message: EngineMessage, file: TelegramMediaFile, context: AccountContext, log: PGJournal, cache: URL? = nil, digest: String? = nil, completion: @escaping (Data?) -> Void) -> Disposable {
         let start = Date()
         let disposables = DisposableSet()
         let mid = message.id.id
@@ -78,10 +78,9 @@ enum PGDocument {
             completion(nil)
             return disposables
         }
-        let resource = EngineMediaResource(file.resource)
-        let ref = MediaResourceReference.media(media: .message(message: MessageReference(message._asMessage()), media: file), resource: file.resource)
-        log.add("Документ #\(mid) · запрос \(size) Б")
         var finished = false
+        // This disposable and callbacks are confined to the main queue.
+        disposables.add(ActionDisposable { finished = true })
         func finish(_ bytes: Data?, _ status: String) {
             guard !finished else { return }
             finished = true
@@ -89,16 +88,63 @@ enum PGDocument {
             log.add("Документ #\(mid) · \(status) · \(Int(Date().timeIntervalSince(start) * 1000)) мс")
             completion(bytes)
         }
-        let read = context.engine.resources.data(resource: resource) |> filter { $0.isComplete } |> take(1)
-        disposables.add((read |> deliverOn(Queue.concurrentDefaultQueue())).start(next: { value in
-            let bytes = value.availableSize == size ? value.read() : nil
-            DispatchQueue.main.async {
-                if let bytes, bytes.count == size { finish(bytes, "получено \(size) Б") }
-                else { finish(nil, "неполный файл \(value.availableSize)/\(size)") }
+
+        func download(_ source: EngineMessage, _ document: TelegramMediaFile) {
+            guard !finished else { return }
+            let resource = EngineMediaResource(document.resource)
+            let ref = MediaResourceReference.media(media: .message(message: MessageReference(source._asMessage()), media: document), resource: document.resource)
+            let read = context.engine.resources.data(resource: resource, attemptSynchronously: true)
+            |> filter { $0.isComplete } |> take(1) |> deliverOn(Queue.concurrentDefaultQueue())
+            disposables.add(read.start(next: { value in
+                let bytes = value.availableSize == size ? value.read() : nil
+                if let cache, let digest, let bytes, bytes.count == size, PGControl.digest(bytes) == digest {
+                    try? bytes.write(to: cache, options: .atomic)
+                }
+                DispatchQueue.main.async {
+                    if let bytes, bytes.count == size { finish(bytes, "получено \(size) Б") }
+                    else { finish(nil, "неполный файл \(value.availableSize)/\(size)") }
+                }
+            }))
+            disposables.add((context.engine.resources.fetch(reference: ref, userLocation: .peer(source.id.peerId), userContentType: .file, reportResultStatus: true)
+                |> deliverOnMainQueue).start(error: { error in
+                    guard !finished else { return }
+                    log.add("Документ #\(mid) · ошибка Telegram \(String(describing: error))")
+                }))
+        }
+        func startDownload() {
+            guard !finished else { return }
+            log.add("Документ #\(mid) · запрос \(size) Б")
+            download(message, file)
+            // Recover a stalled MediaBox observation or an expired file reference
+            // once, keeping the original transfer alive. Never substitute a new file.
+            let retry = DispatchWorkItem {
+                guard !finished else { return }
+                log.add("Документ #\(mid) · повтор с обновлением ссылки")
+                disposables.add(PGPublicMessages.read([message.id], context: context, log: log) { result in
+                    guard !finished else { return }
+                    if let fresh = result?.first(where: { $0.id == message.id }),
+                       let updated = fresh.media.compactMap({ $0 as? TelegramMediaFile }).first,
+                       updated.fileId == file.fileId, updated.size == size, updated.fileName == file.fileName {
+                        download(fresh, updated)
+                    } else {
+                        download(message, file)
+                    }
+                })
             }
-        }))
-        disposables.add((context.engine.resources.fetch(reference: ref, userLocation: .peer(message.id.peerId), userContentType: .file, reportResultStatus: true)
-            |> deliverOnMainQueue).start(error: { error in finish(nil, "ошибка Telegram \(String(describing: error))") }))
+            disposables.add(ActionDisposable { retry.cancel() })
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: retry)
+        }
+        if let cache, let digest {
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let bytes = try? Data(contentsOf: cache), bytes.count == size, PGControl.digest(bytes) == digest {
+                    DispatchQueue.main.async { finish(bytes, "локальная копия · хеш совпал") }
+                } else {
+                    DispatchQueue.main.async { startDownload() }
+                }
+            }
+        } else {
+            startDownload()
+        }
         return disposables
     }
 }
@@ -109,25 +155,51 @@ enum PGPublicMessages {
     static func read(_ ids: [EngineMessage.Id], context: AccountContext, log: PGJournal, completion: @escaping ([EngineMessage]?) -> Void) -> Disposable {
         let tasks = DisposableSet()
         guard let last = ids.max(by: { $0.id < $1.id }) else { completion(nil); return tasks }
-        var started = false
+        var finished = false
+        var readingHistory = false
+        var directDone = false
+        var fallback: [EngineMessage]?
+        func finish(_ result: [EngineMessage]?) {
+            guard !finished else { return }
+            finished = true
+            tasks.dispose()
+            completion(result)
+        }
         func history() {
-            guard !started else { return }
-            started = true
+            guard !finished, !readingHistory else { return }
+            readingHistory = true
             log.add("Проверка постов · запрос истории до #\(last.id)")
             tasks.add((context.engine.messages.clipHistory(peer: last.peerId, endingAt: last)
             |> take(1) |> deliverOnMainQueue).start(next: { messages in
+                guard !finished else { return }
                 let confirmed = messages.filter { ids.contains($0.id) }
                 log.add("История · совпало \(confirmed.count) из \(ids.count)")
-                completion(messages.isEmpty ? nil : confirmed)
+                fallback = confirmed
+                if directDone || confirmed.count == ids.count {
+                    finish(confirmed.isEmpty ? nil : confirmed)
+                } else {
+                    // A 100-message history page may not span all requested IDs.
+                    // Give the direct request a chance to deliver the full window.
+                    let grace = DispatchWorkItem { finish(confirmed.isEmpty ? nil : confirmed) }
+                    tasks.add(ActionDisposable { grace.cancel() })
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: grace)
+                }
             }))
         }
+        func useHistory() {
+            directDone = true
+            if let fallback { finish(fallback.isEmpty ? nil : fallback) }
+            else { history() }
+        }
+        let backup = DispatchWorkItem { history() }
+        tasks.add(ActionDisposable { finished = true; backup.cancel() })
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: backup)
         let direct = context.engine.messages.getVerifiedClipMessages(ids)
         tasks.add((direct |> deliverOnMainQueue).start(next: { value in
-            guard case let .result(messages) = value, !started else { return }
-            if messages.isEmpty { history(); return }
-            started = true
-            completion(messages.map { EngineMessage($0) })
-        }, error: { _ in history() }, completed: { history() }))
+            guard case let .result(messages) = value, !finished else { return }
+            if messages.isEmpty { useHistory(); return }
+            finish(messages.map { EngineMessage($0) })
+        }, error: { _ in useHistory() }, completed: { useHistory() }))
         return tasks
     }
 }

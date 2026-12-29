@@ -62,7 +62,8 @@ struct PGStatistics {
         let now = Date().timeIntervalSince1970
         let names = PGTopics.shared?.names ?? [:]
         let labels = names.map { PGSnapshot.Tag(id: $0.key, name: $0.value, kind: "", parents: [], needs: [], tier: 2) }
-        let model = ranker ?? PGRanker(PGSnapshot(revision: 0, source: PGChannels.source, tags: labels, rows: [], byTikTokId: [:]))
+        let model = ranker ?? PGRanker(PGSnapshot(revision: 0, source: PGChannels.source, tags: labels, rows: [], byTikTokId: [:],
+                                                  byteCount: 0, fileDigest: "", latestDay: 0))
         let profile = model.learn(state, now: now)
         let decay = pow(2.0, -max(0, now - state.importedAt) / (42 * 86400))
         var counts = [UInt16: Count]()

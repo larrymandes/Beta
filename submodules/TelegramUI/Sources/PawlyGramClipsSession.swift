@@ -147,6 +147,11 @@ final class PawlyGramClipsFeed {
             previewTasks.removeAll()
             tasks.removeAll()
             resolved.removeAll()
+            slow.removeAll()
+            skipped.removeAll()
+            rejected.removeAll()
+            refreshed.removeAll()
+            failures = 0
             items.removeAll()
             loading = false
             reading = false
@@ -154,7 +159,8 @@ final class PawlyGramClipsFeed {
             stopped?()
             changed?()
         } else {
-            if wantsFeed && (resume || items.isEmpty) {
+            if wantsFeed && (resume || items.isEmpty || recommendations.catalogFailed) {
+                if ranked && !reading { recommendations.retryCatalog() }
                 failed = false
                 pump()
             }
@@ -179,7 +185,11 @@ final class PawlyGramClipsFeed {
     let recommendations: PGRecommendations
     private(set) var personalize = true
     private var ranked: Bool { personalize && !shuffle && !friends && !likedOnly }
-    var finishedCatalog: Bool { ranked && recommendations.exhausted && !recommendations.fallback }
+    var finishedCatalog: Bool { ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed }
+    var canReplay: Bool {
+        permitted && finishedCatalog && !loading && (!recommendations.includeSeen || !items.isEmpty) &&
+            recommendations.history.events.values.contains(where: { $0.excludedAsSeen && $0.mark >= 0 })
+    }
 
     func learningId(_ clip: PawlyGramClip) -> UInt64? {
         guard ranked, clip.friendKey == nil, clip.channelId != nil, clip.source != standalone else { return nil }
@@ -194,6 +204,7 @@ final class PawlyGramClipsFeed {
     private var tasks: [URL: URLSessionDataTask] = [:]
     private var previewTasks: [URL: URLSessionDataTask] = [:]
     private var skipped = Set<URL>()
+    private var slow = Set<URL>()
     private var standalone: URL?
     private var friendState: SearchMessagesState?
     private var chatAnchor: EngineMessage?
@@ -424,6 +435,7 @@ final class PawlyGramClipsFeed {
         exhausted = false
         friendEnd = false
         if index + 1 >= items.count { skipped.removeAll() }
+        if ranked { recommendations.retryCatalog() }
         open(at: index)
     }
 
@@ -432,27 +444,33 @@ final class PawlyGramClipsFeed {
         hd = value
     }
 
-    func retry(_ clip: PawlyGramClip, automatic: Bool = false) {
-        guard permitted else { return }
+    @discardableResult
+    func retry(_ clip: PawlyGramClip, automatic: Bool = false) -> Bool {
+        guard permitted else { return false }
         let url = clip.source ?? clip.link
-        guard tasks[url] == nil else { return }
+        if tasks[url] != nil { return true }
         if automatic {
             var bad = rejected[clip.id] ?? []
-            guard bad.insert(clip.media).inserted else { return }
+            guard bad.insert(clip.media).inserted else { return false }
             rejected[clip.id] = bad
             if !refreshed.contains(clip.id), bad.count < 4, !bad.contains(clip.quality(hd, excluding: bad).media) {
+                recommendations.monitor.log.add("Видео · смена источника")
                 pump()
-                return
+                return true
             }
-            guard refreshed.insert(clip.id).inserted else { return }
+            guard refreshed.insert(clip.id).inserted else {
+                recommendations.monitor.log.add("Видео · источники исчерпаны")
+                return false
+            }
         } else {
             rejected[clip.id] = nil
             refreshed.remove(clip.id)
         }
         failures = 0
         skipped.remove(url)
-        // Keep the failed slot in place while refreshing its expiring address.
+        recommendations.monitor.log.add("Видео · обновление адреса")
         resolve(url)
+        return true
     }
     private var limit = 7
     private var generation = 0
@@ -463,6 +481,7 @@ final class PawlyGramClipsFeed {
     var changed: (() -> Void)?
     var reactionFailed: (() -> Void)?
     var postError: (() -> Void)?
+    var recoveryFailed: ((URL) -> Void)?
 
     init(context: AccountContext) {
         self.context = context
@@ -571,23 +590,27 @@ final class PawlyGramClipsFeed {
         match = nil
         standalone = link
         skipped.removeAll()
+        slow.removeAll()
         failures = 0
         items.removeAll()
         limit = lookAhead
         failed = false
         if reload {
+            let rejectedIDs = Set(rejected.keys)
+            if !rejectedIDs.isEmpty {
+                resolved = resolved.filter { !rejectedIDs.contains($0.value.1.id) }
+            }
             rejected.removeAll()
             refreshed.removeAll()
-            waitingForControl = true
+            waitingForControl = !recommendations.monitor.allowed
             checkControl(force: true)
         }
         if reload && !friends {
             state = nil
             exhausted = false
             order = PawlyGramClipOrder()
-            resolved.removeAll()
         }
-        resolved = resolved.filter { Date().timeIntervalSince($0.value.0) < 900 }
+        resolved = resolved.filter { Date().timeIntervalSince($0.value.0) < (reload ? 90 : 900) }
         open()
     }
 
@@ -704,12 +727,15 @@ final class PawlyGramClipsFeed {
         }))
     }
 
-    // Only publish a contiguous prefix. A fast response for an older post
-    // must not move the item currently under the user's finger.
+    // Only ranked suggestions can pass a slow URL. Never reorder cards the
+    // user already sees or change the chronology of a chat or likes.
     private var orderedIds: [Int32] {
         let usual = order.ids(shuffle: shuffle, likedOnly: likedOnly)
         guard ranked else { return usual }
-        if !recommendations.fallback { return recommendations.order }
+        if !recommendations.fallback {
+            guard standalone == nil else { return recommendations.order }
+            return PawlyGramClipOrder.pinned(recommendations.order, displayed: items.compactMap { $0.channelId })
+        }
         let prefix = Set(recommendations.order)
         return recommendations.order + usual.filter { key in
             guard !prefix.contains(key) else { return false }
@@ -767,6 +793,7 @@ final class PawlyGramClipsFeed {
             else if !likedOnly || pageBudget > 0 { readPage() }
         }
         var result: [PawlyGramClip] = []
+        let canPassSlow = ranked && !recommendations.fallback && standalone == nil
         var blocked = false
         for (id, url, friend) in queue.prefix(limit) {
             if var clip = resolved[url]?.1 {
@@ -790,8 +817,17 @@ final class PawlyGramClipsFeed {
                 }
             } else {
                 if failures >= 5 && tasks[url] == nil { break }
-                blocked = true
-                if tasks[url] == nil && tasks.count < 2 { resolve(url) }
+                if !canPassSlow || !slow.contains(url) { blocked = true }
+                if tasks[url] == nil && tasks.count < (canPassSlow && lookAhead > 2 ? 3 : 2) {
+                    resolve(url)
+                    if canPassSlow {
+                        let token = generation
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+                            guard let self, self.generation == token, self.tasks[url] != nil else { return }
+                            if self.slow.insert(url).inserted { self.pump() }
+                        }
+                    }
+                }
             }
         }
         if anchored {
@@ -837,19 +873,30 @@ final class PawlyGramClipsFeed {
         task.resume()
     }
 
-    private func fetch(_ url: URL, canonical: URL, preview: Bool) {
+    private func fetch(_ url: URL, canonical: URL, preview: Bool, retry: Bool = false) {
         let path = canonical.path.replacingOccurrences(of: "/photo/", with: "/video/")
-        guard let endpoint = URL(string: "https://www.tiktok.com" + path + "?lang=ru-RU&region=US") else { return }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        let target = retry ? canonical.absoluteString : "https://www.tiktok.com" + path + "?lang=ru-RU&region=US"
+        guard let endpoint = URL(string: target) else { finish(url, nil, preview: preview); return }
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: retry ? 8 : 7)
         request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
         let token = preview ? coverGeneration : generation
-        let task = details.dataTask(with: request) { [weak self] data, response, _ in
-            let valid = (response as? HTTPURLResponse)?.statusCode == 200
-            let clip = valid ? data.flatMap { PawlyGramClip.parse($0).first(where: { path.hasSuffix("/" + $0.id) }) } : nil
+        let task = details.dataTask(with: request) { [weak self] data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let clip = status == 200 ? data.flatMap { PawlyGramClip.parse($0, requestedID: canonical.lastPathComponent).first } : nil
+            let code = (error as? URLError)?.code
+            let transient = status == 200 || status == 408 || (500...599).contains(status) || code == .timedOut || code == .networkConnectionLost
             DispatchQueue.main.async {
                 guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
                 if clip == nil && !preview {
-                    self.recommendations.monitor.log.add("Метаданные TikTok · HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0) · \(data?.count ?? 0) Б · запись не найдена")
+                    let again = !retry && transient && self.permitted
+                    let action = again ? "повтор по прямой ссылке" : "пропуск"
+                    self.recommendations.monitor.log.add("Метаданные TikTok · HTTP \(status) · \(data?.count ?? 0) Б · \(action)")
+                    if again {
+                        self.fetch(url, canonical: canonical, preview: false, retry: true)
+                        return
+                    }
+                } else if retry {
+                    self.recommendations.monitor.log.add("Метаданные TikTok · повтор успешен")
                 }
                 self.finish(url, clip, preview: preview)
             }
@@ -870,17 +917,23 @@ final class PawlyGramClipsFeed {
             return
         }
         tasks[url] = nil
+        slow.remove(url)
         if var clip {
             if let prior = resolved[url]?.1, prior.id == clip.id {
                 clip.playbackRevision = prior.playbackRevision &+ 1
             }
             failures = 0
+            if !recommendations.catalogFailed { failed = false }
             resolved[url] = (Date(), clip)
             resolved[clip.link] = (Date(), clip)
         } else {
-            failed = true
+            if resolved[url] != nil {
+                recoveryFailed?(url)
+                pump()
+                return
+            }
             failures += 1
-            if resolved[url] != nil { changed?(); return }
+            failed = items.isEmpty || failures >= 5
             skipped.insert(url)
             if standalone == url { standalone = nil; match = nil; lookup.set(nil); postError?() }
         }

@@ -298,25 +298,10 @@ open class TabBarControllerImpl: ViewController, TabBarController {
                     strongSelf.controllers[index].tabBarItemDebugTapAction?()
                 }
                 
-                if let validLayout = strongSelf.validLayout {
-                    var updatedLayout = validLayout
-                    
-                    if strongSelf.tabBarControllerNode.sidePlacement(for: validLayout) == nil {
-                        var tabBarHeight: CGFloat
-                        var options: ContainerViewLayoutInsetOptions = []
-                        if validLayout.metrics.widthClass == .regular {
-                            options.insert(.input)
-                        }
-                        let bottomInset: CGFloat = validLayout.insets(options: options).bottom
-                        if !validLayout.safeInsets.left.isZero {
-                            tabBarHeight = 34.0 + bottomInset
-                        } else {
-                            tabBarHeight = 49.0 + bottomInset
-                        }
-                        updatedLayout.intrinsicInsets.bottom = tabBarHeight
-                    }
-                    
-                    strongSelf.controllers[index].containerLayoutUpdated(updatedLayout, transition: .immediate)
+                // A re-tap does not change layout. Preparing a different tab must
+                // use the same floating-bar inset as an interactive transition.
+                if strongSelf.selectedIndex != index, let validLayout = strongSelf.validLayout {
+                    strongSelf.controllers[index].containerLayoutUpdated(strongSelf.layoutForNeighbouringTab(validLayout), transition: .immediate)
                 }
                 let startTime = CFAbsoluteTimeGetCurrent()
                 strongSelf.pendingControllerDisposable.set((strongSelf.controllers[index].ready.get()

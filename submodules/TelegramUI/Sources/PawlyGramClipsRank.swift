@@ -37,6 +37,9 @@ struct PGSnapshot {
     let tags: [Tag]
     let rows: [Row]
     let byTikTokId: [UInt64: Int]
+    let byteCount: Int
+    let fileDigest: String
+    let latestDay: UInt16
 
     // Start from the media of a message in a trusted, pinned *index* channel.
     // source is the expected raw MTProto ID of the separate *posts* channel.
@@ -131,7 +134,8 @@ struct PGSnapshot {
                             flags: bytes[at+53], day: u16(at+54)))
             last = mid
         }
-        return PGSnapshot(revision: revision, source: source, tags: tags, rows: rows, byTikTokId: byId)
+        return PGSnapshot(revision: revision, source: source, tags: tags, rows: rows, byTikTokId: byId,
+                          byteCount: data.count, fileDigest: PGControl.digest(data), latestDay: rows.map { $0.day }.max() ?? 0)
     }
 }
 
@@ -142,7 +146,7 @@ enum PGChannels {
 }
 
 // The caption is readable before fetching the directory, even when the feed is paused.
-struct PGControl: Codable {
+struct PGControl: Codable, Equatable {
     static let marker = "PawlyGramManifest\n"
     let schema: Int
     let revision: UInt64
@@ -185,6 +189,16 @@ struct PGControl: Codable {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    // Only a freshly fetched channel message can validate the in-memory copy.
+    func matches(_ caption: Self?, filename: String) -> Bool {
+        if schema == 3 { return self == caption }
+        return caption == nil && filename.hasPrefix("PawlyGramManifest-")
+    }
+
+    func toleratesInterruption(age: TimeInterval) -> Bool {
+        enabled && !requiresUpdate && age >= 0 && age < 180
+    }
+
     func minimumDay(now: Double) -> Int {
         days == 0 ? 0 : max(0, Int(now / 86400) - days + 1)
     }
@@ -211,12 +225,16 @@ struct PGDirectory: Decodable {
         let day: UInt16
         let topics: [UInt16]
 
+        func matches(_ catalog: PGSnapshot) -> Bool {
+            catalog.source == PGChannels.source && catalog.byteCount == size && catalog.fileDigest == digest &&
+                catalog.revision == revision && catalog.rows.count == count &&
+                catalog.rows.first?.mid == first && catalog.rows.last?.mid == last && catalog.latestDay == day
+        }
+
         func read(_ bytes: Data) -> PGSnapshot? {
-            guard bytes.count == size, PGControl.digest(bytes) == digest,
+            guard bytes.count == size,
                   let catalog = try? PGSnapshot.read(bytes, source: PGChannels.source, newerThan: 0),
-                  catalog.revision == revision, catalog.rows.count == count,
-                  catalog.rows.first?.mid == first, catalog.rows.last?.mid == last,
-                  catalog.rows.map({ $0.day }).max() == day else { return nil }
+                  matches(catalog) else { return nil }
             return catalog
         }
     }
@@ -227,7 +245,15 @@ struct PGDirectory: Decodable {
         guard control.enabled, data.count <= 4 * 1024 * 1024, (control.schema == 4 || PGControl.digest(data) == control.sha256),
               let value = try? JSONDecoder().decode(Self.self, from: data),
               value.revision == control.revision, value.parts.count <= 12000 else { return nil }
-        if control.schema == 4 {
+        if control.schema == 3 && value.subjects != nil {
+            // v4 payload carried under a v3 transport header. Both copies of
+            // the policy must describe exactly the same feed.
+            guard let body = try? JSONDecoder().decode(PGControl.self, from: data),
+                  body.schema == 4, body.source == control.source, body.enabled == control.enabled,
+                  body.days == control.days, body.reason == control.reason, body.build == control.build,
+                  body.version == control.version, body.mandatory == control.mandatory else { return nil }
+        }
+        if control.schema == 4 || value.subjects != nil {
             guard let subjects = value.subjects, (1...4096).contains(subjects.count),
                   Set(subjects.map { $0.id }).count == subjects.count else { return nil }
             for topic in subjects {
@@ -273,6 +299,9 @@ struct PGHistory: Codable {
         var at: Double = 0
         var watched = 0
         var seen = false
+        // Preserve viewing statistics and learning signals when replay is reset.
+        var replayable: Bool?
+        var excludedAsSeen: Bool { seen && replayable != true }
         var liked = false
         var commented = false
         var shared = false
@@ -285,6 +314,7 @@ struct PGHistory: Codable {
         var totalSlides: Int?
         var seconds: Double?
         mutating func saveSample(_ sample: PGViewing) {
+            replayable = nil
             seconds = max(seconds ?? 0, sample.seconds)
             if sample.slideCount > 0 {
                 slides = max(slides ?? 0, sample.slides.count)
@@ -306,6 +336,12 @@ struct PGHistory: Codable {
     var hiddenTags = Set<UInt16>()
     var hiddenAuthors = Set<UInt64>()
     var authorNames = [UInt64: String]()
+
+    mutating func resetSeen() {
+        for id in Array(events.keys) where events[id]?.seen == true {
+            events[id]?.replayable = true
+        }
+    }
 
     mutating func record(_ id: UInt64, at now: Double, _ change: (inout Event) -> Void) {
         var value = events[id] ?? Event()
@@ -492,7 +528,7 @@ final class PGRanker {
         var pools = Array(repeating: [(Double, Int)](), count: 5)
         for (i, row) in snapshot.rows.enumerated() {
             if Int(row.day) < minDay || reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
-            if let event = history.events[row.tiktokId], event.mark < 0 || (event.seen && !includeSeen) { continue }
+            if let event = history.events[row.tiktokId], event.mark < 0 || (event.excludedAsSeen && !includeSeen) { continue }
             let weights = features[i]
             if !history.hiddenTags.isDisjoint(with: weights.keys) { continue }
             func affinity(_ table: Table) -> Double {

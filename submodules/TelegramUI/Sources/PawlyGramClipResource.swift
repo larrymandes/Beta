@@ -79,7 +79,7 @@ final class PawlyGramVideoCache {
         guard let bytes, !bytes.isEmpty, start >= 0, end >= start,
               Int64(bytes.count) - 1 <= end - start,
               let response = response as? HTTPURLResponse, response.statusCode == 206,
-              response.mimeType == "video/mp4",
+              response.mimeType == "video/mp4" || response.mimeType == "application/octet-stream",
               let range = response.value(forHTTPHeaderField: "Content-Range"),
               let total = range.split(separator: "/").last.flatMap({ Int64($0) }),
               total > start, total - start >= Int64(bytes.count), range == "bytes \(start)-\(start + Int64(bytes.count) - 1)/\(total)" else { return nil }
@@ -139,14 +139,23 @@ final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
         return true
     }
 
-    private func read(_ request: AVAssetResourceLoadingRequest) {
+    private func read(_ request: AVAssetResourceLoadingRequest, retry: Bool = true) {
         guard !request.isCancelled, !request.isFinished else { return }
         let id = ObjectIdentifier(request)
         let data = request.dataRequest
         let start = max(data?.requestedOffset ?? 0, data?.currentOffset ?? 0)
+        guard start >= 0, start <= Int64.max - 524287 else {
+            request.finishLoading(with: URLError(.badURL))
+            return
+        }
         var end = start + 524287
         if let data, !data.requestsAllDataToEndOfResource {
-            end = min(end, data.requestedOffset + Int64(data.requestedLength) - 1)
+            let (after, overflow) = data.requestedOffset.addingReportingOverflow(Int64(data.requestedLength))
+            guard !overflow, after >= 0 else {
+                request.finishLoading(with: URLError(.badURL))
+                return
+            }
+            end = min(end, after - 1)
         }
         if let length { end = min(end, length - 1) }
         if let info = request.contentInformationRequest, let length {
@@ -176,7 +185,14 @@ final class PawlyGramClipResource: NSObject, AVAssetResourceLoaderDelegate {
             DispatchQueue.main.async {
                 guard let self, self.tasks.removeValue(forKey: id) != nil,
                       !request.isCancelled, !request.isFinished else { return }
-                guard let (bytes, size) = PawlyGramVideoCache.validated(bytes, response: response, start: start, end: rangeEnd) else {
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let code = (error as? URLError)?.code
+                if retry && (code == .networkConnectionLost || code == .timedOut || status == 408 || (500...599).contains(status)) {
+                    self.read(request, retry: false)
+                    return
+                }
+                guard error == nil, let (bytes, size) = PawlyGramVideoCache.validated(bytes, response: response, start: start, end: rangeEnd),
+                      self.length == nil || self.length == size else {
                     request.finishLoading(with: error ?? URLError(.badServerResponse))
                     if self.length == nil && (error as? URLError)?.code != .cancelled {
                         self.initialRequestFailed?()
