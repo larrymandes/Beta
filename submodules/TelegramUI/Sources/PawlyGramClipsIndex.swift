@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import AccountContext
+import SettingsUI
 import TelegramCore
 import SwiftSignalKit
 
@@ -256,6 +257,9 @@ final class PGIndexMonitor {
         self.legacy = legacy
         directory = reference
         if let reference {
+            if let parsed = reference.parsed {
+                PawlyGramSupportBadge.install(parsed.sponsors ?? [], revision: parsed.revision)
+            }
             let previous = lastHeader
             lastHeader = reference.header
             if previous != reference.header, let data = try? JSONEncoder().encode(reference.header) {
@@ -294,7 +298,6 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     private var reserved = Set<UInt64>()
     private var misses = 0
     private var reasons = [UInt64: PGRanker.Pick]()
-    var includeSeen = false
 
     func hidden(_ id: UInt64) -> Bool {
         if let row = served[id] {
@@ -316,26 +319,26 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
             return russian ? "Клип из канала без персонального подбора." : "This clip came directly from the channel."
         }
         let names = PGTopics.shared?.names ?? [:]
-        let topics = row.tags.compactMap { names[$0] }.joined(separator: ", ")
+        let topics = row.tags.compactMap { names[$0] }.prefix(3).joined(separator: ", ")
         let ru = russian
         var lines: [String] = []
+        let topic = pick.topic.flatMap { names[$0] }
         switch pick.reason {
-        case 1: lines.append(ru ? "Совпадение с недавними интересами." : "Matches your recent interests.")
-        case 2: lines.append(ru ? "Смежная тема из знакомой категории." : "Related to a category you like.")
-        case 3: lines.append(ru ? "Опубликован в TikTok за последние 30 дней." : "Posted on TikTok within the last 30 days.")
-        case 4: lines.append(ru ? "Пробуем тему за пределами привычного набора." : "An exploratory pick outside your usual mix.")
+        case 1: lines.append(ru ? "Вы недавно смотрели похожие клипы." : "This matches your recent interests.")
+        case 2: lines.append(ru ? "Эта тема близка к тем, которые вам нравятся." : "This is related to topics you like.")
+        case 3: lines.append(ru ? "Свежий клип за последние 30 дней." : "A recent clip from the last 30 days.")
+        case 4: lines.append(ru ? "Иногда мы предлагаем что-то новое, чтобы лента была разнообразнее." : "An occasional new topic adds variety to your feed.")
         default:
-            if pick.weight > 0 { lines.append(ru ? "Совпадение с вашим профилем." : "Matches your interest profile.") }
-            else { lines.append(ru ? "Подбор из канала с учётом свежести и разнообразия." : "Channel pick for freshness and variety.") }
+            if let topic, pick.weight > 0.01 {
+                lines.append(ru ? "Вам интересна тема «\(topic)»." : "This matches your interest in \(topic).")
+            } else {
+                lines.append(ru ? "Мы учитываем свежесть и популярность клипов." : "We consider how new and popular clips are.")
+            }
         }
+        if pick.authorWeight > 0 { lines.append(ru ? "Вам уже нравились клипы этого автора." : "You’ve enjoyed this creator before.") }
         if !topics.isEmpty { lines.append((ru ? "Темы — " : "Topics · ") + topics) }
-        if let key = pick.topic, let name = names[key], pick.weight > 0.01 && pick.reason != 4 {
-            lines.append(name + String(format: "  %+.1f", pick.weight) + (ru ? " с учётом веса темы" : " weighted match"))
-        }
-        if pick.authorWeight > 0 { lines.append(ru ? "Вы положительно оценивали клипы этого автора." : "You’ve enjoyed this creator before.") }
-        if pick.languageMatch { lines.append(ru ? "Совпадает язык." : "Matches your language.") }
-        lines.append((ru ? "Популярность в индексе — " : "Index popularity · ") + String(Int(row.popularity) * 100 / 255) + "/100")
-        return lines.joined(separator: "\n")
+        lines.append(ru ? "Чтобы изменить подборку, нажмите «Интересно» или «Неинтересно» в меню клипа." : "Choose Interested or Not interested in the clip menu to tune your feed.")
+        return lines.joined(separator: "\n\n")
     }
 
     func toggle(author: UInt64, handle: String) {
@@ -440,6 +443,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     }
 
     func resetSeen() {
+        monitor.log.add("Рекомендации · сброс просмотров · \(history.events.values.filter { $0.excludedAsSeen }.count)")
         history.resetSeen()
         reloadNeeded = true
         persist()
@@ -502,7 +506,6 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     func reset() {
         cancel()
         preparingSharedCatalog = false
-        includeSeen = false
         reasons.removeAll()
         served.removeAll()
         servedWeights.removeAll()
@@ -789,14 +792,14 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         guard !exhausted else { done([]); return }
         guard let model = ranker else { fallback = true; done([]); return }
         let token = generation, history = self.history, recent = previous, blocked = reserved, language = self.language
-        let includeSeen = self.includeSeen
         let minDay = activeDirectory?.header.minimumDay(now: Date().timeIntervalSince1970) ?? 0
         worker.async { [weak self] in
             let now = Date().timeIntervalSince1970
-            let picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, includeSeen: includeSeen, minDay: minDay)
+            let picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, minDay: minDay)
             let ids = picks.map { $0.id }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
+                self.monitor.log.add("Подборка · \(ids.count) кандидатов · пропущено ранее \(blocked.count) · просмотрено \(history.events.values.filter { $0.excludedAsSeen }.count)")
                 guard !ids.isEmpty else {
                     if !self.pendingParts.isEmpty {
                         self.loadPart { [weak self] in self?.select(peer, done) }

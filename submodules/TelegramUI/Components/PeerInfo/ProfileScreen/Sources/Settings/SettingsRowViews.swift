@@ -192,6 +192,8 @@ enum SettingsRowBuilder {
                     }
                     cardRows.append(disclosure("proxy", icon: PresentationResourcesSettings.proxy, title: strings.Settings_Proxy, value: .text(label), destination: .proxy))
                 case .savedMessages:
+                    let clips = disclosure("pawlygram.clips", icon: PresentationResourcesSettings.camera, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips)
+                    sections.append(ProfileSectionStackView.Section(id: "settings.pawlygram.clips", header: nil, rows: [clips], footer: nil))
                     cardRows.append(disclosure("savedMessages", icon: PresentationResourcesSettings.savedMessages, title: strings.Settings_SavedMessages, destination: .savedMessages))
                 case .recentCalls:
                     cardRows.append(disclosure("recentCalls", icon: PresentationResourcesSettings.recentCalls, title: strings.CallSettings_RecentCalls, destination: .recentCalls))
@@ -246,12 +248,12 @@ enum SettingsRowBuilder {
                 case .watch:
                     cardRows.append(disclosure("watch", icon: PresentationResourcesSettings.watch, title: strings.Settings_AppleWatch, destination: .watch))
                 case .askQuestion:
-                    cardRows.append(disclosure("support", icon: PresentationResourcesSettings.support, title: ru ? "Помощь PawlyGram" : "PawlyGram Support", destination: .pawlyGramChannel))
+                    cardRows.append(disclosure("support", icon: PresentationResourcesSettings.support, title: strings.Settings_Support, destination: .support))
                 case .faq:
-                    cardRows.append(disclosure("faq", icon: PresentationResourcesSettings.faq, title: ru ? "Вопросы о PawlyGram" : "PawlyGram FAQ", destination: .pawlyGramChannel))
+                    cardRows.append(disclosure("faq", icon: PresentationResourcesSettings.faq, title: strings.Settings_FAQ, destination: .faq))
                 case .features:
-                    cardRows.append(disclosure("tips", icon: PresentationResourcesSettings.tips, title: ru ? "Возможности PawlyGram" : "PawlyGram Features", destination: .pawlyGramChannel))
-                    cardRows.append(disclosure("pawlygram.clips", icon: PresentationResourcesSettings.camera, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips))
+                    cardRows.append(disclosure("tips", icon: PresentationResourcesSettings.tips, title: strings.Settings_Tips, destination: .tips))
+                    cardRows.append(disclosure("pawlygram.features", icon: PresentationResourcesSettings.effects, title: ru ? "Возможности PawlyGram" : "PawlyGram Features", destination: .pawlyGramChannel))
                 }
             }
             if !cardRows.isEmpty {

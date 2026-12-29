@@ -7,7 +7,6 @@ import LocalizedPeerData
 import TelegramPresentationData
 import SwiftSignalKit
 import AvatarNode
-import DustEffect
 import AppBundle
 import StickerPackPreviewUI
 import SettingsUI
@@ -106,11 +105,15 @@ private final class ClipCommentTextContent {
 private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
     private let authorButton = UIButton(type: .custom)
+    private let supporter = PawlyGramSupportBadge(frame: .zero)
+    private var profileStatus: EmojiTextAttachmentView?
     private let relation = UILabel()
     var relationPeer: EnginePeer.Id?
     func badge(_ text: String?) {
         relation.text = text
-        relation.isHidden = text == nil
+        relation.isHidden = text?.isEmpty != false
+        relation.invalidateIntrinsicContentSize()
+        relation.setNeedsDisplay()
         setNeedsLayout()
     }
     private let replyButton = UIButton(type: .system)
@@ -163,8 +166,11 @@ private final class ClipCommentCell: UITableViewCell {
         authorButton.addTarget(self, action: #selector(profileTapped), for: .touchUpInside)
         contentView.addSubview(authorButton)
         relation.font = .systemFont(ofSize: 11, weight: .medium)
-        relation.textColor = .secondaryLabel
-        relation.backgroundColor = .tertiarySystemFill
+        contentView.addSubview(supporter)
+        relation.textColor = UIColor(white: 0.94, alpha: 1)
+        relation.backgroundColor = UIColor(white: 0.22, alpha: 1)
+        relation.adjustsFontSizeToFitWidth = true
+        relation.minimumScaleFactor = 0.85
         relation.layer.cornerRadius = 5
         relation.clipsToBounds = true
         relation.textAlignment = .center
@@ -204,6 +210,8 @@ private final class ClipCommentCell: UITableViewCell {
         textContent = nil
         stickerView?.removeFromSuperview()
         stickerView = nil
+        profileStatus?.removeFromSuperview()
+        profileStatus = nil
     }
 
     override func prepareForReuse() {
@@ -252,6 +260,15 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
 
+        if supporter.configure(peer?.id, russian: russian), let status = peer?.emojiStatus {
+            let emoji = ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: status.fileId, file: nil)
+            let icon = EmojiTextAttachmentView(context: context, userLocation: .other, emoji: emoji, file: nil,
+                cache: context.animationCache, renderer: context.animationRenderer,
+                placeholderColor: UIColor(white: 1.0, alpha: 0.1), pointSize: CGSize(width: 18, height: 18))
+            icon.isUserInteractionEnabled = false
+            contentView.addSubview(icon)
+            profileStatus = icon
+        }
         relationPeer = peer?.id
         badge(nil)
         authorButton.setTitle(name, for: .normal)
@@ -327,10 +344,17 @@ private final class ClipCommentCell: UITableViewCell {
         let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: showHeart)
 
         avatar.frame = CGRect(x: avatarX, y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
-        let badgeWidth = relation.isHidden ? 0 : ceil(relation.intrinsicContentSize.width) + 10
-        let authorWidth = max(0, min(ceil(authorButton.intrinsicContentSize.width), textWidth - badgeWidth - 5))
+        let badgeSize = relation.sizeThatFits(CGSize(width: 120, height: 24))
+        let badgeWidth: CGFloat = relation.isHidden ? 0 : max(40, ceil(badgeSize.width) + 12)
+        let statusWidth: CGFloat = profileStatus == nil ? 0 : 20
+        let supportWidth: CGFloat = supporter.isHidden ? 0 : 23 + statusWidth
+        let authorWidth = max(0, min(ceil(authorButton.intrinsicContentSize.width), textWidth - badgeWidth - 5 - supportWidth))
         authorButton.frame = CGRect(x: textX, y: ClipCommentStyle.topInset, width: authorWidth, height: 18.0)
-        relation.frame = CGRect(x: authorButton.frame.maxX + 5, y: authorButton.frame.minY + 1, width: badgeWidth, height: 16)
+        profileStatus?.frame = CGRect(x: authorButton.frame.maxX + 3, y: authorButton.frame.minY, width: 18, height: 18)
+        supporter.frame = CGRect(x: authorButton.frame.maxX + 4 + statusWidth, y: authorButton.frame.minY - 1, width: 20, height: 20)
+        relation.frame = CGRect(x: authorButton.frame.maxX + supportWidth + 5, y: authorButton.frame.minY, width: badgeWidth, height: 18)
+        contentView.bringSubviewToFront(relation)
+        contentView.bringSubviewToFront(supporter)
 
         var bodyBottom = textY
         if let textContent = textContent, let textNode = textNode {
@@ -400,6 +424,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private let localEmojiNote = UILabel()
     private var root: EngineMessage.Id?
     private var comments: [EngineMessage] = []
+    var knownShares = Set<EnginePeer.Id>()
+    var foundShare: ((EnginePeer.Id) -> Void)?
+    var log: ((String) -> Void)?
     private let relationshipReads = DisposableSet()
     private var checkedContacts = Set<EnginePeer.Id>()
     private var relationships = [EnginePeer.Id: String]()
@@ -1554,7 +1581,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 self.removeComment(message)
             }
         }
-        if let animator { animator.addCompletion(finish) }
+        if let animator { animator.addCompletion { DispatchQueue.main.async(execute: finish) } }
         else { DispatchQueue.main.async(execute: finish) }
     }
 
@@ -1592,20 +1619,42 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private func showRelationship(_ peer: EnginePeer, in cell: ClipCommentCell) {
         let id = peer.id
         guard id != context.account.peerId, case let .user(user) = peer, user.botInfo == nil, !peer.isDeleted else { return }
+        if knownShares.contains(id) {
+            cell.badge(tr("Друг", "Friend"))
+            return
+        }
         cell.badge(relationships[id])
         guard checkedContacts.insert(id).inserted else { return }
         // Only query conversations already in this account's private chat list.
         let local = context.engine.data.get(TelegramEngine.EngineData.Item.Messages.ChatListIndex(id: id))
         relationshipReads.add((local |> take(1) |> deliverOnMainQueue).start(next: { [weak self] index in
             guard let self, index != nil else { return }
-            self.relation(id, text: self.tr("Знакомый", "Known"))
             let whereToLook = SearchMessagesLocation.peer(peerId: id, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
-            self.relationshipReads.add((self.context.engine.messages.searchMessages(location: whereToLook, query: "tiktok", state: nil, limit: 30)
+            self.relationshipReads.add((self.context.engine.messages.searchMessages(location: whereToLook, query: "tiktok", state: nil, limit: 80)
             |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in
-                guard let self, result.0.messages.contains(where: { $0.id.peerId == id && PawlyGramClip.firstPost(in: $0.text) != nil }) else { return }
-                self.relation(id, text: self.tr("Друг", "Friend"))
+                guard let self else { return }
+                if result.0.messages.contains(where: { $0.id.peerId == id && PawlyGramClip.firstPost(in: $0.text) != nil }) {
+                    self.markFriend(id)
+                    return
+                }
+                // A just-sent URL may not yet be in Telegram's text search.
+                self.relationshipReads.add((self.context.engine.messages.clipHistory(peer: id)
+                |> take(1) |> deliverOnMainQueue).start(next: { [weak self] recent in
+                    guard let self else { return }
+                    if recent.contains(where: { PawlyGramClip.firstPost(in: $0.text) != nil }) {
+                        self.markFriend(id)
+                    } else if !recent.isEmpty {
+                        self.relation(id, text: self.tr("Знакомый", "Known"))
+                    }
+                }))
             }))
         }))
+    }
+
+    private func markFriend(_ id: EnginePeer.Id) {
+        knownShares.insert(id)
+        foundShare?(id)
+        relation(id, text: tr("Друг", "Friend"))
     }
 
     private func relation(_ id: EnginePeer.Id, text: String) {
@@ -1630,30 +1679,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let origin = content.convert(content.bounds, to: view).origin
         let image = UIGraphicsImageRenderer(size: visible.size, format: format).image { renderer in
             renderer.cgContext.translateBy(x: origin.x - visible.minX, y: origin.y - visible.minY)
-            content.layer.render(in: renderer.cgContext)
+            if !content.drawHierarchy(in: content.bounds, afterScreenUpdates: true) {
+                content.layer.render(in: renderer.cgContext)
+            }
         }
 
-        // Bridge the first Metal frame, or fade in place with Reduce Motion.
-        let snapshot = UIImageView(image: image)
-        snapshot.frame = visible
-        snapshot.isUserInteractionEnabled = false
-        view.addSubview(snapshot)
-        let reduced = UIAccessibility.isReduceMotionEnabled
-        UIView.animate(withDuration: reduced ? 0.22 : 0.14, animations: {
-            snapshot.alpha = 0
-        }, completion: { _ in snapshot.removeFromSuperview() })
-        guard !reduced else { return }
-
-        // Limit the render target to the row and its particle trail.
-        let area = visible.insetBy(dx: -32, dy: -96).intersection(view.bounds)
-        let layer = DustEffectLayer()
-        layer.frame = area
-        layer.zPosition = 10
-        layer.becameEmpty = { [weak layer] in layer?.removeFromSuperlayer() }
-        view.layer.addSublayer(layer)
-        layer.addItem(frame: visible.offsetBy(dx: -area.minX, dy: -area.minY), image: image)
-        // If texture creation fails, becameEmpty is never called.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak layer] in layer?.removeFromSuperlayer() }
+        PGCommentDust.play(image, frame: visible, in: view)
+        log?(UIAccessibility.isReduceMotionEnabled ? "Комментарии · удаление без движения" : "Комментарии · распыление")
     }
 
     private func removeComment(_ message: EngineMessage) {

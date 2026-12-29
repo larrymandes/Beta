@@ -206,6 +206,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "chatSequence": return PresentationResourcesSettings.links
         case "fitVideo": return PresentationResourcesSettings.videosBlue
         case "exclude", "rank.hidden": return PresentationResourcesSettings.block
+        case "transfer": return tile("arrow.left.arrow.right", .systemIndigo)
         case "rank.stats": return PresentationResourcesSettings.stats
         case "rank.reposts": return PresentationResourcesSettings.stories
         case "rank.import": return PresentationResourcesSettings.download
@@ -246,11 +247,12 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
 }
 
 private enum ClipsPage: String {
-    case main, recommendations, feed, playback, friends, sources, storage, period, limit
+    case main, recommendations, transfer, feed, playback, friends, sources, storage, period, limit
 
     func title(_ ru: Bool) -> String {
         switch self {
         case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
+        case .transfer: return ru ? "Перенос интересов" : "Transfer interests"
         case .recommendations: return ru ? "Рекомендации" : "Recommendations"
         case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
         case .playback: return ru ? "Воспроизведение" : "Playback"
@@ -305,30 +307,41 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
     switch page {
     case .main:
         let off = ru ? "Выкл." : "Off"
-        link(0, .recommendations, settings.recommendations ? (ru ? "Вкл." : "On") : off)
+        row(0, .header(ru ? "Просмотр" : "Watching clips"))
+        let quality = settings.preferHD ? "HD" : (ru ? "Обычное" : "Standard")
+        let mode = settings.fitVideo ? (ru ? "Умный" : "Smart") : (ru ? "Весь экран" : "Fill")
+        link(0, .playback, mode + " · " + quality)
         link(0, .feed, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : "")
-        link(0, .playback, settings.preferHD ? "HD" : (ru ? "Обычное" : "Standard"))
         link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
-        link(0, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
-        row(1, .header(ru ? "История" : "History"))
-        toggle(1, .history, ru ? "Сохранять историю" : "Save history")
-        row(1, .action(ru ? "История просмотров" : "Watch history", key, "history"))
-        row(1, .footer(ru ? "У каждого аккаунта своя история на этом устройстве. Её можно очистить отдельно от рекомендаций." : "Each account has its own watch history on this device. Clearing it preserves your recommendations."))
+        row(1, .header(ru ? "Для вас" : "For You"))
+        link(1, .recommendations, settings.recommendations ? (ru ? "Вкл." : "On") : off)
+        row(1, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
+        row(1, .footer(ru ? "Начните ленту заново с теми же интересами. Лайки и скрытые темы сохранятся." : "Start over with the same interests, likes and hidden topics."))
+        row(2, .header(ru ? "История" : "History"))
+        toggle(2, .history, ru ? "Сохранять историю" : "Save history")
+        row(2, .action(ru ? "История просмотров" : "Watch history", key, "history"))
+        row(2, .footer(ru ? "История хранится на этом устройстве отдельно для каждого аккаунта." : "Watch history is saved separately on this device for each account."))
+        row(3, .header(ru ? "Данные и диагностика" : "Data and diagnostics"))
+        link(3, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
+        row(3, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
         row(0, .footer(ru ? "Просмотры и реакции в «Для вас» влияют на следующие подборки. Профиль хранится на этом устройстве отдельно для каждого аккаунта." : "Views and reactions in For You shape upcoming clips. Your profile is stored on this device for each account."))
         row(1, .header(ru ? "Мои интересы" : "My interests"))
-        row(1, .action(ru ? "Статистика и веса тем" : "Stats and topic weights", key, "rank.stats"))
-        row(1, .action(ru ? "Из репостов TikTok" : "From TikTok reposts", key, "rank.reposts"))
-        row(1, .action(ru ? "Импорт из файла" : "Import from file", key, "rank.import"))
-        row(1, .action(ru ? "Экспорт в файл" : "Export to file", key, "rank.export"))
-        row(1, .footer(ru ? "В файле только веса тем. История просмотров, переписка и данные аккаунта в него не попадут." : "Only topic weights are included. Your watch history, chats and account details stay private."))
-        row(2, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
-        row(2, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
-        row(3, .header(ru ? "Начать заново" : "Start over"))
-        row(3, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
-        row(3, .footer(ru ? "Клипы снова появятся в ленте. Интересы, лайки и скрытые темы сохранятся." : "Show watched clips again while keeping interests, likes and hidden topics."))
-        row(4, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
+        row(1, .action(ru ? "Темы и статистика" : "Topics and statistics", key, "rank.stats"))
+        row(1, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
+        row(1, .footer(ru ? "Чаще хотите видеть какую-то тему? Выберите её в статистике и настройте, как часто она появляется." : "Choose a topic in statistics to adjust how often it appears."))
+        row(2, .header(ru ? "Дополнительно" : "Advanced"))
+        link(2, .transfer)
+        row(2, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
+        row(2, .footer(ru ? "Просмотренные клипы вернутся в ленту. Ваши интересы сохранятся." : "Show watched clips again and keep your interests."))
+        row(3, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
+        row(3, .footer(ru ? "Очистить накопленные предпочтения и заново настроить подборку." : "Clear learned interests and start personalizing again."))
+    case .transfer:
+        row(0, .action(ru ? "Учесть репосты TikTok" : "Use TikTok reposts", key, "rank.reposts"))
+        row(1, .action(ru ? "Загрузить интересы из файла" : "Import interests", key, "rank.import"))
+        row(1, .action(ru ? "Сохранить интересы в файл" : "Export interests", key, "rank.export"))
+        row(1, .footer(ru ? "Файл содержит только список тем и их приоритет. Переписка и история просмотров остаются на устройстве." : "Only topics and their priority are included. Chats and watch history stay on this device."))
     case .feed:
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
         row(0, .footer(ru ? "Перемешивание отключает персональную ленту. Нажмите «Для вас» ещё раз для обновления." : "Shuffle turns off personalization. Tap For You again to refresh."))
@@ -336,7 +349,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         toggle(1, .likes, ru ? "Лайки" : "Likes")
         toggle(1, .comments, ru ? "Комментарии" : "Comments")
         toggle(1, .counts, ru ? "Счётчики" : "Counts")
-        row(1, .footer(ru ? "Вместе с лайками скрывается вкладка «Нравится». Ваши реакции сохраняются." : "Hiding likes also hides the Liked tab. Your reactions are kept."))
+        row(1, .footer(ru ? "Лайк на клипе из чата сохраняет его в «Нравится» и ставит ❤️ на сообщении. Реакцию видят участники чата." : "Liking a clip from a chat saves it to Likes and reacts to the original message with ❤️. Others in the chat can see your reaction."))
         if settings.showComments {
             row(2, .header(ru ? "Комментарии" : "Comments"))
             toggle(2, .popular, ru ? "Сначала популярные" : "Most liked first")
@@ -354,7 +367,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .header(ru ? "Размер видео" : "Video layout"))
         row(1, .check(ru ? "Умный" : "Smart", "video.fit", settings.fitVideo))
         row(1, .check(ru ? "На весь экран" : "Fill screen", "video.fill", !settings.fitVideo))
-        row(1, .footer(ru ? "Умный режим показывает видео целиком. Если пропорции почти совпадают с экраном, кадр заполняет его с минимальной обрезкой." : "Smart keeps the full video in view. Videos close to the screen’s shape fill it with minimal cropping."))
+        row(1, .footer(ru ? "Умный режим бережёт края кадра. «На весь экран» приближает только вертикальные ролики формата около 9:16. Остальные показываются как в умном режиме." : "Smart keeps the full frame when possible. Fill zooms only portrait videos close to 9:16. Other videos use Smart."))
         row(2, .header(ru ? "Управление" : "Controls"))
         toggle(2, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
         toggle(2, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
@@ -509,8 +522,9 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
 func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
-        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history"]),
-        (.recommendations, ["рекомендации", "статистика", "баллы", "темы", "stats", "репосты", "импорт", "экспорт", "reposts", "recommendations", "export", "import"]),
+        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log"]),
+        (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
+        (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "stats", "recommendations"]),
         (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
         (.playback, ["звук", "видео целиком", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),

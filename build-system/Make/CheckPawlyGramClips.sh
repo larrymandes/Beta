@@ -8,7 +8,7 @@ trap 'rm -f "$work/main.swift"; rmdir "$work"' EXIT
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsGallery.swift"
+    "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
 cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" > "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 
@@ -19,11 +19,12 @@ let baseline: UInt64 = 7300000000000000000
 var damaged = pgData
 damaged[damaged.count - 1] ^= 1
 let pgHash = PGControl.digest(pgData)
-let pgDirectoryJSON = #"{"revision":201,"parts":[{"bucket":0,"mid":88,"revision":101,"size":\#(pgData.count),"digest":"\#(pgHash)","first":1,"last":16,"count":16,"day":19000,"topics":[2,3]}]}"#
+let pgDirectoryJSON = #"{"revision":201,"sponsors":[42],"parts":[{"bucket":0,"mid":88,"revision":101,"size":\#(pgData.count),"digest":"\#(pgHash)","first":1,"last":16,"count":16,"day":19000,"topics":[2,3]}]}"#
 let pgDirectoryData = Data(pgDirectoryJSON.utf8)
 let pgHeaderText = PGControl.marker + #"{"schema":3,"revision":201,"source":5885121097,"enabled":true,"reason":"","version":"13.5","build":3783,"days":7,"sha256":"\#(PGControl.digest(pgDirectoryData))"}"#
 let pgHeader = PGControl.parse(pgHeaderText)!
 let pgDir = PGDirectory.read(pgDirectoryData, control: pgHeader, message: 89)!
+precondition(pgDir.sponsors == [42])
 precondition(pgDir.parts.first?.read(pgData)?.rows.count == 16)
 precondition(pgDir.parts.first?.read(damaged) == nil)
 precondition(PGDirectory.read(pgDirectoryData, control: pgHeader, message: 88) == nil)
@@ -139,10 +140,42 @@ precondition(reopened.events[firstClip]?.points == 8 && reopened.events[firstCli
 precondition(reopened.events[firstClip]?.seen == true && reopened.hiddenAuthors == replay.hiddenAuthors)
 reopened.events[firstClip]?.saveSample(PGViewing())
 precondition(replayPage(reopened).isEmpty)
+precondition(reopened.events[firstClip]?.earlierViews == 1 && reopened.events[firstClip]?.earlierFinishes == 1)
+precondition(reopened.events[firstClip]?.liked == true && reopened.events[firstClip]?.seconds == 0)
+
+// Diversity still applies in a small catalog where every author is the same.
+let soundRows = pgSnapshot.rows.enumerated().map { i, row in
+    PGSnapshot.Row(mid: row.mid, tiktokId: row.tiktokId, author: 1, sound: UInt64(i % 2 + 1), tags: row.tags,
+        duration: row.duration, created: row.created, popularity: row.popularity, language: row.language,
+        photo: row.photo, flags: row.flags, day: row.day)
+}
+let soundCatalog = PGSnapshot(revision: pgSnapshot.revision, source: pgSnapshot.source, tags: pgSnapshot.tags,
+    rows: soundRows, byTikTokId: pgSnapshot.byTikTokId, byteCount: pgSnapshot.byteCount,
+    fileDigest: pgSnapshot.fileDigest, latestDay: pgSnapshot.latestDay)
+let soundsRanker = PGRanker(soundCatalog)
+let soundPage = soundsRanker.page(history: PGHistory(), reserved: [], previous: [], language: 1, now: 100).map { $0.id }
+let soundEnd = soundsRanker.page(history: PGHistory(), reserved: Set(soundPage), previous: soundPage, language: 1, now: 100).map { $0.id }
+precondition(soundPage.count == 10 && soundEnd.count == 6 && Set(soundPage + soundEnd).count == 16)
+let soundOrder = (soundPage + soundEnd).map { soundRows[soundCatalog.byTikTokId[$0]!].sound }
+for i in 1..<soundOrder.count { precondition(soundOrder[i] != soundOrder[i - 1]) }
+
+func audioClip(_ id: String, _ music: String, _ verified: Bool) -> PawlyGramClip {
+    PawlyGramClip(["id": id, "author": ["uniqueId": "sample", "verified": verified],
+                   "music": ["id": music], "video": ["playAddr": "https://v16.tiktokcdn.com/test.mp4"]])!
+}
+var fromNetwork = [audioClip("7300000000000000001", "111", true), audioClip("7300000000000000002", "111", false),
+                   audioClip("7300000000000000003", "222", false)]
+PawlyGramClipOrder.spaceSounds(&fromNetwork, fixed: 1)
+precondition(fromNetwork[0].verified && !fromNetwork[1].verified)
+precondition(fromNetwork.compactMap { $0.musicId } == ["111", "222", "111"])
 precondition(PawlyGramClipOrder.pinned([10, 11, 12, 13], displayed: [11, 12]) == [11, 12, 10, 13])
 precondition(PawlyGramClipOrder.pinned([10, 11, 13], displayed: [11, 12]) == [11, 10, 13])
 
 let phone = CGRect(x: 0, y: 0, width: 393, height: 852)
+precondition(PGVideoLayout.canFill(CGSize(width: 1080, height: 1920), in: phone))
+for size in [CGSize(width: 1920, height: 1080), CGSize(width: 720, height: 720), CGSize(width: 576, height: 1256)] {
+    precondition(!PGVideoLayout.canFill(size, in: phone))
+}
 let recording = CGSize(width: 576, height: 1256)
 let display = PGVideoLayout.smart(recording, in: phone, top: 59, footer: 83)
 precondition(abs(display.width - phone.width) < 0.01 && display.minY <= 0 && display.maxY >= 852)

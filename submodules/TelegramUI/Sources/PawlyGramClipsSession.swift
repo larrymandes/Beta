@@ -203,17 +203,38 @@ final class PawlyGramClipsFeed {
     private var postByClip = [String: Int32]()
     private let localKey: String
     private var localLikes: [String]
+    private struct SavedShare: Codable {
+        let link: String
+        let peer: Int64?
+        let message: Int32?
+        var source: EngineMessage.Id? {
+            guard let peer, let message, message > 0 else { return nil }
+            return EngineMessage.Id(peerId: EnginePeer.Id(peer), namespace: Namespaces.Message.Cloud, id: message)
+        }
+    }
+    private var savedShares: [String: SavedShare] = [:]
+    // Snapshot membership, never the heart state. A second tap can undo an
+    // accidental unlike without jumping to another video.
+    private var displayedShares: [(String, URL)] = []
+    private var displayedSources: [String: SavedShare] = [:]
+    private var displayedLikes = Set<Int32>()
+    private var shareSelections: [EngineMessage.Id: Bool] = [:]
     private var aliases: [String: String] = [:]
     private var peerId: EnginePeer.Id?
     private var state: SearchMessagesState?
     private var posts: [Int32: ClipPost] = [:]
+    private var withdrawn = Set<Int32>()
+    func withdraw(_ mid: Int32) {
+        withdrawn.insert(mid)
+        if !friends && !likedOnly { pump() }
+    }
     private var order = PawlyGramClipOrder()
     let recommendations: PGRecommendations
     private(set) var personalize = true
     private var ranked: Bool { personalize && !shuffle && !friends && !likedOnly }
     var finishedCatalog: Bool { ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed }
     var canReplay: Bool {
-        permitted && finishedCatalog && !loading && (!recommendations.includeSeen || !items.isEmpty) &&
+        permitted && finishedCatalog && !loading &&
             recommendations.history.events.values.contains(where: { $0.excludedAsSeen && $0.mark >= 0 })
     }
 
@@ -223,6 +244,7 @@ final class PawlyGramClipsFeed {
     }
     private(set) var shuffle = false
     private var lookAhead = 7
+    private var shownThrough = 0
     private var exhausted = false
     private var failures = 0
     // A few missing posts should not strand a new viewer on an empty page.
@@ -328,6 +350,10 @@ final class PawlyGramClipsFeed {
 
     static func friendKey(_ id: EngineMessage.Id) -> String {
         String(id.peerId.toInt64()) + "." + String(id.id)
+    }
+
+    var sharedPeers: Set<EnginePeer.Id> {
+        Set(friendMessages.values.map { $0.id.peerId }.filter { $0.namespace == Namespaces.Peer.CloudUser })
     }
 
     func sender(_ clip: PawlyGramClip) -> EngineMessage? {
@@ -528,6 +554,7 @@ final class PawlyGramClipsFeed {
             self.reading = false
             self.friendEnd = batch.completed || batch.messages.isEmpty || self.friendState == cursor
             self.friendState = cursor
+            let previousCount = self.friendRows.count
             for raw in batch.messages {
                 let message = EngineMessage(raw)
                 guard message.id.peerId != self.chatAnchor?.id.peerId, PGReviewCard(message) == nil,
@@ -539,6 +566,7 @@ final class PawlyGramClipsFeed {
                 self.friendMessages[key] = message
                 self.friendRows.append((key, link))
             }
+            self.recommendations.monitor.log.add("Друзья · найдено \(self.friendRows.count - previousCount) · конец \(self.friendEnd)")
             self.pump()
         }))
     }
@@ -616,6 +644,9 @@ final class PawlyGramClipsFeed {
         let key = "PawlyGram.Clips.local." + String(describing: context.account.id)
         localKey = key
         localLikes = UserDefaults.standard.stringArray(forKey: key) ?? []
+        if let data = UserDefaults.standard.data(forKey: key + ".shares") {
+            savedShares = (try? JSONDecoder().decode([String: SavedShare].self, from: data)) ?? [:]
+        }
         aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
         recommendations.monitor.changed = { [weak self] in self?.controlChanged() }
         PawlyGramClipCovers.request = { [weak self] key in self?.requestPreview(key) }
@@ -664,7 +695,15 @@ final class PawlyGramClipsFeed {
     }
 
     func messageId(_ clip: PawlyGramClip) -> EngineMessage.Id? { clip.channelId.flatMap { posts[$0]?.id } }
-    func liked(_ clip: PawlyGramClip) -> Bool { clip.channelId.flatMap { posts[$0]?.liked } ?? localLikes.contains(clip.id) }
+    func liked(_ clip: PawlyGramClip, source: EngineMessage?) -> Bool {
+        if let source {
+            if let selected = shareSelections[source.id] { return selected }
+            return savedShares[clip.id]?.source == source.id || ClipHeart(source).liked ||
+                (savedShares[clip.id] == nil && localLikes.contains(clip.id))
+        }
+        if likedOnly && displayedSources[clip.id] != nil { return localLikes.contains(clip.id) }
+        return clip.channelId.flatMap { posts[$0]?.liked } ?? localLikes.contains(clip.id)
+    }
     func comments(_ clip: PawlyGramClip) -> Int? { clip.channelId.flatMap { posts[$0]?.replies } }
 
     func updateComments(id: EngineMessage.Id, count: Int) {
@@ -681,11 +720,10 @@ final class PawlyGramClipsFeed {
         limit = max(0, index - beforeCount) + lookAhead
     }
 
-    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, repeatSeen: Bool = false) {
+    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false) {
         warmingStartup = false
         self.friends = friends
         recommendations.reset()
-        recommendations.includeSeen = repeatSeen
         if !liked && !friends { recommendations.reloadNeeded = false }
         friendRows.removeAll()
         friendMessages.removeAll()
@@ -705,11 +743,24 @@ final class PawlyGramClipsFeed {
         hasWatchedMatches = false
         friendSeen = !friends || filter.includeSeen ? [] : Set(UserDefaults.standard.stringArray(forKey: libraryKey + ".seen") ?? [])
         generation += 1
+        shownThrough = 0
         for task in tasks.values { task.cancel() }
         tasks.removeAll()
         page.set(nil)
         reading = false
         likedOnly = liked
+        displayedLikes.removeAll()
+        displayedSources.removeAll()
+        displayedShares.removeAll()
+        if liked {
+            for id in localLikes {
+                let item = savedShares[id] ?? SavedShare(link: "https://www.tiktok.com/@_/video/\(id)", peer: nil, message: nil)
+                guard let url = PawlyGramClip.postURL(item.link), url.lastPathComponent == id else { continue }
+                displayedSources[id] = item
+                displayedShares.append((id, url))
+            }
+        }
+        recommendations.monitor.log.add("Лента · \(liked ? "нравится" : friends ? "друзья" : "для вас") · HD \(hd) · подгрузка \(lookAhead) · локальных \(displayedShares.count)")
         cancelLookup()
         standalone = link
         skipped.removeAll()
@@ -745,6 +796,7 @@ final class PawlyGramClipsFeed {
     }
 
     func open(at index: Int = 0) {
+        shownThrough = max(shownThrough, index + 1)
         if failures >= failureLimit { failures = 0 }
         if hasOlder && index + 1 >= items.count && !items.isEmpty { pageBudget = 4 }
         if anchored && index <= 2 { beforeLimit = max(beforeLimit, beforeCount + 3) }
@@ -839,7 +891,7 @@ final class PawlyGramClipsFeed {
     }
 
     func canLocate(_ clip: PawlyGramClip) -> Bool {
-        permitted && !reviewing && (clip.friendKey != nil || (standalone != nil && clip.source == standalone))
+        permitted && !reviewing && (clip.friendKey != nil || (likedOnly && displayedSources[clip.id] != nil) || (standalone != nil && clip.source == standalone))
     }
 
     // Only the visible shared clip needs a lookup. The private chat message
@@ -848,7 +900,7 @@ final class PawlyGramClipsFeed {
         guard canLocate(clip), clip.channelId == nil else { cancelLookup(); return }
         if lookupClip?.id != clip.id { cancelLookup() }
         if let answer { lookupAnswer = answer }
-        if friends {
+        if friends || likedOnly {
             recommendations.prepareSharedCatalog { [weak self] in
                 guard let self, let focused = self.lookupClip, let id = UInt64(focused.id) else { return }
                 if let mid = self.recommendations.row(id)?.mid, mid != self.lookupMid {
@@ -993,9 +1045,23 @@ final class PawlyGramClipsFeed {
                 if queue.count >= limit { break }
             }
         }
+        if likedOnly {
+            for (id, url) in displayedShares where !skipped.contains(url) {
+                guard seenIds.insert(id).inserted else { continue }
+                let post = resolved[url].flatMap { cachedPost($0.1, link: url) }
+                queue.append((post, url, nil))
+                if queue.count >= limit { break }
+            }
+        }
         for id in orderedIds {
-            if friends { break }
-            guard let post = posts[id], !likedOnly || post.liked else { continue }
+            if friends || queue.count >= limit + 1 { break }
+            guard !withdrawn.contains(id), let post = posts[id] else { continue }
+            if likedOnly {
+                if post.liked { displayedLikes.insert(id) }
+                guard displayedLikes.contains(id) else { continue }
+                if let key = post.linkedId ?? resolved[post.url]?.1.id ?? aliases[post.url.absoluteString],
+                   !seenIds.insert(key).inserted { continue }
+            }
             if !skipped.contains(post.url) {
                 if match == id || standalone == post.url { continue }
                 if mixing {
@@ -1045,6 +1111,11 @@ final class PawlyGramClipsFeed {
             }
         }
         loading = reading || blocked || !tasks.isEmpty
+        if canPassSlow {
+            // The index sometimes has no sound ID, or a slow URL is passed.
+            // Recheck resolved sounds, keeping every already exposed page fixed.
+            PawlyGramClipOrder.spaceSounds(&result, fixed: shownThrough)
+        }
         items = result
         if warmingStartup {
             for clip in result.prefix(2) where clip.photos.isEmpty {
@@ -1076,6 +1147,7 @@ final class PawlyGramClipsFeed {
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: retry ? 8 : 7)
         request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
         let token = preview ? coverGeneration : generation
+        let start = Date()
         let task = details.dataTask(with: request) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let page = status == 200 ? data.map { PawlyGramClip.readPage($0, requestedID: canonical.lastPathComponent) } : nil
@@ -1084,6 +1156,10 @@ final class PawlyGramClipsFeed {
             let transient = status == 200 || status == 408 || (500...599).contains(status) || code == .timedOut || code == .networkConnectionLost
             DispatchQueue.main.async {
                 guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
+                let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+                if !preview && (elapsed >= 1800 || clip == nil) {
+                    self.recommendations.monitor.log.add("Метаданные · \(elapsed) мс · код \(code?.rawValue ?? 0) · запросов \(self.tasks.count)")
+                }
                 if clip == nil && !preview {
                     let again = !retry && transient && self.permitted
                     let action = again ? "повтор по прямой ссылке" : "пропуск"
@@ -1169,15 +1245,36 @@ final class PawlyGramClipsFeed {
         }))
     }
 
-    func toggle(_ clip: PawlyGramClip) {
-        guard permitted else { return }
-        guard let id = messageId(clip), let post = posts[id.id] else {
-            if localLikes.contains(clip.id) { localLikes.removeAll { $0 == clip.id } }
-            else { localLikes = Array(([clip.id] + localLikes).prefix(2000)) }
+    func toggle(_ clip: PawlyGramClip, source: EngineMessage?) {
+        guard permitted, !reviewing else { return }
+        let saved = likedOnly ? displayedSources[clip.id] : nil
+        if source != nil || saved != nil || messageId(clip) == nil {
+            let desired = !liked(clip, source: source)
+            let message = source?.id ?? saved?.source
+            let target = message.flatMap { $0.namespace == Namespaces.Message.Cloud && $0.id > 0 ? $0 : nil }
+            localLikes.removeAll { $0 == clip.id }
+            if desired {
+                localLikes.insert(clip.id, at: 0)
+                savedShares[clip.id] = SavedShare(link: clip.link.absoluteString, peer: target?.peerId.toInt64(), message: target?.id)
+                while localLikes.count > 2000 { savedShares[localLikes.removeLast()] = nil }
+            } else {
+                savedShares[clip.id] = nil
+            }
             UserDefaults.standard.set(localLikes, forKey: localKey)
+            if let data = try? JSONEncoder().encode(savedShares) { UserDefaults.standard.set(data, forKey: localKey + ".shares") }
+            if let target {
+                shareSelections[target] = desired
+                hearts.set(desired, id: target) { [weak self] result in
+                    guard let self else { return }
+                    let matched = result?.liked == desired
+                    self.recommendations.monitor.log.add("Лайк в чате · подтверждение \(matched)")
+                    if !matched { self.reactionFailed?() }
+                }
+            }
             changed?()
             return
         }
+        guard let id = messageId(clip), let post = posts[id.id] else { return }
         let desired = !post.liked
         let learn = learningId(clip)
         posts[id.id]?.liked = desired

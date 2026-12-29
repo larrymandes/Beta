@@ -275,7 +275,7 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         clipsController.shareLink = { [weak self, weak clipsController] url, sent in
             guard let self, let clipsController else { return }
             let params = ShareControllerParams(subject: .url(url.absoluteString), completed: { peers in
-                if !peers.isEmpty { sent() }
+                if !peers.isEmpty { sent(peers) }
             })
             let screen = self.context.sharedContext.makeShareScreen(context: self.context, params: params)
             clipsController.present(screen, in: .window(.root))

@@ -25,6 +25,7 @@ enum SettingsSection: Int, CaseIterable {
     case wallet
     case proxy
     case apps
+    case clips
     case shortcuts
     case advanced
     case payment
@@ -359,17 +360,20 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     
     let language = presentationData.strings.primaryComponent.languageCode
     let ru = language.lowercased().hasPrefix("ru")
-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 0, text: ru ? "Помощь PawlyGram" : "PawlyGram Support", icon: PresentationResourcesSettings.support, action: {
-        interaction.openSettings(.pawlyGramChannel)
-    }))
-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 1, text: ru ? "Вопросы о PawlyGram" : "PawlyGram FAQ", icon: PresentationResourcesSettings.faq, action: {
-        interaction.openSettings(.pawlyGramChannel)
-    }))
-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 2, text: ru ? "Возможности PawlyGram" : "PawlyGram Features", icon: PresentationResourcesSettings.tips, action: {
-        interaction.openSettings(.pawlyGramChannel)
-    }))
-    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 3, text: PawlyGramClipsSettings.title(language), icon: PresentationResourcesSettings.camera, action: {
+    items[.clips]!.append(PeerInfoScreenDisclosureItem(id: 0, text: PawlyGramClipsSettings.title(language), icon: PresentationResourcesSettings.camera, action: {
         interaction.openSettings(.pawlyGramClips)
+    }))
+    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_Support, icon: PresentationResourcesSettings.support, action: {
+        interaction.openSettings(.support)
+    }))
+    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 1, text: presentationData.strings.Settings_FAQ, icon: PresentationResourcesSettings.faq, action: {
+        interaction.openSettings(.faq)
+    }))
+    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.Settings_Tips, icon: PresentationResourcesSettings.tips, action: {
+        interaction.openSettings(.tips)
+    }))
+    items[.support]!.append(PeerInfoScreenDisclosureItem(id: 3, text: ru ? "Возможности PawlyGram" : "PawlyGram Features", icon: PresentationResourcesSettings.effects, action: {
+        interaction.openSettings(.pawlyGramChannel)
     }))
 
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []

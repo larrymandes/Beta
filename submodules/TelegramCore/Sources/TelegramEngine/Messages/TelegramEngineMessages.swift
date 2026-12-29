@@ -595,6 +595,21 @@ public extension TelegramEngine {
             return self.sendSilentChannelComment(replyTo: root, target: target, text: text, entities: [])
         }
 
+        public func sendClipEditorCommand(to peer: EnginePeer.Id, reply: EngineMessage.Id?, text: String) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
+            guard peer.namespace == Namespaces.Peer.CloudUser, peer.id._internalGetInt64Value() == 9011045578,
+                  reply == nil || (reply?.peerId == peer && reply?.namespace == Namespaces.Message.Cloud),
+                  text.hasPrefix("/pg "), text.utf8.count < 256 else {
+                return .fail(StandaloneSendMessagesError(peerId: peer, reason: nil))
+            }
+            var item = StandaloneSendEnqueueMessage(content: .text(text: .init(string: text, entities: [])), replyToMessageId: reply)
+            item.isSilent = true
+            return standaloneSendEnqueueMessages(
+                accountPeerId: self.account.peerId, postbox: self.account.postbox, network: self.account.network,
+                stateManager: self.account.stateManager, auxiliaryMethods: self.account.auxiliaryMethods,
+                peerId: peer, threadId: nil, messages: [item]
+            )
+        }
+
         public func sendSilentChannelComment(replyTo root: EngineMessage.Id, target: EngineMessage.Id?, text: String, entities: [MessageTextEntity]) -> Signal<StandaloneSendMessageStatus, StandaloneSendMessagesError> {
             if let target, target.peerId != root.peerId || target.namespace != root.namespace || target.id <= 0 {
                 return .fail(StandaloneSendMessagesError(peerId: root.peerId, reason: nil))

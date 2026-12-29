@@ -15,7 +15,7 @@ final class PGJournal {
     }()
     func add(_ line: String) {
         entries.append(time.string(from: Date()) + "  " + line)
-        if entries.count > 240 { entries.removeFirst(entries.count - 240) }
+        if entries.count > 500 { entries.removeFirst(entries.count - 500) }
     }
     func clear() { entries.removeAll() }
     var text: String {
@@ -68,6 +68,9 @@ final class PGJournalScreen: UIViewController, UISearchBarDelegate {
         ])
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
         let menu = UIMenu(children: [
+            UIAction(title: ru ? "Сохранить журнал в файл" : "Export log file", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                self?.exportLog()
+            },
             UIAction(title: ru ? "Скопировать журнал" : "Copy log", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                 guard let self else { return }
                 UIPasteboard.general.setItems([["public.utf8-plain-text": self.log.text]], options: [.localOnly: true])
@@ -87,6 +90,20 @@ final class PGJournalScreen: UIViewController, UISearchBarDelegate {
             UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(reload))]
         reload()
     }
+    private func exportLog() {
+        search.resignFirstResponder()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PawlyGram-\(UUID().uuidString.prefix(8)).txt")
+        do {
+            try Data(log.text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            sheet.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.first
+            sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: url) }
+            present(sheet, animated: true)
+        } catch {
+            navigationItem.prompt = ru ? "Не удалось создать файл" : "Could not create file"
+        }
+    }
+
     @objc private func close() { dismiss(animated: true) }
     @objc private func reload() {
         navigationItem.prompt = nil
