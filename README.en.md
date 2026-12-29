@@ -1,0 +1,144 @@
+<p align="center">
+  <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest"><img src=".github/pawlygram-en.jpg" width="100%" alt="PawlyGram — Telegram with clips for iPhone"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest/download/PawlyGram.ipa"><strong>Download IPA</strong></a> ·
+  <a href="https://github.com/larrymandes/PawlyGram-iOS/releases">Releases</a> ·
+  <a href="https://t.me/pawlygram">Telegram channel</a> ·
+  <a href="https://github.com/larrymandes/PawlyGram-iOS/issues">Report an issue</a> ·
+  <a href="README.md">Русский</a>
+</p>
+
+**PawlyGram** is an independent [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS) client with a **Clips** tab. Open a TikTok link, swipe through other clips from the same chat and tap the sender’s name to reply to the original message.
+
+PawlyGram runs on **iPhone with iOS 15 or later**. Sign in to Telegram to watch public clips. No TikTok account is required. The Clips interface is available in English and Russian.
+
+[Install](#install) · [Features](#clips) · [Settings](#settings) · [Data](#privacy) · [Help](#help) · [Build](#development) · [License](#license)
+
+<a id="install"></a>
+## Install on iPhone
+
+1. Download `PawlyGram.ipa` and `PawlyGram.ipa.sha256` from **Assets** in the [latest release](https://github.com/larrymandes/PawlyGram-iOS/releases/latest).
+2. Verify the checksum **before signing**. See the instructions below.
+3. Use your preferred sideloading tool to sign and install the IPA. Releases are unsigned.
+4. Sign in to Telegram and tap **Clips** in the bottom bar.
+
+Keep the same bundle identifier when updating. Changing it may require signing in again. The release configuration disables app extensions. Push notifications depend on signing and provisioning.
+
+<a id="verify"></a>
+<details>
+<summary><strong>Verify the download</strong></summary>
+
+Run the command for your platform in the folder containing both files.
+
+| Platform | Command |
+| --- | --- |
+| macOS | `shasum -a 256 -c PawlyGram.ipa.sha256` |
+| Linux | `sha256sum -c PawlyGram.ipa.sha256` |
+| Windows PowerShell | `Get-FileHash .\PawlyGram.ipa -Algorithm SHA256` |
+
+On Windows, compare `Hash` with the SHA-256 in the release notes. Do not install the file if the values differ. Signing the IPA changes its checksum.
+
+The release notes also include a [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) command to verify the build provenance against the exact workflow and commit for that release.
+
+</details>
+
+<a id="clips"></a>
+## Features
+
+This guide covers `main`. Some features may arrive in the next release. Each release links to the source commit used to build its IPA.
+
+| Feed | What you’ll find |
+| --- | --- |
+| **For You** | Public clips from [@pawlygramvideos](https://t.me/pawlygramvideos), ranked using views, skips and reactions in this feed. See why a clip was recommended or hide an author or topic. |
+| **Friends** | Unwatched clips from private chats over the last seven days by default. Include groups, channels and bots, select specific chats or add exceptions. |
+| **Liked** | Channel posts you reacted to with ❤️ on Telegram, newest first. |
+
+- **From chat to feed.** Open a link and swipe in either direction to browse nearby clips from that chat. Tap the sender to return to the message with a reply ready to compose. You decide when to send it.
+- **Video and photos.** Tap to pause, hold the right edge for 2× playback or swipe across photos. Pinch to zoom and temporarily hide the controls.
+- **Mini player.** Select **… → Watch in Chats** to keep watching while you message. Drag the top edge to move the player or tap it to return to the feed.
+- **Save to Photos.** When available, save a video, the current photo or a complete carousel from the clip menu.
+- **Discussions.** Channel posts support threaded replies, voice messages, reactions and stickers. The most popular loaded threads appear first by default.
+
+> **Comments are public.** Posting a comment sends a message from your Telegram account to the linked discussion group. Tap the sender’s name to reply in the original chat instead.
+
+<a id="settings"></a>
+## Clips Settings
+
+Open **Settings → Clips Settings** or use the **…** menu in the player.
+
+| Section | Options |
+| --- | --- |
+| **Recommendations** | View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
+| **Feed and reactions** | Shuffle clips instead of personalizing the feed, hide counts and controls, or change the comment order. |
+| **Playback** | Adjust audio, speed controls and framing. New installations enable **Fit entire video** and **Best quality (HD)**. Resolution depends on the available sources. |
+| **Friends** | Choose chats and time range, include watched clips, and control chat browsing and reply preparation. |
+| **Data and cache** | Manage preloading, clear cached media and set the video fragment limit. The default is 24 MB. |
+
+Tap the active **For You** or **Friends** tab again to refresh. Watch history, watched markers in Friends and recommendations have separate reset controls.
+
+<a id="privacy"></a>
+## Data and privacy
+
+- **On your iPhone**, settings, watch history and interests are stored separately for each Telegram account. Ranking happens on the device. Watching clips from your private chats does not train For You.
+- **Telegram** hosts channel links, reactions and discussions. The app reads the [catalog](https://t.me/pawlygramindexes) in parts and checks selected clips against their channel posts.
+- **TikTok and its media servers** receive requests for public pages, covers and media. Preloading can start requests before you tap a video.
+- **Repost import** runs on request and analyzes up to 500 available reposts from a public profile. You can review the results before applying them. The JSON export contains topic weights and excludes conversations and watch history. It can still reveal your interests.
+
+<a id="help"></a>
+## FAQ
+
+<details>
+<summary><strong>Why are comments missing on a clip from a chat?</strong></summary>
+
+Comments belong to a Telegram channel post. If no match is found, the heart is stored locally and the clip stays out of the Liked feed. The count shown below the heart comes from TikTok. Telegram reactions do not change it.
+
+</details>
+
+<details>
+<summary><strong>What if a clip or feed won’t load?</strong></summary>
+
+Tap the current tab again. Individual posts can be private, deleted or restricted in your region. If an update is required, check the [latest release](https://github.com/larrymandes/PawlyGram-iOS/releases/latest).
+
+If the issue persists, check **Clips Settings → Recommendations → Clips log**. Include your build number, iOS version, iPhone model and steps to reproduce in a [bug report](https://github.com/larrymandes/PawlyGram-iOS/issues/new). Remove personal data, login codes and tokens from screenshots and logs before posting.
+
+</details>
+
+<a id="development"></a>
+## Build and contribute
+
+```sh
+git clone --recurse-submodules https://github.com/larrymandes/PawlyGram-iOS.git
+cd PawlyGram-iOS
+```
+
+Local builds require macOS, Xcode and [your own Telegram API ID](https://core.telegram.org/api/obtaining_api_id). Check [versions.json](versions.json) for toolchain versions. Follow the [upstream iOS guide](README.upstream.md) starting at **Setup Xcode** to configure your project. Keep credentials and signing profiles out of Git.
+
+The [GitHub Actions workflow](.github/workflows/build.yml) checks the Clips sources, builds an arm64 IPA with Bazel and publishes the file with a checksum and build attestation. On a Mac with Xcode selected, run the catalog, ranking and media checks separately with the following command.
+
+```sh
+bash build-system/Make/CheckPawlyGramClips.sh
+```
+
+<details>
+<summary><strong>Source map</strong></summary>
+
+| Area | Source |
+| --- | --- |
+| Chat links and navigation | [OpenUrl](submodules/TelegramUI/Sources/OpenUrl.swift) · [ClipsSession](submodules/TelegramUI/Sources/PawlyGramClipsSession.swift) |
+| Catalog and recommendations | [Documents](submodules/TelegramUI/Sources/PawlyGramClipsDocuments.swift) · [Index](submodules/TelegramUI/Sources/PawlyGramClipsIndex.swift) · [Ranking](submodules/TelegramUI/Sources/PawlyGramClipsRank.swift) · [Topics](submodules/TelegramUI/Sources/PawlyGramClipsRules.swift) |
+| Playback and saving | [Feed](submodules/TelegramUI/Sources/PawlyGramClipsFeed.swift) · [Player](submodules/TelegramUI/Sources/PawlyGramClipsPlayer.swift) · [Photos](submodules/TelegramUI/Sources/PawlyGramClipsGallery.swift) |
+| Interface | [Clips](submodules/TelegramUI/Sources/PawlyGramClipsController.swift) · [Comments](submodules/TelegramUI/Sources/PawlyGramClipsComments.swift) · [Settings](submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift) |
+| Preferences | [Statistics](submodules/TelegramUI/Sources/PawlyGramClipsStatistics.swift) · [Import and export](submodules/TelegramUI/Sources/PawlyGramClipsImport.swift) |
+
+</details>
+
+Open a pull request against `main` and explain what changed and how you tested it. For interface changes, include a screenshot or short recording using sample data.
+
+<a id="license"></a>
+## License
+
+PawlyGram is based on [TelegramMessenger/Telegram-iOS](https://github.com/TelegramMessenger/Telegram-iOS). The source is licensed under the [GNU GPL version 2 or later](https://telegram.org/apps) ([license text](LICENSE)). Third-party libraries retain their own licenses.
+
+PawlyGram is an independent project. Telegram and TikTok do not publish or support this client. Developers should review the [Telegram API terms](https://core.telegram.org/api/terms).
