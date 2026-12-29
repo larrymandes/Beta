@@ -213,6 +213,7 @@ struct PGTopicEntry: Codable {
 
 struct PGDirectory: Decodable {
     let subjects: [PGTopicEntry]?
+    let sponsors: [Int64]?
     struct Part: Decodable {
         let bucket: Int
         let mid: Int32
@@ -301,6 +302,9 @@ struct PGHistory: Codable {
         var seen = false
         // Preserve viewing statistics and learning signals when replay is reset.
         var replayable: Bool?
+        var earlierViews: Int?
+        var earlierFinishes: Int?
+        var earlierSkips: Int?
         var excludedAsSeen: Bool { seen && replayable != true }
         var liked = false
         var commented = false
@@ -314,6 +318,14 @@ struct PGHistory: Codable {
         var totalSlides: Int?
         var seconds: Double?
         mutating func saveSample(_ sample: PGViewing) {
+            if seen && replayable == true {
+                earlierViews = (earlierViews ?? 0) + 1
+                if watched >= 3 { earlierFinishes = (earlierFinishes ?? 0) + 1 }
+                if watched < 0 { earlierSkips = (earlierSkips ?? 0) + 1 }
+                watched = sample.points
+                seconds = nil
+                slides = nil
+            }
             replayable = nil
             seconds = max(seconds ?? 0, sample.seconds)
             if sample.slideCount > 0 {
@@ -519,16 +531,19 @@ final class PGRanker {
         let authorWeight: Double
         let languageMatch: Bool
     }
-    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, includeSeen: Bool = false, minDay: Int = 0) -> [Pick] {
+    func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, minDay: Int = 0) -> [Pick] {
         let model = learn(history, now: now)
         var near = Table()
         for (tag, w) in model.long {
             for parent in tags[tag]?.parents ?? [] { near[parent] = max(near[parent] ?? 0, w) }
         }
+        // Reset reopens everything, but give the last few watches a later slot.
+        let justSeen = Set(history.events.filter { $0.value.replayable == true }
+            .sorted { $0.value.at > $1.value.at }.prefix(10).map { $0.key })
         var pools = Array(repeating: [(Double, Int)](), count: 5)
         for (i, row) in snapshot.rows.enumerated() {
             if Int(row.day) < minDay || reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
-            if let event = history.events[row.tiktokId], event.mark < 0 || (event.excludedAsSeen && !includeSeen) { continue }
+            if let event = history.events[row.tiktokId], event.mark < 0 || event.excludedAsSeen { continue }
             let weights = features[i]
             if !history.hiddenTags.isDisjoint(with: weights.keys) { continue }
             func affinity(_ table: Table) -> Double {
@@ -547,6 +562,7 @@ final class PGRanker {
             let arrival = pow(2.0, -channelAge / 7.0)
             let fresh = row.created == 0 ? 0.0 : pow(2.0, -max(0, age) / 2592000)
             var bias = 0.12 * Double(row.popularity) / 255.0 + Double.random(in: 0..<0.22)
+            if justSeen.contains(row.tiktokId) { bias -= 3 }
             bias += 0.15 * arrival
             if row.language == language { bias += 0.08 }
             bias += 0.17 * tanh((model.authors[row.author] ?? 0) / 5)
@@ -570,12 +586,16 @@ final class PGRanker {
             // Relax only diversity when the initial catalog has too few distinct authors.
             var pick: Int?
             var reason = 0
-            for (source, level) in [(slot,0),(0,0),(4,0),(0,1),(0,2)] {
+            let sounds = Set(trail.suffix(4).map { snapshot.rows[$0].sound })
+            for (source, level) in [(slot,0),(0,0),(4,0),(0,1),(0,2),(0,3),(0,4)] {
                 for (_, i) in pools[source] where !selected.contains(i) {
                     let row = snapshot.rows[i]
                     if level < 2 && row.author > 0 && (last?.author == row.author || (authors[row.author] ?? 0) >= 2) { continue }
+                    if row.sound > 0 {
+                        if level < 3 && sounds.contains(row.sound) { continue }
+                        if level < 4 && last?.sound == row.sound { continue }
+                    }
                     if level == 0 {
-                        if row.sound > 0 && last?.sound == row.sound { continue }
                         if features[i].keys.contains(where: { key in
                             let cap = tags[key]?.kind == "Настроение" || tags[key]?.needs.isEmpty == false ? 2 : 4
                             return (topics[key] ?? 0) >= cap

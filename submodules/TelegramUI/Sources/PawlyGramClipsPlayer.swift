@@ -93,10 +93,20 @@ final class PawlyGramClipsPlayer: UIView {
     private let dots = UIPageControl()
     private var finishScrub: DispatchWorkItem?
     var onPhotoScrub: (() -> Void)?
+    var log: ((String) -> Void)?
     var dotCenterY: CGFloat? {
         didSet { if dotCenterY != oldValue { setNeedsLayout() } }
     }
     private let cache = NSCache<NSURL, UIImage>()
+    // NSCache may evict even a recently displayed image. Keep the active album
+    // separate, sizing decoded thumbnails to the number of pages, not visits.
+    private var album: [URL: UIImage] = [:]
+    private var albumSize: CGSize {
+        let pages = max(1, gallery?.photos.count ?? 1)
+        let bytes = CGFloat(imageBudget <= 8 ? 32 : 64) * 1024 * 1024
+        let factor = min(1, sqrt(bytes / (CGFloat(pages) * 1280 * 1920 * 4)))
+        return CGSize(width: ceil(1280 * factor), height: ceil(1920 * factor))
+    }
     private var requests: [URL: (task: URLSessionDataTask, token: UUID)] = [:]
     private var gallery: PawlyGramClip?
     private var slide = 0
@@ -180,15 +190,17 @@ final class PawlyGramClipsPlayer: UIView {
     private var stall: DispatchWorkItem?
     private var paused = false
     var visibleSlide: Int { slide }
+    var fillPortrait = false { didSet { if oldValue != fillPortrait { setNeedsLayout() } } }
     var fitInsets: UIEdgeInsets? {
         didSet { if oldValue != fitInsets { setNeedsLayout() } }
     }
     private func positionVideo(_ layer: AVPlayerLayer?) {
         guard let layer, let active, active.surface === layer else { return }
-        layer.videoGravity = fitInsets == nil ? .resizeAspectFill : .resizeAspect
         if let size = active.av.currentItem?.presentationSize, size.width.isFinite, size.height.isFinite,
            size.width > 0, size.height > 0 { active.videoSize = size }
-        guard let fitInsets, active.videoSize.width > 0 else {
+        let fill = fillPortrait && PGVideoLayout.canFill(active.videoSize, in: bounds)
+        layer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
+        guard !fill, let fitInsets, active.videoSize.width > 0 else {
             layer.frame = bounds
             return
         }
@@ -410,6 +422,12 @@ final class PawlyGramClipsPlayer: UIView {
     func setCurrent(_ current: Bool) {
         guard isCurrentRole != current else { return }
         isCurrentRole = current
+        if current {
+            for (slot, url) in slotURLs { album[url] = photoViews[slot].image }
+            ensurePhotoSlots()
+        } else {
+            album.removeAll()
+        }
         dots.isUserInteractionEnabled = current && hasSlides
         syncMotion()
         if current {
@@ -443,6 +461,10 @@ final class PawlyGramClipsPlayer: UIView {
         finishScrub?.cancel()
         finishScrub = nil
         slide = 0
+        if let gallery {
+            for url in gallery.photos { requests.removeValue(forKey: url)?.task.cancel() }
+        }
+        album.removeAll()
         gallery = nil
         syncMotion()
         photoOffset = 0
@@ -516,6 +538,7 @@ final class PawlyGramClipsPlayer: UIView {
 
     private func assignPhoto(_ photo: UIImage?, for url: URL) {
         guard let gallery, gallery.photos.contains(url) else { return }
+        if isCurrentRole, let photo { album[url] = photo }
         var matching = false
         for (slot, slotURL) in slotURLs where slotURL == url {
             photoViews[slot].image = photo
@@ -535,19 +558,34 @@ final class PawlyGramClipsPlayer: UIView {
     }
 
     private func fetch(_ url: URL, session: URLSession) {
-        if let photo = cache.object(forKey: url as NSURL) {
+        if let photo = album[url] ?? cache.object(forKey: url as NSURL) {
             assignPhoto(photo, for: url)
             return
         }
         guard requests[url] == nil else { return }
+        // Bound in-flight decodes on a fast pass over a large album. Only
+        // discard an unfinished, off-screen request. Pinned images stay put.
+        if requests.count >= 5, let gallery, gallery.photos.contains(url) {
+            let near = gallery.photos[max(0, slide - 1)...min(gallery.photos.count - 1, slide + 1)]
+            if let stale = requests.keys.first(where: { !near.contains($0) }) {
+                requests.removeValue(forKey: stale)?.task.cancel()
+            }
+        }
+        let size = gallery?.photos.contains(url) == true ? albumSize : CGSize(width: 1280, height: 1920)
+        let started = CACurrentMediaTime()
         let token = UUID()
-        let task = session.dataTask(with: URLRequest(url: url, timeoutInterval: 15)) { [weak self] data, _, error in
+        let task = session.dataTask(with: URLRequest(url: url, timeoutInterval: 15)) { [weak self] data, response, error in
             if (error as? URLError)?.code == .cancelled { return }
-            let photo = data.flatMap { $0.count <= 20000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 1280, height: 1920))
+            let photo = data.flatMap { $0.count <= 20000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: size)
             DispatchQueue.main.async {
                 guard let self, self.requests[url]?.token == token else { return }
                 self.requests[url] = nil
                 if let photo { self.cache.setObject(photo, forKey: url as NSURL, cost: Int(photo.size.width * photo.size.height * 4)) }
+                let elapsed = Int((CACurrentMediaTime() - started) * 1000)
+                if photo == nil || elapsed > 1800 {
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    self.log?("Карусель · HTTP \(status) · \(elapsed) мс · фото \(photo != nil) · код \((error as NSError?)?.code ?? 0)")
+                }
                 if photo == nil {
                     for (slot, slotURL) in self.slotURLs where slotURL == url {
                         self.slotURLs.removeValue(forKey: slot)
@@ -576,7 +614,8 @@ final class PawlyGramClipsPlayer: UIView {
                 slotURLs[slot] = url
                 photoViews[slot].image = nil
             }
-            if let cached = cache.object(forKey: url as NSURL) {
+            if let cached = album[url] ?? cache.object(forKey: url as NSURL) {
+                if isCurrentRole { album[url] = cached }
                 photoViews[slot].image = cached
             } else if let session {
                 fetch(url, session: session)
@@ -849,16 +888,14 @@ final class PawlyGramClipsPlayer: UIView {
         state.text = nil
         badge.isHidden = !paused
         if scrubbing {
-            let nearby = Set(gallery.photos[max(0, slide - 1)...min(gallery.photos.count - 1, slide + 1)])
-            for url in requests.keys.filter({ !nearby.contains($0) }) {
-                requests.removeValue(forKey: url)?.task.cancel()
-            }
+            // Let already requested pages finish so a scrub back never restarts them.
             // Don't create an AVPlayer or decode two extra images for each
             // intermediate dot when moving quickly through a large album.
             let settle = DispatchWorkItem { [weak self] in
                 guard let self, self.slide == target else { return }
                 self.finishScrub = nil
                 self.ensurePhotoSlots()
+                self.log?("Карусель · в памяти \(self.album.count) из \(self.gallery?.photos.count ?? 0) · запросов \(self.requests.count)")
                 self.syncMotion()
             }
             finishScrub = settle
@@ -946,6 +983,10 @@ final class PawlyGramClipsPlayer: UIView {
 
     private func fail() {
         guard !failed else { return }
+        if isCurrentRole {
+            let code = (active?.av.currentItem?.error as NSError?)?.code ?? (active?.av.error as NSError?)?.code ?? 0
+            log?("Плеер · сбой · код \(code) · кадр \(hasFrame) · фото в памяти \(album.count)")
+        }
         failed = true
         movingSlide?.av.pause()
         reportAudio(false)

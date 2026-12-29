@@ -3,6 +3,7 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import TelegramCore
+import SettingsUI
 import AvatarNode
 import AccountContext
 import SwiftSignalKit
@@ -144,6 +145,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
     let titleExpandedVerifiedIconView: ComponentHostView<Empty>
     var titleExpandedVerifiedIconSize: CGSize?
     
+    private let supporter = PawlyGramSupportBadge(frame: .zero)
+    private let expandedSupporter = PawlyGramSupportBadge(frame: .zero)
     let titleStatusIconView: ComponentHostView<Empty>
     var statusIconSize: CGSize?
     let titleExpandedStatusIconView: ComponentHostView<Empty>
@@ -331,6 +334,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         
         self.titleExpandedStatusIconView = ComponentHostView<Empty>()
         self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.titleExpandedStatusIconView)
+        self.titleNode.stateNode(forKey: TitleNodeStateRegular)?.view.addSubview(self.supporter)
+        self.titleNode.stateNode(forKey: TitleNodeStateExpanded)?.view.addSubview(self.expandedSupporter)
         
         self.subtitleNodeContainer = ASDisplayNode()
         self.subtitleNodeRawContainer = ASDisplayNode()
@@ -1439,11 +1444,16 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         let textSideInset: CGFloat = 36.0
         let expandedAvatarHeight: CGFloat = expandedAvatarListSize.height
         
+        let supportRU = presentationData.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
+        let isSupporter = self.supporter.configure(peer?.id, russian: supportRU)
+        self.expandedSupporter.configure(peer?.id, russian: supportRU)
         var titleConstrainedSize = CGSize(width: width - stripLeft - stripRight - textSideInset * 2.0 - (isPremium || isVerified || isFake ? 20.0 : 0.0), height: .greatestFiniteMagnitude)
         if self.navigationRowRightButtonCount > 1 {
             titleConstrainedSize.width -= 60.0
         }
         
+        if isSupporter { titleConstrainedSize.width = max(1, titleConstrainedSize.width - 30) }
+
         // VoiceOver reads the badge drawn beside the name, as a chat list row does (ChatListItem).
         var titleAccessibilityText = titleStringText
         switch credibilityIcon {
@@ -1779,6 +1789,12 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             }
         }
         
+        if isSupporter {
+            titleHorizontalOffset -= 14
+            transition.updateFrame(view: self.supporter, frame: CGRect(x: nextIconX + 4, y: floor((titleSize.height - 24) / 2), width: 24, height: 24))
+            transition.updateFrame(view: self.expandedSupporter, frame: CGRect(x: nextExpandedIconX + 4, y: floor((titleExpandedSize.height - 24) / 2), width: 24, height: 24))
+        }
+
         var titleFrame: CGRect
         var subtitleFrame: CGRect
         let usernameFrame: CGRect
@@ -2938,6 +2954,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         }
         
         if !(self.state?.isEditing ?? false) {
+            let supporter = self.isAvatarExpanded ? self.expandedSupporter : self.supporter
+            if !supporter.isHidden, supporter.point(inside: self.view.convert(point, to: supporter), with: event) {
+                return supporter
+            }
             switch self.currentCredibilityIcon {
             case .premium:
                 let iconFrame = self.titleCredibilityIconView.convert(self.titleCredibilityIconView.bounds, to: self.view)

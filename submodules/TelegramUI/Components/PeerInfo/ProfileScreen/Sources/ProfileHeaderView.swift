@@ -3,6 +3,7 @@ import UIKit
 import Display
 import ComponentFlow
 import TelegramCore
+import SettingsUI
 import TelegramPresentationData
 import AccountContext
 import AvatarComponent
@@ -154,6 +155,7 @@ final class ProfileHeaderView: UIView {
     private var nameLabels: [ProfileTintText] = []
     private var nameMasks: [CAGradientLayer] = []
     private let badge = ComponentView<Empty>()
+    private let supporter = PawlyGramSupportBadge(frame: .zero)
     /// The name's emoji status, else its badge (the Premium star): Settings' Set Emoji Status row and link open the status
     /// picker there (today's anchor: the credibility icon, the status when one is set).
     var badgeView: UIView? {
@@ -240,7 +242,7 @@ final class ProfileHeaderView: UIView {
 
     /// The views beside the name and the status that move with them (the badge, the level).
     var nameFollowers: [UIView] {
-        return [self.verificationMark.view, self.statusMark.view, self.badge.view].compactMap { view in
+        return [self.verificationMark.view, self.statusMark.view, self.badge.view, self.supporter as UIView?].compactMap { view in
             guard let view, !view.isHidden else {
                 return nil
             }
@@ -563,7 +565,9 @@ final class ProfileHeaderView: UIView {
         }
 
         let badgeSize = ProfileHeaderView.badgeSize(snapshot.badge)
-        let rooms = ProfileHeaderView.markRooms(snapshot)
+        var rooms = ProfileHeaderView.markRooms(snapshot)
+        let isSupporter = self.supporter.configure(peer?.id, russian: strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+        if isSupporter { rooms.right += 28 }
         var firstLineMinX: CGFloat = 0.0
         var firstLineCenterY: CGFloat = layout.nameCenterY
         let windowMinX = bandMinX + (bandWidth - layout.nameMaxWidth) / 2.0
@@ -755,6 +759,16 @@ final class ProfileHeaderView: UIView {
             }
         } else {
             self.badge.view?.isHidden = true
+        }
+
+        if isSupporter {
+            if self.supporter.superview == nil { self.addSubview(self.supporter) }
+            self.supporter.transform = .identity
+            self.supporter.alpha = 1
+            let x = credibilityMinX + (badgeSize > 0 ? badgeSize + 4 : 0)
+            let frame = CGRect(x: x, y: lastLineCenterY - 12, width: 24, height: 24)
+            transition.setFrame(view: self.supporter, frame: frame)
+            self.rest.markCenters[ObjectIdentifier(self.supporter)] = CGPoint(x: frame.midX, y: frame.midY)
         }
 
         // Status, shifted right of the band centre when a level badge sits left of it (and left when "when?" follows it).
@@ -1032,7 +1046,7 @@ final class ProfileHeaderView: UIView {
         writer.center(self.titleLineLabel, CGPoint(x: rest.bandMidX + titles.titleShift - titles.nameCenter.x + nameSize.width / 2.0, y: nameSize.height / 2.0))
         writer.transform(self.titleLineLabel, CGAffineTransform(scaleX: titles.titleLineScale, y: titles.titleLineScale))
         writer.alpha(self.titleLineLabel, titles.titleLineAlpha)
-        for view in [self.verificationMark.view, self.statusMark.view, self.badge.view] {
+        for view in [self.verificationMark.view, self.statusMark.view, self.badge.view, self.supporter as UIView?] {
             guard let view, let markRest = rest.markCenters[ObjectIdentifier(view)] else {
                 continue
             }

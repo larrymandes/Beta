@@ -23,6 +23,18 @@ struct PawlyGramClipOrder {
         return displayed.filter { available.contains($0) } + ranked.filter { !visible.contains($0) }
     }
 
+    // The CDN can supply music IDs missing from an older catalog. Only
+    // reorder unseen candidates and never discard a clip for lacking audio.
+    static func spaceSounds(_ clips: inout [PawlyGramClip], fixed: Int) {
+        let start = min(clips.count, max(1, fixed))
+        for i in start..<clips.count {
+            guard let sound = clips[i].musicId, clips[i - 1].musicId == sound else { continue }
+            if let j = ((i + 1)..<clips.count).first(where: { clips[$0].musicId != sound }) {
+                clips.swapAt(i, j)
+            }
+        }
+    }
+
     func ids(shuffle: Bool, likedOnly: Bool) -> [Int32] {
         return shuffle && !likedOnly ? shuffled : recent
     }
@@ -164,6 +176,8 @@ struct PawlyGramClip {
     let id: String
     let handle: String
     let author: String
+    let verified: Bool
+    let musicId: String?
     let caption: String
     let cover: URL?
     let avatar: URL?
@@ -293,6 +307,10 @@ struct PawlyGramClip {
         }
         self.id = id
         self.handle = handle
+        self.verified = account["verified"] as? Bool == true
+        let music = post["music"] as? [String: Any]
+        let sound = music?["id"] as? String ?? (music?["id"] as? NSNumber)?.stringValue
+        self.musicId = sound.flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
         self.author = account["nickname"] as? String ?? handle
         self.caption = post["desc"] as? String ?? ""
         if let string = account["avatarThumb"] as? String, let url = URL(string: string),
@@ -406,6 +424,15 @@ struct PGChatWindow {
 }
 
 enum PGVideoLayout {
+    static func canFill(_ source: CGSize, in bounds: CGRect) -> Bool {
+        guard source.height > 0, bounds.width > 0, bounds.height > bounds.width else { return false }
+        let aspect = source.width / source.height
+        // A 9:16 clip on a modern iPhone loses about 18% of the width.
+        // Never apply that zoom to wide clips, screen recordings or tablets.
+        let coverage = bounds.width / bounds.height / aspect
+        return abs(aspect - 9.0 / 16.0) <= 0.035 && min(coverage, 1 / coverage) >= 0.76
+    }
+
     // Limit automatic cropping to 3% of one axis. A phone recording should
     // use the actual display, including the area behind the status bar.
     static func smart(_ source: CGSize, in bounds: CGRect, top: CGFloat, footer: CGFloat) -> CGRect {

@@ -37,11 +37,92 @@ struct PGReviewCard {
     }
 }
 
+// Reuse a verified account for the process lifetime, including another Clips controller.
+// A sponsor badge is public and deliberately has no bearing on permissions.
+final class PGEditorSession {
+    private let bot = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(9011045578))
+    private let probe = MetaDisposable()
+    private let request = MetaDisposable()
+    private var active: String?
+    private static var accounts = Set<EnginePeer.Id>()
+    private var lastProbe: Date = .distantPast
+    private(set) var admin = false
+    var log: ((String) -> Void)?
+    deinit { probe.dispose(); request.dispose() }
+
+    func remember(_ card: PGReviewCard, account: EnginePeer.Id) {
+        guard card.source.id.peerId == bot else { return }
+        Self.accounts.insert(account)
+        admin = true
+    }
+    func detect(_ context: AccountContext, changed: @escaping () -> Void) {
+        guard !admin else { return }
+        let account = context.account.peerId
+        if Self.accounts.contains(account) {
+            admin = true
+            changed()
+            return
+        }
+        guard Date().timeIntervalSince(lastProbe) > 3 else { return }
+        lastProbe = Date()
+        probe.set((context.engine.data.get(TelegramEngine.EngineData.Item.Messages.ChatListIndex(id: bot))
+        |> take(1) |> deliverOnMainQueue).start(next: { [weak self] index in
+            guard let self, index != nil else { return }
+            self.probe.set((context.engine.messages.clipHistory(peer: self.bot) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] recent in
+                guard let self else { return }
+                if recent.contains(where: { self.authentic($0) && (PGReviewCard($0) != nil ||
+                    ($0.text.hasPrefix("Публикация — ") && $0.text.contains("\nИндекс ")) ||
+                    $0.text.hasPrefix("PawlyGram · редактор\n") || $0.text == "Заявок на проверку больше нет.") }) {
+                    Self.accounts.insert(account)
+                    self.admin = true
+                    changed()
+                }
+            }))
+        }))
+    }
+    private func authentic(_ message: EngineMessage) -> Bool {
+        message.id.peerId == bot && message.author?.id == bot && message.forwardInfo == nil && message.id.namespace == Namespaces.Message.Cloud
+    }
+    func send(_ body: String, reply: EngineMessage.Id?, context: AccountContext, completion: @escaping (String?) -> Void) {
+        guard admin, Self.accounts.contains(context.account.peerId), active == nil else { completion(nil); return }
+        let nonce = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
+        active = nonce
+        let finish: (String?) -> Void = { [weak self] value in
+            guard let self, self.active == nonce else { return }
+            self.active = nil
+            self.request.set(nil)
+            self.log?(value == nil ? "Модерация · нет ответа" : value == "error" ? "Модерация · команда отклонена" : "Модерация · получено подтверждение")
+            completion(value)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 22) { finish(nil) }
+        let signal = context.engine.messages.sendClipEditorCommand(to: bot, reply: reply, text: "/pg \(nonce) \(body)")
+        request.set((signal |> deliverOnMainQueue).start(next: { [weak self] status in
+            guard let self, self.active == nonce, case .done = status else { return }
+            self.poll(context, nonce: nonce, attempt: 0, finish: finish)
+        }, error: { _ in finish(nil) }))
+    }
+    private func poll(_ context: AccountContext, nonce: String, attempt: Int, finish: @escaping (String?) -> Void) {
+        let delay = [0.45, 0.8, 1.4, 2.0, 3.0, 4.0][attempt]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.active == nonce else { return }
+            self.request.set((context.engine.messages.clipHistory(peer: self.bot) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] recent in
+                guard let self, self.active == nonce else { return }
+                let prefix = "PGOK:\(nonce):"
+                if let receipt = recent.first(where: { self.authentic($0) && $0.text.hasPrefix(prefix) }) {
+                    finish(String(receipt.text.dropFirst(prefix.count)))
+                } else if attempt < 5 {
+                    self.poll(context, nonce: nonce, attempt: attempt + 1, finish: finish)
+                } else { finish(nil) }
+            }))
+        }
+    }
+}
+
 final class PGReviewBar: PGReviewControls {
     private var ru = false
     private var edits = [EngineMessage.Id: [UInt16]]()
     private var handled = Set<EngineMessage.Id>()
-    private let callback = MetaDisposable()
+    let editor = PGEditorSession()
     private let nextCard = MetaDisposable()
     private var waiting: EngineMessage.Id?
     private var card: PGReviewCard?
@@ -56,7 +137,7 @@ final class PGReviewBar: PGReviewControls {
         onDecision = { [weak self] decision in self?.send(decision) }
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { callback.dispose(); nextCard.dispose() }
+    deinit { nextCard.dispose() }
     private func labels(_ card: PGReviewCard) -> [UInt16] {
         let names = PGTopics.shared?.names ?? [:]
         return Array((edits[card.source.id] ?? card.suggested).filter { names[$0] != nil }.prefix(8))
@@ -66,6 +147,7 @@ final class PGReviewBar: PGReviewControls {
         ru = russian
         guard let card, !hidden else { isHidden = true; return }
         isHidden = false
+        if let context { editor.remember(card, account: context.account.peerId) }
         let selected = labels(card)
         var topic = selected.first.flatMap { PGTopics.shared?.names[$0] } ?? (ru ? "Выбрать темы" : "Select topics")
         if selected.count > 1 { topic += " +\(selected.count - 1)" }
@@ -83,22 +165,19 @@ final class PGReviewBar: PGReviewControls {
         guard let card, let context, waiting == nil else { return }
         let selected = action == .approve ? labels(card) : []
         if action == .approve, selected.isEmpty { selectTopics(); return }
-        let raw = "pg:\(action.rawValue):\(card.number):\(card.version):" + selected.map { String($0) }.joined(separator: ",")
-        guard raw.utf8.count <= 64 else { notice?(ru ? "Выберите меньше тем" : "Select fewer topics"); return }
+        let labelsText = selected.isEmpty ? "-" : selected.map { String($0) }.joined(separator: ",")
         waiting = card.source.id
         update(card, russian: ru, hidden: false)
-        let request = context.engine.messages.requestMessageActionCallback(messageId: card.source.id, isGame: false, password: nil, data: EngineMemoryBuffer(data: Data(raw.utf8)))
-        callback.set((request |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in
+        editor.send("\(action.rawValue) \(card.number) \(card.version) \(labelsText)", reply: card.source.id, context: context) { [weak self] result in
             guard let self else { return }
-            guard case let .toast(text) = result, text.hasPrefix("PGOK:\(card.number):"),
-                  let number = Int(text.split(separator: ":").last ?? "") else {
-                if case let .alert(text) = result { self.failed(text) } else { self.failed(nil) }
+            guard let result, let number = Int(result), number >= 0 else {
+                self.failed(result == "error" ? (self.ru ? "Карточка устарела или изменились темы. Откройте /review" : "Check the latest card in /review") : nil)
                 return
             }
             if action != .skip { self.handled.insert(card.source.id) }
             guard number > 0 else { self.complete(card, nil); return }
             self.find(number, after: card, attempt: 0)
-        }, error: { [weak self] _ in self?.failed(nil) }))
+        }
     }
     private func failed(_ text: String?) {
         waiting = nil

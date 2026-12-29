@@ -23,9 +23,12 @@ struct PGStatistics {
 
         mutating func add(_ event: PGHistory.Event, photo: Bool) {
             if event.seen {
-                seen += 1
-                if photo { photos += 1 }
-                if (event.totalSlides ?? 0) > 1 { albums += 1 }
+                let views = 1 + (event.earlierViews ?? 0)
+                seen += views
+                if photo { photos += views }
+                if (event.totalSlides ?? 0) > 1 { albums += views }
+                skipped += event.earlierSkips ?? 0
+                finished += event.earlierFinishes ?? 0
                 if event.watched < 0 { skipped += 1 }
                 if event.watched >= 3 { finished += 1 }
             }
