@@ -9,8 +9,74 @@ xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(
     "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
+badge=submodules/Display/Source/PawlyGramSupportBadge.swift
+settings=submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift
+art=submodules/TelegramUI/Resources/Animations
+test -s "$art/PawlyGramSupporter.png"
+test -s "$art/PawlyGramSupporterFrames.png"
+xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    "$badge" "$src/PawlyGramClipsHidden.swift"
+xcrun swiftc -frontend -parse \
+    submodules/ChatListUI/Sources/Node/ChatListItem.swift \
+    submodules/TelegramUI/Components/Chat/ChatMessageForwardInfoNode/Sources/ChatMessageForwardInfoNode.swift \
+    submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift \
+    submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift \
+    submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift \
+    submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift \
+    submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" > "$work/main.swift"
+# Exercise the real serializers and registry in a disposable preferences suite.
 cat >> "$work/main.swift" <<'SWIFT'
+
+public struct AccountContext {
+    struct Account { let id: Int }
+    let account: Account
+}
+let pgSuite = "PawlyGram.tests." + UUID().uuidString
+let pgDefaults = UserDefaults(suiteName: pgSuite)!
+defer { pgDefaults.removePersistentDomain(forName: pgSuite) }
+SWIFT
+sed -n '/^public struct PawlyGramClipsSettings:/,/^private struct ClipsSettingsActions {/p' "$settings" \
+    | sed '/^private struct ClipsSettingsActions {/d;s/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
+sed -n '/^public enum PawlyGramSupporters {/,/^}/p' "$badge" \
+    | sed 's/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
+cat >> "$work/main.swift" <<'SWIFT'
+let pgPrimary = AccountContext(account: .init(id: 1))
+let pgOther = AccountContext(account: .init(id: 2))
+let pgInitial = PawlyGramClipsSettings(context: pgPrimary)
+precondition(!pgInitial.fitVideo && pgInitial.preferHD && pgInitial.recommendations && !pgInitial.shuffle)
+var pgChanged = pgInitial
+pgChanged.fitVideo = true
+pgChanged.shuffle = true
+pgChanged.recommendations = false
+pgChanged.excludedChats = ["123": "Example"]
+pgChanged.save(context: pgPrimary)
+precondition(PawlyGramClipsSettings(context: pgPrimary) == pgChanged)
+precondition(PawlyGramClipsSettings(context: pgOther) == pgInitial)
+pgChanged.save(context: pgOther)
+PawlyGramClipsSettings().save(context: pgPrimary)
+precondition(PawlyGramClipsSettings(context: pgPrimary) == pgInitial)
+precondition(PawlyGramClipsSettings(context: pgOther) == pgChanged)
+PawlyGramSupporters.install([42, 42], revision: 81)
+PawlyGramSupporters.install([8], revision: 80)
+PawlyGramSupporters.install([-1], revision: 82)
+precondition(PawlyGramSupporters.contains(42) && !PawlyGramSupporters.contains(8))
+PawlyGramSupporters.install([], revision: 83)
+precondition(!PawlyGramSupporters.contains(42))
+
+var pgExcluded = PGHistory()
+pgExcluded.setHiddenCreators([7: "first", 8: "second"], hidden: true)
+pgExcluded.setHiddenTopics([3, 5], hidden: true)
+pgExcluded.setHiddenCreators([7: "first"], hidden: false)
+pgExcluded.setHiddenTopics([3], hidden: false)
+let pgExclusions = try JSONDecoder().decode(PGHistory.self, from: JSONEncoder().encode(pgExcluded))
+precondition(pgExclusions.hiddenAuthors == [8] && pgExclusions.authorNames == [8: "second"])
+precondition(pgExclusions.hiddenTags == [5])
+pgExcluded.setHiddenTopics(pgExclusions.hiddenTags, hidden: false)
+pgExcluded.setHiddenCreators(pgExclusions.authorNames, hidden: false)
+precondition(pgExcluded.hiddenTags.isEmpty && pgExcluded.hiddenAuthors.isEmpty && pgExcluded.authorNames.isEmpty)
+print("PawlyGram settings, account separation, supporter revisions and exception lists passed")
+
 
 let pgData = Data(base64Encoded: "UEdDMgIAOABlAAAAAAAAAEnSx14BAAAAEAAAAN0AAAC2cYGws/ynOYDzCiZoKYqFEUlT4nMhquTYRxXDGl+7eFt7ImlkIjoxLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMxIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn0seyJpZCI6Miwia2luZCI6IlRoZW1lIiwibmFtZSI6IlRvcGljMiIsIm5lZWRzIjpbXSwicGFyZW50cyI6WzFdLCJ0aWVyIjoyfSx7ImlkIjozLCJraW5kIjoiVGhlbWUiLCJuYW1lIjoiVG9waWMzIiwibmVlZHMiOltdLCJwYXJlbnRzIjpbXSwidGllciI6Mn1dAQAAAAEAWqxSz05lAgAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoCAAAAAgBarFLPTmUDAAAAAAAAAAIAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgMAAAADAFqsUs9OZQQAAAAAAAAAAwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBAAAAAQAWqxSz05lBQAAAAAAAAAEAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoFAAAABQBarFLPTmUGAAAAAAAAAAUAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgYAAAAGAFqsUs9OZQcAAAAAAAAABgAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKBwAAAAcAWqxSz05lAQAAAAAAAAAHAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoIAAAACABarFLPTmUCAAAAAAAAAAgAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgkAAAAJAFqsUs9OZQMAAAAAAAAACQAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKCgAAAAoAWqxSz05lBAAAAAAAAAAKAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoLAAAACwBarFLPTmUFAAAAAAAAAAsAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4SgwAAAAMAFqsUs9OZQYAAAAAAAAADAAAAAAAAAADAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKDQAAAA0AWqxSz05lBwAAAAAAAAANAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEoOAAAADgBarFLPTmUBAAAAAAAAAA4AAAAAAAAAAwAAAAAAAAAAAAAAAAAAAA8AgIfsZTUBAAI4Sg8AAAAPAFqsUs9OZQIAAAAAAAAADwAAAAAAAAACAAAAAAAAAAAAAAAAAAAADwCAh+xlNQEAAjhKEAAAABAAWqxSz05lAwAAAAAAAAAQAAAAAAAAAAMAAAAAAAAAAAAAAAAAAAAPAICH7GU1AQACOEo=")!
 let pgSnapshot = try PGSnapshot.read(pgData, source: PGChannels.source, newerThan: 100)

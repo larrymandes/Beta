@@ -1643,6 +1643,8 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
     var avatarLiveBadge: (outline: UIImageView, foreground: UIImageView)?
     let pinnedIconNode: ASImageNode
     var secretIconNode: ASImageNode?
+    private var supporter: PawlyGramSupportBadge?
+    private var supporterCandidate: Int64?
     var verifiedIconView: ComponentHostView<Empty>?
     var verifiedIconComponent: EmojiStatusComponent?
     var credibilityIconView: ComponentHostView<Empty>?
@@ -2034,6 +2036,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         self.mainContentContainerNode.addSubnode(self.hiddenPeerIconNode)
         self.mainContentContainerNode.addSubnode(self.mutedIconNode)
         
+        NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         self.peerPresenceManager = PeerPresenceStatusManager(update: { [weak self] in
             if let strongSelf = self, let layoutParams = strongSelf.layoutParams {
                 let (_, apply) = strongSelf.asyncLayout()(layoutParams.0, layoutParams.6, layoutParams.1, layoutParams.2, layoutParams.3, layoutParams.4, layoutParams.5)
@@ -2410,6 +2413,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
         self.contextContainer.isGestureEnabled = enablePreview && !item.editing
     }
     
+    @objc private func supportersChanged() {
+        guard let id = self.supporterCandidate, let params = self.layoutParams,
+              PawlyGramSupporters.contains(id) != (self.supporter != nil) else { return }
+        let (_, apply) = self.asyncLayout()(params.0, params.6, params.1, params.2, params.3, params.4, params.5)
+        apply(false, false)
+    }
+
     override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
         let layout = self.asyncLayout()
         let (first, last, firstWithHeader, nextIsPinned, nextHasActiveRevealControls) = ChatListItem.mergeType(item: item as! ChatListItem, neighbors: neighbors)
@@ -3895,6 +3905,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 statusWidth += dateIconImage.size.width + 4.0
             }
             
+            var supporterCandidate: Int64?
             var titleIconsWidth: CGFloat = 0.0
             if let currentHiddenIconImage = currentHiddenIconImage {
                 if titleIconsWidth.isZero {
@@ -3940,6 +3951,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         }
                         
                         if let peer = iconPeer {
+                            if peer.id.namespace == Namespaces.Peer.CloudUser, peerData.customMessageListData == nil, peer.id != item.context.account.peerId {
+                                supporterCandidate = peer.id.id._internalGetInt64Value()
+                            }
                             if case let .peer(peerData) = item.content, peerData.customMessageListData != nil {
                                 currentCredibilityIconContent = nil
                             } else if case .savedMessagesChats = item.chatListLocation, peer.id == item.context.account.peerId {
@@ -3968,12 +3982,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         break
                     }
                 } else if case let .chat(itemPeer) = contentPeer, let peer = itemPeer.chatOrMonoforumMainPeer {
+                    if peer.id.namespace == Namespaces.Peer.CloudUser, case let .peer(peerData) = item.content, peerData.customMessageListData?.hidePeerStatus != true {
+                        supporterCandidate = peer.id.id._internalGetInt64Value()
+                    }
                     if peer.isSubscription {
                         isSubscription = true
                     }
                     if case let .peer(peerData) = item.content, peerData.customMessageListData?.hidePeerStatus == true {
                         currentCredibilityIconContent = nil
                     } else if case let .savedMessagesChats(peerId) = item.chatListLocation, peer.id == peerId {
+                        supporterCandidate = nil
                         currentCredibilityIconContent = nil
                     } else if case let .peer(peerData) = item.content, peerData.isSpam {
                         currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Chat_SpamBadge.uppercased())
@@ -4000,6 +4018,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             }
             if case let .peer(peerData) = item.content, peerData.isSideListAllThreadsItem {
                 // "All Messages" is not the peer's own title: no status or verification marks.
+                supporterCandidate = nil
                 currentCredibilityIconContent = nil
                 currentVerifiedIconContent = nil
                 currentStatusIconContent = nil
@@ -4008,6 +4027,10 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                 titleIconsWidth += currentSecretIconImage.size.width + 2.0
             }
             
+            let supporterId = supporterCandidate.flatMap { PawlyGramSupporters.contains($0) ? $0 : nil }
+            if supporterId != nil {
+                titleIconsWidth += 24.0
+            }
             var titleLeftOffset: CGFloat = 0.0
             if let currentVerifiedIconContent {
                 if case .animation = currentVerifiedIconContent {
@@ -5832,6 +5855,22 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                         verifiedIconView.removeFromSuperview()
                     }
                     
+                    strongSelf.supporterCandidate = supporterCandidate
+                    if let supporterId, PawlyGramSupporters.contains(supporterId) {
+                        let badge = strongSelf.supporter ?? PawlyGramSupportBadge(frame: .zero)
+                        if badge.superview == nil {
+                            strongSelf.supporter = badge
+                            strongSelf.mainContentContainerNode.view.addSubview(badge)
+                        }
+                        badge.configureUser(supporterId, russian: item.presentationData.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+                        let y = floorToScreenPixels(titleFrame.maxY - lastLineRect.height * 0.5 - 9.0) - UIScreenPixel
+                        transition.updateFrame(view: badge, frame: CGRect(x: nextTitleIconOrigin, y: y, width: 18.0, height: 18.0))
+                        nextTitleIconOrigin += 24.0
+                    } else if let badge = strongSelf.supporter {
+                        strongSelf.supporter = nil
+                        badge.removeFromSuperview()
+                    }
+
                     if let currentHiddenIconImage = currentHiddenIconImage {
                         strongSelf.hiddenPeerIconNode.image = currentHiddenIconImage
                         strongSelf.hiddenPeerIconNode.isHidden = false
@@ -6460,6 +6499,9 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
             return nil
         }
         
+        if let badge = self.supporter, !item.editing, !badge.isHidden, badge.bounds.contains(self.view.convert(point, to: badge)) {
+            return badge
+        }
         if let compoundTextButtonNode = self.compoundTextButtonNode, let compoundHighlightingNode = self.compoundHighlightingNode, compoundHighlightingNode.alpha != 0.0 {
             let localPoint = self.view.convert(point, to: compoundHighlightingNode.view)
             var matches = false

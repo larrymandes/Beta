@@ -296,6 +296,8 @@ final class PawlyGramClipsFeed {
 
     func warmStartup(_ preferences: PawlyGramClipsSettings) {
         videoCache.configure(megabytes: preferences.videoCacheMB)
+        // The small verified directory also carries the public supporter list.
+        checkControl()
         guard preferences.preload, preferences.startupPreload, preferences.videoCacheMB > 0 else { return }
         warmingStartup = true
         shuffle = preferences.shuffle

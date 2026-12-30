@@ -27,7 +27,7 @@ public struct PawlyGramClipsSettings: Equatable {
     public var includeSeen = false
     public var scrub = false
     public var preferHD = true
-    public var fitVideo = true
+    public var fitVideo = false
     public var doubleTap = true
     public var haptics = true
     public var startMuted = false
@@ -48,6 +48,8 @@ public struct PawlyGramClipsSettings: Equatable {
     private static func key(_ context: AccountContext) -> String {
         return "PawlyGram.Clips.preferences." + String(describing: context.account.id)
     }
+
+    fileprivate init() {}
 
     public init(context: AccountContext) {
         let saved = UserDefaults.standard.dictionary(forKey: Self.key(context)) ?? [:]
@@ -205,7 +207,9 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "bots": return PresentationResourcesSettings.bot
         case "chatSequence": return PresentationResourcesSettings.links
         case "fitVideo": return PresentationResourcesSettings.videosBlue
-        case "exclude", "rank.hidden": return PresentationResourcesSettings.block
+        case "exclude": return PresentationResourcesSettings.block
+        case "rank.hidden": return tile("person.fill.xmark", .systemRed)
+        case "rank.hiddenTopics": return tile("number", .systemIndigo)
         case "transfer": return tile("arrow.left.arrow.right", .systemIndigo)
         case "rank.stats": return PresentationResourcesSettings.stats
         case "rank.reposts": return PresentationResourcesSettings.stories
@@ -232,6 +236,10 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             let choose = (arguments as! ClipsSettingsActions).choose
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon(command), title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
         case let .action(title, key, command):
+            if command == "settings.reset" {
+                let choose = (arguments as! ClipsSettingsActions).choose
+                return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: .destructive, alignment: .center, sectionId: section, style: .blocks, action: { choose(command) })
+            }
             if let image = icon(command == "history" ? "library" : command) {
                 return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: image, title: title, label: "", sectionId: section, style: .blocks, action: {
                     NotificationCenter.default.post(name: PawlyGramClipsSettings.actionNotification, object: key, userInfo: ["command": command])
@@ -309,12 +317,12 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         let off = ru ? "Выкл." : "Off"
         row(0, .header(ru ? "Просмотр" : "Watching clips"))
         let quality = settings.preferHD ? "HD" : (ru ? "Обычное" : "Standard")
-        let mode = settings.fitVideo ? (ru ? "Умный" : "Smart") : (ru ? "Весь экран" : "Fill")
+        let mode = settings.fitVideo ? (ru ? "Вписать" : "Fit") : (ru ? "Весь экран" : "Fill")
         link(0, .playback, mode + " · " + quality)
-        link(0, .feed, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : "")
+        link(0, .feed)
         link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
         row(1, .header(ru ? "Для вас" : "For You"))
-        link(1, .recommendations, settings.recommendations ? (ru ? "Вкл." : "On") : off)
+        link(1, .recommendations, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : (settings.recommendations ? (ru ? "По интересам" : "Personalized") : off))
         row(1, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
         row(1, .footer(ru ? "Начните ленту заново с теми же интересами. Лайки и скрытые темы сохранятся." : "Start over with the same interests, likes and hidden topics."))
         row(2, .header(ru ? "История" : "History"))
@@ -324,27 +332,30 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(3, .header(ru ? "Данные и диагностика" : "Data and diagnostics"))
         link(3, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         row(3, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
+        row(4, .action(ru ? "Сбросить настройки клипов" : "Reset Clips settings", key, "settings.reset"))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
-        row(0, .footer(ru ? "Просмотры и реакции в «Для вас» влияют на следующие подборки. Профиль хранится на этом устройстве отдельно для каждого аккаунта." : "Views and reactions in For You shape upcoming clips. Your profile is stored on this device for each account."))
+        toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
+        row(0, .footer(ru ? "Персональная лента учитывает ваши просмотры и реакции. Перемешивание показывает клипы в случайном порядке и отключает подбор по интересам." : "Personalization uses your views and reactions. Shuffle shows clips in random order and turns off personalization."))
         row(1, .header(ru ? "Мои интересы" : "My interests"))
         row(1, .action(ru ? "Темы и статистика" : "Topics and statistics", key, "rank.stats"))
-        row(1, .action(ru ? "Скрытые авторы и темы" : "Hidden creators and topics", key, "rank.hidden"))
         row(1, .footer(ru ? "Чаще хотите видеть какую-то тему? Выберите её в статистике и настройте, как часто она появляется." : "Choose a topic in statistics to adjust how often it appears."))
-        row(2, .header(ru ? "Дополнительно" : "Advanced"))
-        link(2, .transfer)
-        row(2, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
-        row(2, .footer(ru ? "Просмотренные клипы вернутся в ленту. Ваши интересы сохранятся." : "Show watched clips again and keep your interests."))
-        row(3, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
-        row(3, .footer(ru ? "Очистить накопленные предпочтения и заново настроить подборку." : "Clear learned interests and start personalizing again."))
+        row(2, .header(ru ? "Исключения" : "Exceptions"))
+        row(2, .action(ru ? "Скрытые авторы" : "Hidden creators", key, "rank.hidden"))
+        row(2, .action(ru ? "Скрытые темы" : "Hidden topics", key, "rank.hiddenTopics"))
+        row(2, .footer(ru ? "Эти клипы не попадут в следующую подборку «Для вас»." : "These clips are excluded from your next For You feed."))
+        row(3, .header(ru ? "Дополнительно" : "Advanced"))
+        link(3, .transfer)
+        row(3, .action(ru ? "Сбросить просмотренные" : "Reset watched clips", key, "rank.seen"))
+        row(3, .footer(ru ? "Просмотренные клипы вернутся в ленту. Ваши интересы сохранятся." : "Show watched clips again and keep your interests."))
+        row(4, .action(ru ? "Сбросить рекомендации" : "Reset recommendations", key, "rank.reset"))
+        row(4, .footer(ru ? "Очистить накопленные предпочтения и заново настроить подборку." : "Clear learned interests and start personalizing again."))
     case .transfer:
         row(0, .action(ru ? "Учесть репосты TikTok" : "Use TikTok reposts", key, "rank.reposts"))
         row(1, .action(ru ? "Загрузить интересы из файла" : "Import interests", key, "rank.import"))
         row(1, .action(ru ? "Сохранить интересы в файл" : "Export interests", key, "rank.export"))
         row(1, .footer(ru ? "Файл содержит только список тем и их приоритет. Переписка и история просмотров остаются на устройстве." : "Only topics and their priority are included. Chats and watch history stay on this device."))
     case .feed:
-        toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
-        row(0, .footer(ru ? "Перемешивание отключает персональную ленту. Нажмите «Для вас» ещё раз для обновления." : "Shuffle turns off personalization. Tap For You again to refresh."))
         row(1, .header(ru ? "На экране" : "On screen"))
         toggle(1, .likes, ru ? "Лайки" : "Likes")
         toggle(1, .comments, ru ? "Комментарии" : "Comments")
@@ -365,9 +376,9 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
             row(0, .footer(ru ? "Плеер предпочитает обычное качество. Если оно недоступно, клип откроется в другом доступном качестве." : "Clips prefers standard quality and tries another version if needed."))
         }
         row(1, .header(ru ? "Размер видео" : "Video layout"))
-        row(1, .check(ru ? "Умный" : "Smart", "video.fit", settings.fitVideo))
         row(1, .check(ru ? "На весь экран" : "Fill screen", "video.fill", !settings.fitVideo))
-        row(1, .footer(ru ? "Умный режим бережёт края кадра. «На весь экран» приближает только вертикальные ролики формата около 9:16. Остальные показываются как в умном режиме." : "Smart keeps the full frame when possible. Fill zooms only portrait videos close to 9:16. Other videos use Smart."))
+        row(1, .check(ru ? "Вписать в экран" : "Fit to screen", "video.fit", settings.fitVideo))
+        row(1, .footer(ru ? "«На весь экран» приближает вертикальные ролики формата около 9:16. «Вписать в экран» сохраняет больше деталей по краям. Квадратные и горизонтальные видео в обоих режимах видны целиком." : "Fill screen zooms portrait videos close to 9:16. Fit to screen keeps more detail at the edges. Both show square and landscape videos in full."))
         row(2, .header(ru ? "Управление" : "Controls"))
         toggle(2, .scrub, ru ? "Перемотка на паузе" : "Seek while paused")
         toggle(2, .speed, ru ? "Ускорение 2×" : "Hold for 2×")
@@ -442,12 +453,17 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let context = model.context
     let key = PawlyGramClipsSettings.storage(context)
     var push: ((ViewController) -> Void)?
+    var confirmReset: (() -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
         if option == .recommendations && value { model.current.shuffle = false }
         if option == .shuffle && value { model.current.recommendations = false }
         model.commit()
     }, choose: { command in
+        if command == "settings.reset" {
+            confirmReset?()
+            return
+        }
         if page == .playback && command.hasPrefix("video.") {
             model.current.fitVideo = command != "video.fill"
             model.commit()
@@ -511,6 +527,21 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         return (controller, (list, actions))
     }
     let controller = ItemListController(context: context, state: signal)
+    confirmReset = { [weak controller, weak model] in
+        guard let model, var presenter = controller?.view.window?.rootViewController else { return }
+        while let next = presenter.presentedViewController { presenter = next }
+        let ru = model.context.sharedContext.currentPresentationData.with { $0.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru") }
+        let message = ru
+            ? "Настройки этого аккаунта вернутся к исходным. Исключения для чатов во вкладке «Друзья» будут удалены. Лайки, просмотры, интересы, скрытые авторы и темы сохранятся."
+            : "Restores defaults for this account and removes Friends chat exceptions. Likes, watch history, interests, hidden creators and topics are kept."
+        let alert = UIAlertController(title: ru ? "Сбросить настройки клипов?" : "Reset Clips settings?", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: ru ? "Отмена" : "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: ru ? "Сбросить" : "Reset", style: .destructive) { _ in
+            model.current = PawlyGramClipsSettings()
+            model.commit()
+        })
+        presenter.present(alert, animated: true)
+    }
     push = { [weak controller] screen in
         (controller?.navigationController as? NavigationController)?.pushViewController(screen)
     }
@@ -522,11 +553,11 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
 func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
-        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log"]),
+        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "сбросить настройки", "reset settings"]),
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
-        (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "stats", "recommendations"]),
-        (.feed, ["лайки", "реакции", "комментарии", "перемешать", "comments", "shuffle", "likes"]),
-        (.playback, ["звук", "видео целиком", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
+        (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
+        (.feed, ["лайки", "реакции", "комментарии", "comments", "likes"]),
+        (.playback, ["звук", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
         (.period, ["период", "дни", "days", "time range"]),

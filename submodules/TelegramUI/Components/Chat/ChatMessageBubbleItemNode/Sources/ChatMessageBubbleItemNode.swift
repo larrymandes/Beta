@@ -842,6 +842,22 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
     
     private var nameAvatarNode: AvatarNode?
     private var nameNode: TextNode?
+    private var supporter: PawlyGramSupportBadge?
+    private var supporterCandidate: Int64? {
+        didSet {
+            if oldValue == nil && self.supporterCandidate != nil {
+                NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
+            } else if oldValue != nil && self.supporterCandidate == nil {
+                NotificationCenter.default.removeObserver(self, name: PawlyGramSupporters.changed, object: nil)
+            }
+        }
+    }
+
+    @objc private func supportersChanged() {
+        guard let id = self.supporterCandidate, let item = self.item,
+              PawlyGramSupporters.contains(id) != (self.supporter != nil) else { return }
+        item.controllerInteraction.requestMessageUpdate(item.message.id, false, nil)
+    }
     private var bubblelessHeaderDateNode: TextNode?
     private var bubblelessHeaderViewsIconNode: ASImageNode?
     private var bubblelessHeaderViewsNode: TextNode?
@@ -3046,6 +3062,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         
         var headerSize = CGSize()
         
+        var supporterCandidate: Int64?
+        var supporterOffset: CGFloat?
         var nameNodeOriginY: CGFloat = 0.0
         var nameNodeSizeApply: (CGSize, () -> TextNode?) = (CGSize(), { nil })
         var bubblelessHeaderTime: BubblelessHeaderTime?
@@ -3175,6 +3193,15 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                     }
                 }
                 
+                if authorNameString != nil, let id = effectiveAuthor?.id, id.namespace == Namespaces.Peer.CloudUser {
+                    let userId = id.id._internalGetInt64Value()
+                    supporterCandidate = userId
+                    if PawlyGramSupporters.contains(userId) {
+                        supporterOffset = credibilityIconWidth + 3.0
+                        credibilityIconWidth += 21.0
+                    }
+                }
+
                 let rankBadgeSizeAndApply = rankBadgeLayout(TextNodeLayoutArguments(attributedString: rankBadgeString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0, maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 if rankBadgeSizeAndApply.0.size.width > 0.0 {
                     rankBadgeNodeSizeApply = (rankBadgeSizeAndApply.0.size, {
@@ -4326,6 +4353,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 hasTitleTopicNavigation: hasTitleTopicNavigation,
                 authorNameColor: authorNameColor,
                 layoutConstants: layoutConstants,
+                supporterCandidate: supporterCandidate,
+                supporterOffset: supporterOffset,
                 currentCredibilityIcon: currentCredibilityIcon,
                 authorVerificationIcon: authorVerificationIcon,
                 rankBadgeNodeSizeApply: rankBadgeNodeSizeApply,
@@ -4411,6 +4440,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         hasTitleTopicNavigation: Bool,
         authorNameColor: UIColor?,
         layoutConstants: ChatMessageItemLayoutConstants,
+        supporterCandidate: Int64?,
+        supporterOffset: CGFloat?,
         currentCredibilityIcon: (EmojiStatusComponent.Content, UIColor?)?,
         authorVerificationIcon: EmojiStatusComponent.Content?,
         rankBadgeNodeSizeApply: (CGSize, () -> TextNode?, UIColor?),
@@ -4648,7 +4679,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             var nameNodeFrame = CGRect(origin: CGPoint(x: contentOrigin.x + (bubblelessCardTopInset != nil ? 0.0 : layoutConstants.text.bubbleInsets.left), y: layoutConstants.bubble.contentInsets.top + nameNodeOriginY), size: nameNodeSizeApply.0)
             
             var nameNavigateButtonOffset: CGFloat = currentCredibilityIcon == nil ? 4.0 : 28.0
-            nameNavigateButtonOffset += 34.0
+            nameNavigateButtonOffset += supporterOffset == nil ? 34.0 : 55.0
             
             if hasTitleAvatar {
                 let nameAvatarNode: AvatarNode
@@ -4838,6 +4869,23 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 animation.animator.updateFrame(layer: nameNode.layer, frame: nameNodeFrame, completion: nil)
             }
             
+            strongSelf.supporterCandidate = supporterCandidate
+            if let supporterOffset, let supporterCandidate, PawlyGramSupporters.contains(supporterCandidate) {
+                let badge = strongSelf.supporter ?? PawlyGramSupportBadge(frame: .zero)
+                if badge.superview == nil {
+                    strongSelf.supporter = badge
+                    strongSelf.clippingNode.view.addSubview(badge)
+                }
+                badge.configureUser(supporterCandidate, russian: item.presentationData.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+                let badgeFrame = CGRect(x: nameNodeFrame.maxX + supporterOffset, y: floorToScreenPixels(nameNodeFrame.midY - 8.5), width: 17.0, height: 17.0)
+                if badge.frame.isEmpty {
+                    badge.frame = badgeFrame
+                }
+                animation.animator.updateFrame(layer: badge.layer, frame: badgeFrame, completion: nil)
+            } else {
+                strongSelf.supporter?.removeFromSuperview()
+                strongSelf.supporter = nil
+            }
             strongSelf.applyBubblelessHeaderTime(bubblelessHeaderTime, nameNodeFrame: nameNodeFrame, animation: animation)
             if item.bubbleStyle.isBubbleless {
                 // The name counts as a line of text; the time and views beside it only widen the card.
@@ -5238,6 +5286,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 strongSelf.closeIconNode = nil
             }
         } else {
+            strongSelf.supporterCandidate = nil
+            strongSelf.supporter?.removeFromSuperview()
+            strongSelf.supporter = nil
             if animation.isAnimated {
                 if let nameAvatarNode = strongSelf.nameAvatarNode {
                     strongSelf.nameAvatarNode = nil
@@ -7552,6 +7603,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             return nil
         }
 
+        if let badge = self.supporter, !badge.isHidden, badge.bounds.contains(self.view.convert(point, to: badge)) {
+            return badge
+        }
         if let threadInfoNode = self.threadInfoNode, let result = threadInfoNode.hitTest(self.view.convert(point, to: threadInfoNode.view), with: event) {
             return result
         }

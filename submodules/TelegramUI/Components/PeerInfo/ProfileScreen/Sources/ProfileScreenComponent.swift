@@ -1006,6 +1006,10 @@ final class ProfileScreenComponent: Component {
             }
         }
 
+        @objc private func supportersChanged() {
+            self.state?.updated(transition: .immediate)
+        }
+
         override init(frame: CGRect) {
             self.core = ProfilePageCore()
             self.buttonsView = ProfileActionButtonsView()
@@ -1014,6 +1018,7 @@ final class ProfileScreenComponent: Component {
             super.init(frame: frame)
 
             self.core.host = self
+            NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
 
             // The gifts' gesture (slice 8a, F §4.2): after the edge's swipe-back, before the page's scroll (the core's).
             self.core.wireGifts(on: self)

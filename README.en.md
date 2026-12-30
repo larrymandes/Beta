@@ -70,11 +70,14 @@ Open **Settings → Clips Settings** or use the **…** menu in the player.
 
 | Section | Options |
 | --- | --- |
-| **Recommendations** | View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
-| **Feed and reactions** | Shuffle clips instead of personalizing the feed, hide counts and controls, or change the comment order. |
-| **Playback** | Adjust audio, speed controls and framing. New installations enable **Best quality (HD)** and **Smart** framing. Smart fills the display when cropping would remove at most 3% of the picture and fits other videos in full. You can also choose **Fill screen**. With HD off, the player prefers standard quality and keeps other streams available as backups. |
+| **Recommendations** | Choose personalized ranking or shuffle. View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
+| **Exceptions** | In Recommendations, hide multiple creators or topics at once. Swipe left on an entry to bring it back. |
+| **Feed and reactions** | Hide counts and controls or change the comment order. |
+| **Playback** | New installations enable **Best quality (HD)** and **Fill screen**. Fill screen zooms only portrait videos close to 9:16. **Fit to screen** keeps more detail at the edges. With HD off, the player prefers standard quality and keeps other streams available as backups. |
 | **Friends** | Choose chats and time range, include watched clips, and control chat browsing and reply preparation. |
 | **Data and cache** | Manage preloading, clear cached media and set the video fragment limit. The default is 24 MB. |
+
+**Reset Clips settings** restores defaults for this account and clears Friends chat exceptions. Likes, watch history, interests, hidden creators and topics are kept.
 
 Tap the active **For You** or **Friends** tab again to refresh. Watch history, watched markers in Friends and recommendations have separate reset controls.
 
@@ -83,6 +86,7 @@ Tap the active **For You** or **Friends** tab again to refresh. Watch history, w
 
 - **On your iPhone**, settings, watch history and interests are stored separately for each Telegram account. Ranking happens on the device. Watching clips from your private chats does not train For You.
 - **Telegram** hosts channel links, reactions and discussions. The app reads the [catalog](https://t.me/pawlygramindexes) in parts and checks selected clips against their channel posts.
+- **Supporter badges** appear in chats, profiles and Clips. PawlyGram matches user IDs against the public supporter list in the catalog and caches the list on the device. Tap the dog for details.
 - **TikTok and its media servers** receive requests for public pages, covers and media. Preloading can start requests before you tap a video.
 - **Repost import** runs on request and analyzes up to 500 available reposts from a public profile. You can review the results before applying them. The JSON export contains topic weights and excludes conversations and watch history. It can still reveal your interests.
 

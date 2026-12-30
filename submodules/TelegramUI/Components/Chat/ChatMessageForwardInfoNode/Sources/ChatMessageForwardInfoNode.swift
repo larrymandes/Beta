@@ -82,6 +82,7 @@ public class ChatMessageForwardInfoNode: ASDisplayNode {
     public private(set) var nameNode: TextNode?
     private var viaBotNode: TextNode?
     private var credibilityIconNode: ASImageNode?
+    private var supporter: PawlyGramSupportBadge?
     private var verificationIconView: ComponentHostView<Empty>?
     private var infoNode: InfoButtonNode?
     private var expiredStoryIconView: UIImageView?
@@ -137,6 +138,9 @@ public class ChatMessageForwardInfoNode: ASDisplayNode {
         }
         if let credibilityIconNode = self.credibilityIconNode {
             maxX = max(maxX, credibilityIconNode.frame.maxX)
+        }
+        if let supporter = self.supporter {
+            maxX = max(maxX, supporter.frame.maxX)
         }
         return maxX - nameNode.frame.maxX
     }
@@ -286,6 +290,9 @@ public class ChatMessageForwardInfoNode: ASDisplayNode {
             var nameFrame = self.viaBotNode.map { CGRectUnion(nameNode.frame, $0.frame) } ?? nameNode.frame
             if let credibilityIconNode = self.credibilityIconNode {
                 nameFrame = CGRectUnion(nameFrame, credibilityIconNode.frame)
+            }
+            if let supporter = self.supporter {
+                nameFrame = CGRectUnion(nameFrame, supporter.frame)
             }
             linkProgressView.update(color: progressColor, size: CGRectUnion(titleNode.frame, nameFrame).size, rects: initialRects)
         } else {
@@ -458,7 +465,13 @@ public class ChatMessageForwardInfoNode: ASDisplayNode {
             // check), a third-party icon before it. Both take the name's colour.
             let badges = ChatMessageForwardInfoBadges.content(peer: peer, hasNameLine: authorString != nil)
             let verifiedIconImage = badges.isVerified ? PresentationResourcesChat.chatForwardInfoVerifiedIcon(presentationData.theme.theme, color: titleColor.argb) : nil
-            let nameBadgesWidth = ChatMessageForwardInfoBadges.leadingWidth(badges) + ChatMessageForwardInfoBadges.trailingWidth(badges)
+            let supporterId: Int64?
+            if let peer, peer.id.namespace == Namespaces.Peer.CloudUser, let authorString, !authorString.isEmpty, PawlyGramSupporters.contains(peer.id.id._internalGetInt64Value()) {
+                supporterId = peer.id.id._internalGetInt64Value()
+            } else {
+                supporterId = nil
+            }
+            let nameBadgesWidth = ChatMessageForwardInfoBadges.leadingWidth(badges) + ChatMessageForwardInfoBadges.trailingWidth(badges) + (supporterId == nil ? 0.0 : 19.0)
             
             let rawTitleString: NSString = titleString.string as NSString
             let string = NSMutableAttributedString(string: rawTitleString as String, attributes: [NSAttributedString.Key.foregroundColor: titleColor, NSAttributedString.Key.font: prefixFont])
@@ -661,6 +674,19 @@ public class ChatMessageForwardInfoNode: ASDisplayNode {
                     credibilityIconImageAndFrame = (credibilityIconImage, CGRect(origin: CGPoint(x: max(nameFrame.maxX, viaBotFrame.maxX) + 4.0, y: 17.0), size: credibilityIconImage.size))
                 } else if let verifiedIconImage, let verifiedIconFrame {
                     credibilityIconImageAndFrame = (verifiedIconImage, verifiedIconFrame)
+                }
+                if let supporterId, !nameFrame.isEmpty, PawlyGramSupporters.contains(supporterId) {
+                    let badge = node.supporter ?? PawlyGramSupportBadge(frame: .zero)
+                    if badge.superview == nil {
+                        node.supporter = badge
+                        node.view.addSubview(badge)
+                    }
+                    badge.configureUser(supporterId, russian: presentationData.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+                    let trailing = max(nameFrame.maxX, viaBotFrame.maxX, credibilityIconImageAndFrame?.1.maxX ?? 0.0)
+                    badge.frame = CGRect(x: trailing + 3.0, y: floorToScreenPixels(nameFrame.midY - 8.0), width: 16.0, height: 16.0)
+                } else {
+                    node.supporter?.removeFromSuperview()
+                    node.supporter = nil
                 }
                 if let (credibilityIconImage, credibilityIconFrame) = credibilityIconImageAndFrame {
                     let credibilityIconNode: ASImageNode

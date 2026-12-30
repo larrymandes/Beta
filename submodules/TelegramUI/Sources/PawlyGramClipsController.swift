@@ -149,6 +149,8 @@ final class PawlyGramClipsController: ViewController {
     private var pendingOpen: (url: URL, message: EngineMessage?, key: String?)?
     private let senderAvatar = AvatarNode(font: .systemFont(ofSize: 12, weight: .medium))
     private let senderLabel = UILabel()
+    private let senderSuffix = UILabel()
+    private let senderSupporter = PawlyGramSupportBadge(frame: .zero)
     private var likeIcon: UIImageView?
     private var likeButton: UIButton?
     private var lastRendered: String?
@@ -250,6 +252,7 @@ final class PawlyGramClipsController: ViewController {
         self.feed = PawlyGramClipsFeed(context: context)
         super.init(navigationBarPresentationData: nil)
         muted = preferences.startMuted
+        NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(libraryAction(_:)), name: PawlyGramClipsSettings.actionNotification, object: nil)
         network.pathUpdateHandler = { [weak self] path in
             DispatchQueue.main.async {
@@ -582,6 +585,10 @@ final class PawlyGramClipsController: ViewController {
         senderLabel.isHidden = true
         senderPill.addSubview(senderAvatar.view)
         senderPill.addSubview(senderLabel)
+        senderSuffix.font = senderLabel.font
+        senderSuffix.textColor = .black
+        senderPill.addSubview(senderSuffix)
+        senderPill.addSubview(senderSupporter)
         noteBubble.layer.insertSublayer(noteShape, at: 0)
         noteBubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toggleSharedNote)))
         noteBubble.isAccessibilityElement = true
@@ -727,16 +734,30 @@ final class PawlyGramClipsController: ViewController {
         senderMessageId != nil && senderPeer != nil && (index == 0 || feed.friends)
     }
 
+    @objc private func supportersChanged() {
+        guard senderVisible else { return }
+        updateSenderPresentation()
+        layoutInfo()
+    }
+
     private func updateSenderPresentation() {
         let theme = context.sharedContext.currentPresentationData.with { $0 }.theme
         let peer = senderVisible ? senderPeer : nil
         senderAvatar.frame = CGRect(x: 2, y: 2, width: 24, height: 24)
         senderAvatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: 24, height: 24))
+        let supporter = senderSupporter.configure(peer?.id, russian: russian)
+        senderSuffix.text = nil
         guard let peer else { senderLabel.text = nil; return }
         let title = peer.compactDisplayTitle
-        senderLabel.text = outgoingShare ? tr("Вы поделились с ", "You shared with ") + title
-            : title + tr(" поделился с вами", " shared with you")
-        senderPill.accessibilityLabel = senderLabel.text
+        let suffix = tr(" поделился с вами", " shared with you")
+        if outgoingShare {
+            senderLabel.text = tr("Вы поделились с ", "You shared with ") + title
+        } else {
+            senderLabel.text = title
+            senderSuffix.text = suffix
+        }
+        let badgeText = supporter ? tr(", поддержал PawlyGram", ", PawlyGram supporter") : ""
+        senderPill.accessibilityLabel = (senderLabel.text ?? "") + (senderSuffix.text ?? "") + badgeText
         senderPill.accessibilityHint = preferences.prepareReply ? tr("Ответить в чате", "Reply in chat") : tr("Перейти к сообщению", "Go to message")
         noteShape.fillColor = (outgoingShare ? UIColor(red: 0.06, green: 0.43, blue: 0.86, alpha: 0.97) : UIColor.white.withAlphaComponent(0.96)).cgColor
         noteLabel.textColor = outgoingShare ? .white : .black
@@ -790,9 +811,15 @@ final class PawlyGramClipsController: ViewController {
         senderAvatar.view.isHidden = !senderVisible
         noteBubble.isHidden = !senderVisible || noteLabel.text == nil
         guard senderVisible else { return 0 }
-        let headerWidth = min(width, ceil(senderLabel.intrinsicContentSize.width) + 43)
+        let badgeWidth: CGFloat = senderSupporter.isHidden ? 0 : 19
+        let textWidth = max(0, width - 43 - badgeWidth)
+        let suffixWidth = min(max(0, ceil(senderSuffix.intrinsicContentSize.width)), max(0, textWidth - 44))
+        let nameWidth = min(ceil(senderLabel.intrinsicContentSize.width), textWidth - suffixWidth)
+        let headerWidth = min(width, nameWidth + badgeWidth + suffixWidth + 43)
         senderPill.frame = CGRect(x: 0, y: 0, width: headerWidth, height: 28)
-        senderLabel.frame = CGRect(x: 31, y: 0, width: max(0, headerWidth - 42), height: 28)
+        senderLabel.frame = CGRect(x: 31, y: 0, width: nameWidth, height: 28)
+        senderSupporter.frame = CGRect(x: senderLabel.frame.maxX + 3, y: 6, width: 16, height: 16)
+        senderSuffix.frame = CGRect(x: senderLabel.frame.maxX + badgeWidth, y: 0, width: suffixWidth, height: 28)
         guard !noteBubble.isHidden else { return 36 }
 
         let available = max(40, min(width, 340) - 24)
@@ -1099,6 +1126,7 @@ final class PawlyGramClipsController: ViewController {
     }
 
     @objc private func foreground() {
+        if !hasOpened && !showing { feed.checkControl() }
         if showing {
             feed.checkControl(force: true)
             beginTracking()
@@ -1271,7 +1299,7 @@ final class PawlyGramClipsController: ViewController {
             expanded = false
             lastRendered = clip.id
             let type = clip.photos.isEmpty ? "видео" : "фото"
-            feed.recommendations.monitor.log.add("Просмотр · \(type) · \(index + 1)/\(feed.items.count) · пост \(clip.channelId != nil) · звук \(clip.musicId != nil) · умный режим \(preferences.fitVideo)")
+            feed.recommendations.monitor.log.add("Просмотр · \(type) · \(index + 1)/\(feed.items.count) · пост \(clip.channelId != nil) · звук \(clip.musicId != nil) · вписать в экран \(preferences.fitVideo)")
             let key = clip.link.absoluteString
             coverTask?.cancel()
             if let cover = clip.cover, PawlyGramClipCovers.image(for: key) == nil {
@@ -2240,7 +2268,31 @@ final class PawlyGramClipsController: ViewController {
                 }
                 let screen: UIViewController
                 if command == "rank.log" { screen = PGJournalScreen(model.monitor.log, russian: self.russian) }
-                else if command == "rank.hidden" { screen = PGHiddenScreen(model: model, russian: self.russian) }
+                else if command == "rank.hidden" {
+                    var creators = ClipLibrary.creators(key: self.libraryKey, model: model)
+                    for clip in self.feed.items {
+                        if let id = UInt64(clip.id), let author = model.row(id)?.author, author != 0 {
+                            creators[author] = clip.handle
+                        }
+                    }
+                    for id in model.history.hiddenAuthors {
+                        creators[id] = model.history.authorNames[id] ?? creators[id] ?? String(id)
+                    }
+                    screen = PGHiddenScreen(creators: true, names: creators, hidden: model.history.hiddenAuthors, russian: self.russian) { values, hidden in
+                        model.setHiddenCreators(values, hidden: hidden)
+                    }
+                }
+                else if command == "rank.hiddenTopics" {
+                    var names: [UInt64: String] = [:]
+                    for (id, name) in PGTopics.shared?.names ?? [:] {
+                        names[UInt64(id)] = name
+                    }
+                    let hidden = Set(model.history.hiddenTags.map { UInt64($0) })
+                    for id in hidden where names[id] == nil { names[id] = "#" + String(id) }
+                    screen = PGHiddenScreen(creators: false, names: names, hidden: hidden, russian: self.russian) { values, hidden in
+                        model.setHiddenTopics(Set(values.keys.compactMap { UInt16(exactly: $0) }), hidden: hidden)
+                    }
+                }
                 else if command == "rank.stats" {
                     let stats = PGStatsScreen(model: model, russian: self.russian)
                     let chart = TopicDistributionView(context: self.context)
@@ -2520,6 +2572,19 @@ private final class ClipLibrary: UICollectionViewController, UICollectionViewDel
     private static func read(_ key: String) -> [Record] {
         guard let data = UserDefaults.standard.data(forKey: key + ".history") else { return [] }
         return (try? JSONDecoder().decode([Record].self, from: data)) ?? []
+    }
+
+    // Reuse the account's existing local history. No extra tracking or network requests.
+    static func creators(key: String, model: PGRecommendations) -> [UInt64: String] {
+        var result: [UInt64: String] = [:]
+        for record in read(key) {
+            guard let id = UInt64(record.link.lastPathComponent),
+                  let author = model.row(id)?.author ?? model.history.events[id]?.author,
+                  author != 0, result[author] == nil,
+                  let handle = record.link.pathComponents.first(where: { $0.hasPrefix("@") }), handle.count > 1 else { continue }
+            result[author] = String(handle.dropFirst())
+        }
+        return result
     }
 
     static func record(_ clip: PawlyGramClip, key: String) {

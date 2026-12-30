@@ -391,6 +391,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         
         super.init()
                 
+        NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         requestUpdateLayoutImpl = { [weak self] in
             self?.requestUpdateLayout?(false)
         }
@@ -1445,7 +1446,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         let expandedAvatarHeight: CGFloat = expandedAvatarListSize.height
         
         let supportRU = presentationData.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
-        let isSupporter = self.supporter.configure(peer?.id, russian: supportRU)
+        let isSupporter = self.supporter.configure(peer?.id, russian: supportRU, style: .profile)
         self.expandedSupporter.configure(peer?.id, russian: supportRU)
         var titleConstrainedSize = CGSize(width: width - stripLeft - stripRight - textSideInset * 2.0 - (isPremium || isVerified || isFake ? 20.0 : 0.0), height: .greatestFiniteMagnitude)
         if self.navigationRowRightButtonCount > 1 {
@@ -3027,6 +3028,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
         return result
     }
     
+    @objc private func supportersChanged() {
+        self.requestUpdateLayout?(false)
+    }
+
     func updateIsAvatarExpanded(_ isAvatarExpanded: Bool, transition: ContainedViewLayoutTransition) {
         if self.isAvatarExpanded != isAvatarExpanded {
             self.isAvatarExpanded = isAvatarExpanded

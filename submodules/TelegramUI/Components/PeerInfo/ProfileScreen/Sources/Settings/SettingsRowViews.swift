@@ -192,8 +192,6 @@ enum SettingsRowBuilder {
                     }
                     cardRows.append(disclosure("proxy", icon: PresentationResourcesSettings.proxy, title: strings.Settings_Proxy, value: .text(label), destination: .proxy))
                 case .savedMessages:
-                    let clips = disclosure("pawlygram.clips", icon: PresentationResourcesSettings.camera, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips)
-                    sections.append(ProfileSectionStackView.Section(id: "settings.pawlygram.clips", header: nil, rows: [clips], footer: nil))
                     cardRows.append(disclosure("savedMessages", icon: PresentationResourcesSettings.savedMessages, title: strings.Settings_SavedMessages, destination: .savedMessages))
                 case .recentCalls:
                     cardRows.append(disclosure("recentCalls", icon: PresentationResourcesSettings.recentCalls, title: strings.CallSettings_RecentCalls, destination: .recentCalls))
@@ -258,6 +256,10 @@ enum SettingsRowBuilder {
             }
             if !cardRows.isEmpty {
                 sections.append(ProfileSectionStackView.Section(id: "settings.\(section.rawValue)", header: nil, rows: cardRows, footer: nil))
+                if section == .proxy {
+                    let clips = disclosure("pawlygram.clips", icon: PresentationResourcesSettings.camera, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips)
+                    sections.append(ProfileSectionStackView.Section(id: "settings.pawlygram.clips", header: nil, rows: [clips], footer: nil))
+                }
             }
         }
         return SettingsCardRows(sections: sections, actions: actions, accountMenus: accountMenus)
@@ -274,6 +276,7 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
     f.hasPhoto = !(data.peer?.profileImageRepresentations.isEmpty ?? true)
     f.hasUsername = data.peer.flatMap { !($0.addressName ?? "").isEmpty } ?? true
     let appConfiguration = context.currentAppConfiguration.with { $0 }
+    f.proxy = .disabled
     if let settings = data.globalSettings {
         let isUser: Bool
         if case .user = data.peer {
@@ -285,18 +288,14 @@ func settingsFacts(data: PeerInfoScreenData, context: AccountContext) -> Setting
         f.otherAccounts = settings.accountsAndPeers.map { SettingsAccount(id: $0.0.account.id.int64, unread: $0.2) }
         f.walletAvailable = WalletConfiguration.with(appConfiguration: appConfiguration).isAvailable
         f.walletBalanceNano = settings.walletBalance
-        if !settings.proxySettings.servers.isEmpty {
-            if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
-                switch activeServer.connection {
-                case .mtp:
-                    f.proxy = .telegram
-                case .web:
-                    f.proxy = .web
-                case .socks5:
-                    f.proxy = .socks5
-                }
-            } else {
-                f.proxy = .disabled
+        if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
+            switch activeServer.connection {
+            case .mtp:
+                f.proxy = .telegram
+            case .web:
+                f.proxy = .web
+            case .socks5:
+                f.proxy = .socks5
             }
         }
         f.bots = settings.bots.map { SettingsBot(id: $0.peer.id.id._internalGetInt64Value(), isNew: $0.flags.contains(.notActivated) || $0.flags.contains(.showInSettingsDisclaimer)) }
