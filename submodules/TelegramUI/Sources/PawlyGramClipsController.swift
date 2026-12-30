@@ -812,9 +812,9 @@ final class PawlyGramClipsController: ViewController {
         noteBubble.isHidden = !senderVisible || noteLabel.text == nil
         guard senderVisible else { return 0 }
         let badgeWidth: CGFloat = senderSupporter.isHidden ? 0 : 19
-        let textWidth = max(0, width - 43 - badgeWidth)
-        let suffixWidth = min(max(0, ceil(senderSuffix.intrinsicContentSize.width)), max(0, textWidth - 44))
-        let nameWidth = min(ceil(senderLabel.intrinsicContentSize.width), textWidth - suffixWidth)
+        let headerTextWidth = max(0, width - 43 - badgeWidth)
+        let suffixWidth = min(max(0, ceil(senderSuffix.intrinsicContentSize.width)), max(0, headerTextWidth - 44))
+        let nameWidth = min(ceil(senderLabel.intrinsicContentSize.width), headerTextWidth - suffixWidth)
         let headerWidth = min(width, nameWidth + badgeWidth + suffixWidth + 43)
         senderPill.frame = CGRect(x: 0, y: 0, width: headerWidth, height: 28)
         senderLabel.frame = CGRect(x: 31, y: 0, width: nameWidth, height: 28)
@@ -827,11 +827,11 @@ final class PawlyGramClipsController: ViewController {
         noteLabel.numberOfLines = 0
         let size = noteLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
         noteCanExpand = ceil(size.height) > twoLines + 1
-        let textWidth = noteCanExpand ? available - 20 : min(available, max(14, ceil(size.width)))
+        let noteTextWidth = noteCanExpand ? available - 20 : min(available, max(14, ceil(size.width)))
         noteLabel.numberOfLines = noteExpanded ? 0 : 2
-        let fullHeight = ceil(noteLabel.sizeThatFits(CGSize(width: textWidth, height: .greatestFiniteMagnitude)).height)
+        let fullHeight = ceil(noteLabel.sizeThatFits(CGSize(width: noteTextWidth, height: .greatestFiniteMagnitude)).height)
         let textHeight = min(fullHeight, noteExpanded ? max(40, min(164, maxHeight - 54)) : twoLines)
-        let bubbleWidth = textWidth + (noteCanExpand ? 44 : 24)
+        let bubbleWidth = noteTextWidth + (noteCanExpand ? 44 : 24)
         noteBubble.frame = CGRect(x: 0, y: 32, width: bubbleWidth, height: textHeight + 14)
         let h = noteBubble.bounds.height
         let r = min(16, h / 2)
@@ -848,8 +848,8 @@ final class PawlyGramClipsController: ViewController {
         noteShape.frame = noteBubble.bounds
         noteShape.path = path.cgPath
         CATransaction.commit()
-        noteScroll.frame = CGRect(x: 12, y: 7, width: textWidth, height: textHeight)
-        noteLabel.frame = CGRect(x: 0, y: 0, width: textWidth, height: fullHeight)
+        noteScroll.frame = CGRect(x: 12, y: 7, width: noteTextWidth, height: textHeight)
+        noteLabel.frame = CGRect(x: 0, y: 0, width: noteTextWidth, height: fullHeight)
         noteScroll.contentSize = noteLabel.bounds.size
         noteScroll.isScrollEnabled = noteExpanded && fullHeight > textHeight
         if !noteExpanded { noteScroll.contentOffset = .zero }
