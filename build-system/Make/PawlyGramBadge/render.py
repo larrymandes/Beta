@@ -1,4 +1,4 @@
-"""Regenerate the small static badge and the one-shot animation from dog.tgs.
+"""Regenerate the small static badge and the one-shot animation from PawlyGramSupporter.tgs.
 
 Run with rlottie-python==1.3.8 and Pillow==10.2.0. No rendering tools are
 needed to build or run the iOS app.
@@ -12,8 +12,8 @@ from rlottie_python import LottieAnimation
 
 
 def main():
-    source = Path(__file__).with_name("dog.tgs")
-    output = source.parents[3] / "submodules/TelegramUI/Resources/Animations"
+    output = Path(__file__).resolve().parents[3] / "submodules/TelegramUI/Resources/Animations"
+    source = output / "PawlyGramSupporter.tgs"
     clip = json.loads(gzip.decompress(source.read_bytes()))
     assert clip["fr"] == 60 and clip["op"] - clip["ip"] == 180
     animation = LottieAnimation.from_tgs(str(source))

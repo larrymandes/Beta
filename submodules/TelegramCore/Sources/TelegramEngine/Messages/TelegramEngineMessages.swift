@@ -4,6 +4,27 @@ import SwiftSignalKit
 import Postbox
 internal import TelegramApi
 
+public enum ClipReactionStatus: String {
+    case applied, restricted, unavailable, limited, failed, uncertain
+
+    static func rpcError(_ reason: String, code: Int) -> ClipReactionStatus {
+        switch reason {
+        case "MESSAGE_NOT_MODIFIED":
+            return .applied
+        case "CHANNEL_PRIVATE", "CHAT_WRITE_FORBIDDEN", "USER_NOT_PARTICIPANT", "USER_BANNED_IN_CHANNEL", "PREMIUM_ACCOUNT_REQUIRED", "REACTION_INVALID":
+            return .restricted
+        case "MESSAGE_ID_INVALID", "MSG_ID_INVALID", "CHANNEL_INVALID", "PEER_ID_INVALID":
+            return .unavailable
+        case "REACTIONS_TOO_MANY", "CUSTOM_REACTIONS_TOO_MANY":
+            return .limited
+        default:
+            if reason.hasPrefix("FLOOD_WAIT") || code == 420 { return .limited }
+            if code == 403 { return .restricted }
+            return code >= 500 || code <= 0 ? .uncertain : .failed
+        }
+    }
+}
+
 public enum EngineOutgoingMessageContent {
     case text(String, [MessageTextEntity])
     case file(FileMediaReference)
@@ -738,6 +759,66 @@ public extension TelegramEngine {
             return _internal_outgoingMessageWithChatContextResult(to: peerId, threadId: threadId, botId: botId, result: result, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, hideVia: hideVia, silentPosting: silentPosting, scheduleTime: scheduleTime, sendPaidMessageStars: sendPaidMessageStars, postpone: postpone, correlationId: correlationId)
         }
         
+        // A public post can be readable without membership or a stored history.
+        // Return the actual server row for private messages as well as channels.
+        public func getClipReactionTarget(_ id: MessageId, peer: EnginePeer?) -> Signal<GetMessagesResult, GetMessagesError> {
+            guard id.namespace == Namespaces.Message.Cloud, id.id > 0,
+                  id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup || id.peerId.namespace == Namespaces.Peer.CloudChannel else {
+                return .single(.result([]))
+            }
+            let direct = _internal_getMessagesLoadIfNecessary([id], postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, strategy: .cloud(skipLocal: true), requireServerResult: true, readOnly: true, fallbackPeer: peer?._asPeer())
+            |> filter { value in
+                if case .result = value { return true }
+                return false
+            }
+            |> take(1)
+            guard id.peerId.namespace == Namespaces.Peer.CloudChannel else { return direct }
+            // Use the same public history preview as Clips if getMessages has no
+            // result for a guest. Never pick an adjacent post from that page.
+            return direct
+            |> timeout(4.0, queue: .mainQueue(), alternate: .single(.result([])))
+            |> `catch` { _ -> Signal<GetMessagesResult, GetMessagesError> in .single(.result([])) }
+            |> mapToSignal { result -> Signal<GetMessagesResult, GetMessagesError> in
+                guard case let .result(messages) = result, messages.isEmpty else { return .single(result) }
+                return self.clipHistory(peer: id.peerId, endingAt: id)
+                |> take(1)
+                |> map { page -> GetMessagesResult in
+                    return .result(page.filter { $0.id == id }.map { $0._asMessage() })
+                }
+                |> castError(GetMessagesError.self)
+            }
+        }
+
+        // Clips need the RPC outcome, including on messages that have never been
+        // inserted into Postbox. Use the same free reaction limits as the chat UI.
+        public func sendClipReactions(message: EngineMessage, reactions: [UpdateMessageReaction]) -> Signal<ClipReactionStatus, NoError> {
+            let account = self.account
+            let id = message.id
+            guard id.namespace == Namespaces.Message.Cloud, id.id > 0,
+                  !reactions.contains(where: { $0.reaction == .stars }) else { return .single(.unavailable) }
+            return account.postbox.transaction { transaction -> (Api.InputPeer, Int)? in
+                let fromServer = message._asMessage().peers[id.peerId]
+                guard let inputPeer = transaction.getPeer(id.peerId).flatMap(apiInputPeer) ?? fromServer.flatMap(apiInputPeer) else { return nil }
+                let premium = (transaction.getPeer(account.peerId) as? TelegramUser)?.isPremium ?? false
+                let config = transaction.getPreferencesEntry(key: PreferencesKeys.appConfiguration)?.get(AppConfiguration.self) ?? .defaultValue
+                let limit = premium ? Int(UserLimitsConfiguration(appConfiguration: config, isPremium: premium).maxReactionsPerMessage) : 1
+                return (inputPeer, max(1, limit))
+            }
+            |> mapToSignal { value -> Signal<ClipReactionStatus, NoError> in
+                guard let (inputPeer, limit) = value else { return .single(.unavailable) }
+                let values = reactions.suffix(limit).map { $0.reaction.apiReaction }
+                let request = Api.functions.messages.sendReaction(flags: values.isEmpty ? 0 : 1, peer: inputPeer, msgId: id.id, reaction: values.isEmpty ? nil : values)
+                return account.network.request(request, automaticFloodWait: false, failOnServerErrors: true)
+                |> map { updates -> ClipReactionStatus in
+                    account.stateManager.addUpdates(updates)
+                    return .applied
+                }
+                |> `catch` { error -> Signal<ClipReactionStatus, NoError> in
+                    return .single(ClipReactionStatus.rpcError(error.errorDescription ?? "", code: Int(error.errorCode)))
+                }
+            }
+        }
+
         public func setMessageReactions(
             ids: [EngineMessage.Id],
             reactions: [UpdateMessageReaction]

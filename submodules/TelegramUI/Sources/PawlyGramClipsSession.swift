@@ -8,81 +8,151 @@ import SwiftSignalKit
 struct ClipHeart {
     var count = 0
     var liked = false
-    var others: [UpdateMessageReaction] = []
 
-    init(_ message: EngineMessage) {
-        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
-        for reaction in reactions {
-            switch reaction.value {
-            case let .builtin(value):
-                if value.replacingOccurrences(of: "\u{FE0F}", with: "") == "❤" {
-                    liked = reaction.isSelected
-                    count = Int(reaction.count)
-                } else if reaction.isSelected {
-                    others.append(.builtin(value))
-                }
-            case let .custom(fileId) where reaction.isSelected: others.append(.custom(fileId: fileId, file: nil))
-            default: break
-            }
-        }
+    static func isHeart(_ value: String) -> Bool {
+        value == "❤" || value == "❤️"
+    }
+
+    mutating func select(_ desired: Bool) {
+        guard liked != desired else { return }
+        count = max(0, count + (desired ? 1 : -1))
+        liked = desired
+    }
+
+    // Only the most recent tap may complete the UI. A delayed or missing
+    // update of the local history is not a negative acknowledgement.
+    func outcome(for desired: Bool, status: ClipReactionStatus) -> ClipReactionStatus {
+        if status == .uncertain && liked == desired { return .applied }
+        return status
     }
 }
 
-// Keep writes alive across sheet dismissal. An older response must never
-// overwrite a newer tap on the same message.
-final class ClipHeartWriter {
-    private let context: AccountContext
-    private var writes: [EngineMessage.Id: MetaDisposable] = [:]
-    init(context: AccountContext) { self.context = context }
-    deinit { for write in writes.values { write.dispose() } }
-
-    func busy(_ id: EngineMessage.Id) -> Bool { writes[id] != nil }
-
-    func set(_ desired: Bool, id: EngineMessage.Id, expectedPost: URL? = nil, completion: @escaping (ClipHeart?) -> Void) {
-        writes[id]?.dispose()
-        let write = MetaDisposable()
-        writes[id] = write
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak write] in
-            guard let write else { return }
-            self?.load(id, write, desired, verification: false, expectedPost: expectedPost, completion: completion)
+extension ClipHeart {
+    init(_ message: EngineMessage) {
+        self.init()
+        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
+        for reaction in reactions {
+            if case let .builtin(value) = reaction.value, Self.isHeart(value) {
+                liked = reaction.isSelected
+                count = Int(reaction.count)
+                break
+            }
         }
     }
 
-    private func load(_ id: EngineMessage.Id, _ write: MetaDisposable, _ desired: Bool, verification: Bool, expectedPost: URL?, completion: @escaping (ClipHeart?) -> Void) {
+    // sendReaction replaces the whole free selection. Keep the most recent
+    // other choices when adding a heart up to this account's reaction limit.
+    static func selection(_ message: EngineMessage, desired: Bool) -> [UpdateMessageReaction] {
+        let reactions = message.attributes.compactMap { $0 as? ReactionsMessageAttribute }.first?.reactions ?? []
+        var selected: [UpdateMessageReaction] = []
+        let mine = reactions.filter { $0.isSelected }.sorted { ($0.chosenOrder ?? 0) < ($1.chosenOrder ?? 0) }
+        for reaction in mine {
+            switch reaction.value {
+            case let .builtin(value) where !isHeart(value): selected.append(.builtin(value))
+            case let .custom(fileId): selected.append(.custom(fileId: fileId, file: nil))
+            default: break
+            }
+        }
+        if desired { selected.append(.builtin("❤")) }
+        return selected
+    }
+}
+
+// Serialize mutations per message. A new tap can supersede an unsent value,
+// but can't cancel an RPC already accepted by Telegram. Each chat and the
+// matching public post have independent queues.
+final class ClipHeartWriter {
+    private struct Intent {
+        let desired: Bool
+        let peer: EnginePeer?
+        let expectedPost: URL?
+        let completion: (ClipHeart?, ClipReactionStatus) -> Void
+    }
+
+    private final class Write {
+        let disposable = MetaDisposable()
+        var intent: Intent
+
+        init(_ intent: Intent) { self.intent = intent }
+        deinit { disposable.dispose() }
+    }
+
+    private let context: AccountContext
+    private var writes: [EngineMessage.Id: Write] = [:]
+    init(context: AccountContext) { self.context = context }
+
+    func busy(_ id: EngineMessage.Id) -> Bool { writes[id] != nil }
+
+    func set(_ desired: Bool, id: EngineMessage.Id, peer: EnginePeer? = nil, expectedPost: URL? = nil, completion: @escaping (ClipHeart?, ClipReactionStatus) -> Void) {
+        let intent = Intent(desired: desired, peer: peer, expectedPost: expectedPost, completion: completion)
+        if let write = writes[id] {
+            write.intent = intent
+            return
+        }
+        let write = Write(intent)
+        writes[id] = write
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak write] in
+            guard let write else { return }
+            self?.read(id, write, checking: nil)
+        }
+    }
+
+    private func read(_ id: EngineMessage.Id, _ write: Write, checking: Intent?) {
         guard writes[id] === write else { return }
-        // Search results are not necessarily in Telegram's local store yet.
-        let request = id.peerId.namespace == Namespaces.Peer.CloudChannel
-            ? context.engine.messages.getVerifiedClipMessages([id])
-            : context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
-        write.set((request
-        |> deliverOnMainQueue).start(next: { [weak self, weak write] value in
+        let request = context.engine.messages.getClipReactionTarget(id, peer: write.intent.peer)
+        |> timeout(10.0, queue: .mainQueue(), alternate: .single(.result([])))
+        |> deliverOnMainQueue
+        write.disposable.set(request.start(next: { [weak self, weak write] value in
             guard let self, let write, self.writes[id] === write, case let .result(messages) = value else { return }
-            guard let message = messages.first(where: { $0.id == id }),
-                  expectedPost == nil || PawlyGramClip.firstPost(in: message.text) == expectedPost else {
-                self.finish(id, write, nil, completion)
+            let intent = checking ?? write.intent
+            guard let raw = messages.first(where: { $0.id == id }),
+                  intent.expectedPost == nil || PawlyGramClip.firstPost(in: raw.text) == intent.expectedPost else {
+                self.finish(id, write, intent, nil, checking == nil ? .unavailable : .uncertain)
                 return
             }
-            let actual = ClipHeart(EngineMessage(message))
-            if verification {
-                self.finish(id, write, actual, completion)
-                return
-            }
-            var selected = actual.others
-            if desired { selected.append(.builtin("❤")) }
-            self.context.engine.messages.setMessageReactions(ids: [id], reactions: selected)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak write] in
-                guard let write else { return }
-                self?.load(id, write, desired, verification: true, expectedPost: expectedPost, completion: completion)
+            let message = EngineMessage(raw)
+            if checking != nil {
+                let actual = ClipHeart(message)
+                self.finish(id, write, intent, actual, actual.outcome(for: intent.desired, status: .uncertain))
+            } else {
+                self.send(id, write, intent, message)
             }
         }, error: { [weak self, weak write] _ in
-            if let write { self?.finish(id, write, nil, completion) }
+            guard let write else { return }
+            self?.finish(id, write, checking ?? write.intent, nil, checking == nil ? .restricted : .uncertain)
         }))
     }
 
-    private func finish(_ id: EngineMessage.Id, _ write: MetaDisposable, _ result: ClipHeart?, _ completion: (ClipHeart?) -> Void) {
+    private func send(_ id: EngineMessage.Id, _ write: Write, _ intent: Intent, _ message: EngineMessage) {
+        let selected = ClipHeart.selection(message, desired: intent.desired)
+        let actual = ClipHeart(message)
+        let request = context.engine.messages.sendClipReactions(message: message, reactions: selected)
+        |> timeout(15.0, queue: .mainQueue(), alternate: .single(.uncertain))
+        |> deliverOnMainQueue
+        write.disposable.set(request.start(next: { [weak self, weak write] status in
+            guard let self, let write, self.writes[id] === write else { return }
+            if status == .uncertain {
+                // Only reconcile a lost reply. A successful RPC is authoritative,
+                // even if the cached history hasn't applied its updates yet.
+                self.read(id, write, checking: intent)
+                return
+            }
+            var heart = actual
+            if status == .applied { heart.select(intent.desired) }
+            self.finish(id, write, intent, heart, status)
+        }))
+    }
+
+    private func finish(_ id: EngineMessage.Id, _ write: Write, _ intent: Intent, _ actual: ClipHeart?, _ status: ClipReactionStatus) {
         guard writes[id] === write else { return }
-        writes.removeValue(forKey: id)?.dispose()
-        completion(result)
+        let latest = write.intent
+        if latest.desired != intent.desired || latest.expectedPost != intent.expectedPost {
+            read(id, write, checking: nil)
+            return
+        }
+        writes[id] = nil
+        write.disposable.dispose()
+        latest.completion(actual, status)
     }
 }
 
@@ -392,49 +462,6 @@ final class PawlyGramClipsFeed {
         UserDefaults.standard.set(Array(ids.prefix(5000)), forKey: path)
     }
 
-    // Search results can be absent from Postbox. Load the original before updating
-    // reactions and verify the resulting selection instead of assuming success.
-    private var friendWrites: [EngineMessage.Id: MetaDisposable] = [:]
-    func react(to id: EngineMessage.Id, emoji: String, completion: @escaping (Bool?) -> Void) {
-        guard friendMessages[Self.friendKey(id)]?.author?.id == id.peerId, friendWrites[id] == nil else { return }
-        let write = MetaDisposable()
-        friendWrites[id] = write
-        func finish(_ result: Bool?) {
-            guard self.friendWrites[id] === write else { return }
-            self.friendWrites.removeValue(forKey: id)?.dispose()
-            completion(result)
-        }
-        func request(_ expected: Bool?) {
-            guard self.friendWrites[id] === write else { return }
-            write.set((self.context.engine.messages.getMessagesLoadIfNecessary([id], strategy: .cloud(skipLocal: true))
-            |> deliverOnMainQueue).start(next: { value in
-                guard case let .result(list) = value else { return }
-                guard let raw = list.first(where: { $0.id == id }) else { finish(nil); return }
-                let message = EngineMessage(raw)
-                let heart = ClipHeart(message)
-                var selected = heart.others
-                if heart.liked { selected.append(.builtin("❤")) }
-                let had = selected.contains { $0.reaction == .builtin(emoji) }
-                if let expected {
-                    let key = Self.friendKey(id)
-                    if self.friendMessages[key] != nil { self.friendMessages[key] = message }
-                    finish(had == expected ? had : nil)
-                    return
-                }
-                if had { selected.removeAll { $0.reaction == .builtin(emoji) } }
-                else { selected.append(.builtin(emoji)) }
-                self.context.engine.messages.setMessageReactions(ids: [id], reactions: selected)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { request(!had) }
-            }, error: { _ in finish(nil) }))
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak write] in
-            guard let self, let write, self.friendWrites[id] === write else { return }
-            self.friendWrites.removeValue(forKey: id)?.dispose()
-            completion(nil)
-        }
-        request(nil)
-    }
-
     enum ChatEdge {
         case loading, retry, more, unavailable, end
     }
@@ -651,7 +678,14 @@ final class PawlyGramClipsFeed {
     private(set) var loading = false
     private(set) var failed = false
     var changed: (() -> Void)?
-    var reactionFailed: (() -> Void)?
+    var reactionFailed: ((_ channel: Bool, _ status: ClipReactionStatus) -> Void)?
+
+    private func reactionResult(_ status: ClipReactionStatus, channel: Bool) {
+        let destination = channel ? "канал" : "чат"
+        recommendations.monitor.log.add("Реакция · \(destination) · \(status.rawValue)")
+        if status != .applied { reactionFailed?(channel, status) }
+    }
+
     var postError: (() -> Void)?
     var recoveryFailed: ((URL) -> Void)?
 
@@ -719,8 +753,12 @@ final class PawlyGramClipsFeed {
     func liked(_ clip: PawlyGramClip, source: EngineMessage?) -> Bool {
         if let source {
             if let selected = shareSelections[source.id] { return selected }
-            return savedShares[clip.id]?.source == source.id || ClipHeart(source).liked ||
-                (savedShares[clip.id] == nil && localLikes.contains(clip.id))
+            // Older versions saved the local bookmark even if the RPC never ran.
+            // A bookmark must not turn a retry on that chat message into an unlike.
+            if source.id.namespace == Namespaces.Message.Cloud && source.id.id > 0 {
+                return ClipHeart(source).liked
+            }
+            return localLikes.contains(clip.id)
         }
         if likedOnly && displayedSources[clip.id] != nil { return localLikes.contains(clip.id) }
         return clip.channelId.flatMap { posts[$0]?.liked } ?? localLikes.contains(clip.id)
@@ -1304,19 +1342,18 @@ final class PawlyGramClipsFeed {
                 savedShares[clip.id]?.channelPost = post.id.id
                 saveLocalLikes()
             }
-            hearts.set(desired, id: post.id, expectedPost: post.url) { [weak self] result in
+            hearts.set(desired, id: post.id, expectedPost: post.url) { [weak self] result, status in
                 guard let self else { return }
                 let actual = result?.liked ?? post.confirmed
                 self.posts[post.id.id]?.liked = actual
                 self.posts[post.id.id]?.confirmed = actual
-                if result != nil, let tid = UInt64(clip.id) {
+                if status == .applied, let tid = UInt64(clip.id) {
                     self.recommendations.record(tid) { event in
                         event.liked = actual
                         if let music = clip.musicId.flatMap({ UInt64($0) }) { event.sound = music }
                     }
                 }
-                self.recommendations.monitor.log.add("Лайк из чата · пост канала · подтверждение \(result != nil && actual == desired)")
-                if result == nil || actual != desired { self.reactionFailed?() }
+                self.reactionResult(status, channel: true)
                 self.changed?()
             }
         }
@@ -1384,12 +1421,22 @@ final class PawlyGramClipsFeed {
                 mirrorShareHeart(desired, clip: clip, forwarded: forwarded, except: target)
             }
             if let target {
+                let previous = shareSelections[target] ?? source.map { ClipHeart($0).liked } ?? !desired
+                let originalLink = source.flatMap { PawlyGramClip.firstPost(in: $0.text) }
                 shareSelections[target] = desired
-                hearts.set(desired, id: target) { [weak self] result in
+                hearts.set(desired, id: target, peer: source?.enginePeers[target.peerId], expectedPost: originalLink) { [weak self] result, status in
                     guard let self else { return }
-                    let matched = result?.liked == desired
-                    self.recommendations.monitor.log.add("Лайк в чате · подтверждение \(matched)")
-                    if !matched { self.reactionFailed?() }
+                    let channel = target.peerId.namespace == Namespaces.Peer.CloudChannel && target.peerId.id._internalGetInt64Value() == PGChannels.source
+                    // Local bookmarks survive a denied reaction. For the message itself,
+                    // restore the last selection so another tap can retry that leg.
+                    let actual = result?.liked ?? previous
+                    self.shareSelections[target] = actual
+                    if channel, self.posts[target.id]?.id == target {
+                        self.posts[target.id]?.liked = actual
+                        self.posts[target.id]?.confirmed = actual
+                    }
+                    self.reactionResult(status, channel: channel)
+                    self.changed?()
                 }
             }
             changed?()
@@ -1400,16 +1447,16 @@ final class PawlyGramClipsFeed {
         let learn = UInt64(clip.id)
         reactionLookups.removeValue(forKey: clip.id)?.dispose()
         posts[id.id]?.liked = desired
-        hearts.set(desired, id: id, expectedPost: post.url) { [weak self] result in
+        hearts.set(desired, id: id, expectedPost: post.url) { [weak self] result, status in
             guard let self else { return }
             let actual = result?.liked ?? post.confirmed
             self.posts[id.id]?.liked = actual
             self.posts[id.id]?.confirmed = actual
-            if let learn, result != nil && actual == desired {
+            if let learn, status == .applied {
                 self.recommendations.record(learn) { $0.liked = actual }
             }
             self.pump()
-            if actual != desired || result == nil { self.reactionFailed?() }
+            self.reactionResult(status, channel: true)
         }
         pump()
     }
