@@ -41,40 +41,43 @@ sed -n '/^public struct PawlyGramClipsSettings:/,/^private struct ClipsSettingsA
 sed -n '/^public enum PawlyGramSupporters {/,/^}/p' "$badge" \
     | sed 's/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
-let pgPrimary = AccountContext(account: .init(id: 1))
-let pgOther = AccountContext(account: .init(id: 2))
-let pgInitial = PawlyGramClipsSettings(context: pgPrimary)
-precondition(!pgInitial.fitVideo && pgInitial.preferHD && pgInitial.recommendations && !pgInitial.shuffle)
-var pgChanged = pgInitial
-pgChanged.fitVideo = true
-pgChanged.shuffle = true
-pgChanged.recommendations = false
-pgChanged.excludedChats = ["123": "Example"]
-pgChanged.save(context: pgPrimary)
-precondition(PawlyGramClipsSettings(context: pgPrimary) == pgChanged)
-precondition(PawlyGramClipsSettings(context: pgOther) == pgInitial)
-pgChanged.save(context: pgOther)
-PawlyGramClipsSettings().save(context: pgPrimary)
-precondition(PawlyGramClipsSettings(context: pgPrimary) == pgInitial)
-precondition(PawlyGramClipsSettings(context: pgOther) == pgChanged)
-PawlyGramSupporters.install([42, 42], revision: 81)
-PawlyGramSupporters.install([8], revision: 80)
-PawlyGramSupporters.install([-1], revision: 82)
-precondition(PawlyGramSupporters.contains(42) && !PawlyGramSupporters.contains(8))
-PawlyGramSupporters.install([], revision: 83)
-precondition(!PawlyGramSupporters.contains(42))
+// Keep fixture-local names out of the shared catalog and chat test scope.
+do {
+    let primaryAccount = AccountContext(account: .init(id: 1))
+    let secondaryAccount = AccountContext(account: .init(id: 2))
+    let pgInitial = PawlyGramClipsSettings(context: primaryAccount)
+    precondition(!pgInitial.fitVideo && pgInitial.preferHD && pgInitial.recommendations && !pgInitial.shuffle)
+    var pgChanged = pgInitial
+    pgChanged.fitVideo = true
+    pgChanged.shuffle = true
+    pgChanged.recommendations = false
+    pgChanged.excludedChats = ["123": "Example"]
+    pgChanged.save(context: primaryAccount)
+    precondition(PawlyGramClipsSettings(context: primaryAccount) == pgChanged)
+    precondition(PawlyGramClipsSettings(context: secondaryAccount) == pgInitial)
+    pgChanged.save(context: secondaryAccount)
+    PawlyGramClipsSettings().save(context: primaryAccount)
+    precondition(PawlyGramClipsSettings(context: primaryAccount) == pgInitial)
+    precondition(PawlyGramClipsSettings(context: secondaryAccount) == pgChanged)
+    PawlyGramSupporters.install([42, 42], revision: 81)
+    PawlyGramSupporters.install([8], revision: 80)
+    PawlyGramSupporters.install([-1], revision: 82)
+    precondition(PawlyGramSupporters.contains(42) && !PawlyGramSupporters.contains(8))
+    PawlyGramSupporters.install([], revision: 83)
+    precondition(!PawlyGramSupporters.contains(42))
 
-var pgExcluded = PGHistory()
-pgExcluded.setHiddenCreators([7: "first", 8: "second"], hidden: true)
-pgExcluded.setHiddenTopics([3, 5], hidden: true)
-pgExcluded.setHiddenCreators([7: "first"], hidden: false)
-pgExcluded.setHiddenTopics([3], hidden: false)
-let pgExclusions = try JSONDecoder().decode(PGHistory.self, from: JSONEncoder().encode(pgExcluded))
-precondition(pgExclusions.hiddenAuthors == [8] && pgExclusions.authorNames == [8: "second"])
-precondition(pgExclusions.hiddenTags == [5])
-pgExcluded.setHiddenTopics(pgExclusions.hiddenTags, hidden: false)
-pgExcluded.setHiddenCreators(pgExclusions.authorNames, hidden: false)
-precondition(pgExcluded.hiddenTags.isEmpty && pgExcluded.hiddenAuthors.isEmpty && pgExcluded.authorNames.isEmpty)
+    var pgExcluded = PGHistory()
+    pgExcluded.setHiddenCreators([7: "first", 8: "second"], hidden: true)
+    pgExcluded.setHiddenTopics([3, 5], hidden: true)
+    pgExcluded.setHiddenCreators([7: "first"], hidden: false)
+    pgExcluded.setHiddenTopics([3], hidden: false)
+    let pgExclusions = try JSONDecoder().decode(PGHistory.self, from: JSONEncoder().encode(pgExcluded))
+    precondition(pgExclusions.hiddenAuthors == [8] && pgExclusions.authorNames == [8: "second"])
+    precondition(pgExclusions.hiddenTags == [5])
+    pgExcluded.setHiddenTopics(pgExclusions.hiddenTags, hidden: false)
+    pgExcluded.setHiddenCreators(pgExclusions.authorNames, hidden: false)
+    precondition(pgExcluded.hiddenTags.isEmpty && pgExcluded.hiddenAuthors.isEmpty && pgExcluded.authorNames.isEmpty)
+}
 print("PawlyGram settings, account separation, supporter revisions and exception lists passed")
 
 
