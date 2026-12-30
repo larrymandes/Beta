@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import AccountContext
 import SettingsUI
+import Display
 import TelegramCore
 import SwiftSignalKit
 
@@ -258,7 +259,7 @@ final class PGIndexMonitor {
         directory = reference
         if let reference {
             if let parsed = reference.parsed {
-                PawlyGramSupportBadge.install(parsed.sponsors ?? [], revision: parsed.revision)
+                PawlyGramSupporters.install(parsed.sponsors ?? [], revision: parsed.revision)
             }
             let previous = lastHeader
             lastHeader = reference.header
@@ -342,19 +343,25 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     }
 
     func toggle(author: UInt64, handle: String) {
-        if history.hiddenAuthors.remove(author) == nil {
-            history.hiddenAuthors.insert(author)
-            history.authorNames[author] = handle
-        } else { history.authorNames[author] = nil }
+        setHiddenCreators([author: handle], hidden: !history.hiddenAuthors.contains(author))
+    }
+
+    func toggle(topic: UInt16) {
+        setHiddenTopics([topic], hidden: !history.hiddenTags.contains(topic))
+    }
+
+    func setHiddenCreators(_ creators: [UInt64: String], hidden: Bool) {
+        history.setHiddenCreators(creators, hidden: hidden)
         reloadNeeded = true
         persist()
     }
 
-    func toggle(topic: UInt16) {
-        if history.hiddenTags.remove(topic) == nil { history.hiddenTags.insert(topic) }
+    func setHiddenTopics(_ topics: Set<UInt16>, hidden: Bool) {
+        history.setHiddenTopics(topics, hidden: hidden)
         reloadNeeded = true
         persist()
     }
+
     private(set) var exhausted = false
     private(set) var fallback = false
     private(set) var order: [Int32] = []
@@ -842,57 +849,5 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                 self.window.read(context: self.context, snapshot: model.snapshot, log: self.monitor.log, peerId: peer, ids: ids, completion: finish)
             }
         }
-    }
-}
-
-
-final class PGHiddenScreen: UITableViewController {
-    private let model: PGRecommendations
-    private let ru: Bool
-    private var topics: [UInt16] = []
-    private var authors: [UInt64] = []
-
-    init(model: PGRecommendations, russian: Bool) {
-        self.model = model
-        ru = russian
-        super.init(style: .insetGrouped)
-        topics = model.history.hiddenTags.filter { PGTopics.shared?.names[$0] != nil }.sorted()
-        authors = model.history.hiddenAuthors.sorted()
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = ru ? "Скрытые" : "Hidden"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
-    }
-    @objc private func close() { dismiss(animated: true) }
-    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        section == 0 ? topics.count : authors.count
-    }
-    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        section == 0 ? (ru ? "Темы" : "Topics") : (ru ? "Авторы" : "Creators")
-    }
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 1 else { return nil }
-        if topics.isEmpty && authors.isEmpty { return ru ? "Ничего не скрыто" : "Nothing hidden" }
-        return ru ? "Нажмите на строку, чтобы снова видеть такие клипы." : "Tap an entry to show these clips again."
-    }
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        if indexPath.section == 0 {
-            let key = topics[indexPath.row]
-            cell.textLabel?.text = PGTopics.shared?.names[key] ?? "#\(key)"
-        } else {
-            let key = authors[indexPath.row]
-            cell.textLabel?.text = "@" + (model.history.authorNames[key] ?? String(key))
-        }
-        cell.imageView?.image = UIImage(systemName: "eye.slash")
-        return cell
-    }
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        if indexPath.section == 0 { model.toggle(topic: topics.remove(at: indexPath.row)) }
-        else { model.toggle(author: authors.remove(at: indexPath.row), handle: "") }
-        tableView.reloadData()
     }
 }

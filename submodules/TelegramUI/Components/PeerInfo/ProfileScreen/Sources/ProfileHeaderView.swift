@@ -566,7 +566,7 @@ final class ProfileHeaderView: UIView {
 
         let badgeSize = ProfileHeaderView.badgeSize(snapshot.badge)
         var rooms = ProfileHeaderView.markRooms(snapshot)
-        let isSupporter = self.supporter.configure(peer?.id, russian: strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+        let isSupporter = self.supporter.configure(peer?.id, russian: strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"), style: .profile)
         if isSupporter { rooms.right += 28 }
         var firstLineMinX: CGFloat = 0.0
         var firstLineCenterY: CGFloat = layout.nameCenterY

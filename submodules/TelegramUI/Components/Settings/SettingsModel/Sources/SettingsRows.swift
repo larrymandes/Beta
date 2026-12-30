@@ -8,8 +8,8 @@ public enum SettingsSection: Int, CaseIterable {
     case accounts
     case myProfile
     case wallet
-    case proxy
     case apps
+    case proxy
     case shortcuts
     case advanced
     case payment
@@ -146,7 +146,7 @@ public struct SettingsFacts: Equatable {
     public var otherAccounts: [SettingsAccount] = []
     public var walletAvailable: Bool = false
     public var walletBalanceNano: Int64?
-    /// nil without proxy servers.
+    /// nil when the proxy entry is unavailable. An empty server list is .disabled.
     public var proxy: SettingsProxyState?
     public var bots: [SettingsBot] = []
     public var newsFeedEnabled: Bool = false

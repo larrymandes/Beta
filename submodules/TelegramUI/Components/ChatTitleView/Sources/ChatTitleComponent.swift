@@ -591,6 +591,7 @@ public final class ChatTitleComponent: Component {
         private var credibilityIcon: ComponentView<Empty>?
         private var verifiedIcon: ComponentView<Empty>?
         private var statusIcon: ComponentView<Empty>?
+        private let supporter = PawlyGramSupportBadge(frame: .zero)
         
         private var presenceManager: PeerPresenceStatusManager?
         
@@ -616,7 +617,12 @@ public final class ChatTitleComponent: Component {
             })
             
             let recognizer = TapLongTapOrDoubleTapGestureRecognizer(target: self, action: #selector(self.onTapGesture(_:)))
-            recognizer.tapActionAtPoint = { _ in
+            NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
+            recognizer.tapActionAtPoint = { [weak self] point in
+                if let self, self.supporter.superview != nil, !self.supporter.isHidden,
+                   self.supporter.point(inside: self.contentContainer.convert(point, to: self.supporter), with: nil) {
+                    return .fail
+                }
                 return .waitForSingleTap
             }
             // The title is not in a scrolling list: a tap may drift as far as UIKit's own (`chatTitleTapMovement`). With the
@@ -655,6 +661,10 @@ public final class ChatTitleComponent: Component {
             }))
         }
         
+        @objc private func supportersChanged() {
+            self.state?.updated(transition: .immediate)
+        }
+
         @objc private func onTapGesture(_ recognizer: TapLongTapOrDoubleTapGestureRecognizer) {
             if let (gesture, _) = recognizer.lastRecognizedGestureAndLocation {
                 switch gesture {
@@ -687,6 +697,7 @@ public final class ChatTitleComponent: Component {
             var titleCredibilityIcon: ChatTitleCredibilityIcon = .none
             var titleVerifiedIcon: ChatTitleCredibilityIcon = .none
             var titleStatusIcon: ChatTitleCredibilityIcon = .none
+            var supporterId: Int64?
             var hidesGlass = false
             var isEnabled = true
             switch component.content {
@@ -742,6 +753,9 @@ public final class ChatTitleComponent: Component {
                                 content: .text(component.strings.ChatList_AuthorHidden)
                             )]
                         } else {
+                            if peer.id.namespace == Namespaces.Peer.CloudUser {
+                                supporterId = peer.id.id._internalGetInt64Value()
+                            }
                             if !peerView.isContact, let user = peer as? TelegramUser, !user.flags.contains(.isSupport), user.botInfo == nil, let phone = user.phone, !phone.isEmpty {
                                 titleSegments = [AnimatedTextComponent.Item(
                                     id: AnyHashable(0),
@@ -1448,7 +1462,12 @@ public final class ChatTitleComponent: Component {
                 titleRightIconsWidth += statusIconSize.width + statusIconsSpacing
             }
             
-            let maxTitleWidth = availableSize.width - titleLeftIconsWidth - titleRightIconsWidth - containerSideInset * 2.0
+            let hasSupporter = self.supporter.configureUser(supporterId, russian: component.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+            let supporterSize: CGFloat = 18.0
+            if hasSupporter {
+                titleRightIconsWidth += supporterSize + statusIconsSpacing
+            }
+            let maxTitleWidth = max(0.0, availableSize.width - titleLeftIconsWidth - titleRightIconsWidth - containerSideInset * 2.0)
             
             let titleSize = self.title.update(
                 transition: transition,
@@ -1585,6 +1604,15 @@ public final class ChatTitleComponent: Component {
                 nextRightIconX += statusIconsSpacing + statusIconSize.width
             }
             
+            if hasSupporter {
+                let frame = CGRect(x: nextRightIconX + statusIconsSpacing, y: floorToScreenPixels(titleFrame.midY - supporterSize * 0.5), width: supporterSize, height: supporterSize)
+                if self.supporter.superview == nil {
+                    self.contentContainer.addSubview(self.supporter)
+                    self.supporter.frame = frame
+                }
+                transition.setFrame(view: self.supporter, frame: frame)
+                nextRightIconX += statusIconsSpacing + supporterSize
+            }
             if let rightIconSize, let rightIconView = self.rightIcon?.view {
                 let rightIconFrame = CGRect(origin: CGPoint(x: nextRightIconX + rightTitleIconSpacing, y: titleFrame.minY + 5.0), size: rightIconSize)
                 if rightIconView.superview == nil {

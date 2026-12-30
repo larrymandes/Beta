@@ -216,6 +216,7 @@ private final class ClipCommentCell: UITableViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        supporter.configureUser(nil, russian: false)
         clearContent()
         onSticker = nil
         onProfile = nil
@@ -260,7 +261,7 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
 
-        if supporter.configure(peer?.id, russian: russian), let status = peer?.emojiStatus {
+        if supporter.configure(peer?.id, russian: russian, style: .comment), let status = peer?.emojiStatus {
             let emoji = ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: status.fileId, file: nil)
             let icon = EmojiTextAttachmentView(context: context, userLocation: .other, emoji: emoji, file: nil,
                 cache: context.animationCache, renderer: context.animationRenderer,
@@ -618,6 +619,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         view.backgroundColor = .secondarySystemBackground
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
+        NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         table.backgroundColor = .clear
         table.separatorStyle = .none
@@ -796,6 +798,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         } else if retryPage {
             reload()
         }
+    }
+
+    @objc private func supportersChanged() {
+        guard !table.hasUncommittedUpdates else { return }
+        table.reloadData()
     }
 
     @objc private func reload() {

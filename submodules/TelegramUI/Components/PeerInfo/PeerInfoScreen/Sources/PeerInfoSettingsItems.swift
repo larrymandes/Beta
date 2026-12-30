@@ -23,8 +23,8 @@ enum SettingsSection: Int, CaseIterable {
     case accounts
     case myProfile
     case wallet
-    case proxy
     case apps
+    case proxy
     case clips
     case shortcuts
     case advanced
@@ -179,26 +179,25 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
             }))
         }
         
-        if !settings.proxySettings.servers.isEmpty {
-            let proxyType: String
-            if settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
-                switch activeServer.connection {
-                case .mtp:
-                    proxyType = presentationData.strings.SocksProxySetup_ProxyTelegram
-                case .web:
-                    proxyType = presentationData.strings.SocksProxySetup_ProxyWeb
-                case .socks5:
-                    proxyType = presentationData.strings.SocksProxySetup_ProxySocks5
-                }
-            } else {
-                proxyType = presentationData.strings.Settings_ProxyDisabled
-            }
-            items[.proxy]!.append(PeerInfoScreenDisclosureItem(id: 0, label: .text(proxyType), text: presentationData.strings.Settings_Proxy, icon: PresentationResourcesSettings.proxy, action: {
-                interaction.openSettings(.proxy)
-            }))
-        }
     }
-    
+
+    let proxyType: String
+    if let settings = data.globalSettings, settings.proxySettings.enabled, let activeServer = settings.proxySettings.activeServer {
+        switch activeServer.connection {
+        case .mtp:
+            proxyType = presentationData.strings.SocksProxySetup_ProxyTelegram
+        case .web:
+            proxyType = presentationData.strings.SocksProxySetup_ProxyWeb
+        case .socks5:
+            proxyType = presentationData.strings.SocksProxySetup_ProxySocks5
+        }
+    } else {
+        proxyType = presentationData.strings.Settings_ProxyDisabled
+    }
+    items[.proxy]!.append(PeerInfoScreenDisclosureItem(id: 0, label: .text(proxyType), text: presentationData.strings.Settings_Proxy, icon: PresentationResourcesSettings.proxy, action: {
+        interaction.openSettings(.proxy)
+    }))
+
     var appIndex = 1000
     if let settings = data.globalSettings {
         for bot in settings.bots {

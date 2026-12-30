@@ -349,6 +349,26 @@ struct PGHistory: Codable {
     var hiddenAuthors = Set<UInt64>()
     var authorNames = [UInt64: String]()
 
+    mutating func setHiddenCreators(_ creators: [UInt64: String], hidden: Bool) {
+        for (id, name) in creators where id != 0 {
+            if hidden {
+                hiddenAuthors.insert(id)
+                authorNames[id] = name
+            } else {
+                hiddenAuthors.remove(id)
+                authorNames[id] = nil
+            }
+        }
+    }
+
+    mutating func setHiddenTopics(_ topics: Set<UInt16>, hidden: Bool) {
+        if hidden {
+            hiddenTags.formUnion(topics)
+        } else {
+            hiddenTags.subtract(topics)
+        }
+    }
+
     mutating func resetSeen() {
         for id in Array(events.keys) where events[id]?.seen == true {
             events[id]?.replayable = true

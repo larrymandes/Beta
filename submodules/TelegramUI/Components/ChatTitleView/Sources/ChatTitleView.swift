@@ -227,6 +227,8 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
     private var titleRightIcon: ChatTitleIcon = .none
     private var titleCredibilityIcon: ChatTitleCredibilityIcon = .none
     private var titleVerifiedIcon: ChatTitleCredibilityIcon = .none
+    private let supporter = PawlyGramSupportBadge(frame: .zero)
+    private var supporterId: Int64?
     private var titleStatusIcon: ChatTitleCredibilityIcon = .none
     
     private var presenceManager: PeerPresenceStatusManager?
@@ -267,6 +269,11 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
     
     public var titleContent: ChatTitleContent? {
         didSet {
+            let previousSupporterId = self.supporterId
+            self.supporterId = nil
+            if self.titleContent == nil {
+                self.supporter.configureUser(nil, russian: false)
+            }
             if let titleContent = self.titleContent {
                 let titleTheme = self.theme
                 
@@ -303,6 +310,9 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
                                 } else if peerView.peerId.isAnonymousSavedMessages {
                                     segments = [.text(0, NSAttributedString(string: self.strings.ChatList_AuthorHidden, font: titleFont, textColor: titleTheme.rootController.navigationBar.primaryTextColor))]
                                 } else {
+                                    if peer.id.namespace == Namespaces.Peer.CloudUser {
+                                        self.supporterId = peer.id.id._internalGetInt64Value()
+                                    }
                                     if !peerView.isContact, let user = peer as? TelegramUser, !user.flags.contains(.isSupport), user.botInfo == nil, let phone = user.phone, !phone.isEmpty {
                                         segments = [.text(0, NSAttributedString(string: formatPhoneNumber(context: self.context, number: phone), font: titleFont, textColor: titleTheme.rootController.navigationBar.primaryTextColor))]
                                     } else {
@@ -439,8 +449,8 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
                         isEnabled = enabled
                 }
                 
-                var updated = false
-                
+                var updated = previousSupporterId != self.supporterId
+
                 if self.titleTextNode.segments != segments {
                     self.titleTextNode.segments = segments
                     updated = true
@@ -838,6 +848,7 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         self.button = HighlightTrackingButtonNode()
         
         super.init(frame: CGRect())
+        NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         
         self.isAccessibilityElement = true
         self.accessibilityTraits = .header
@@ -892,6 +903,12 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         }
     }
     
+    @objc private func supportersChanged() {
+        if let size = self.validLayout, self.supporterId != nil {
+            let _ = self.updateLayout(availableSize: size, transition: .immediate)
+        }
+    }
+
     public func updateThemeAndStrings(theme: PresentationTheme, strings: PresentationStrings) {
         if self.theme !== theme || self.strings !== strings {
             self.theme = theme
@@ -1064,6 +1081,11 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
             titleTransition = .immediate
         }
         
+        let hasSupporter = self.supporter.configureUser(self.supporterId, russian: self.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru"))
+        let supporterWidth: CGFloat = hasSupporter ? 22.0 : 0.0
+        if hasSupporter && self.supporter.superview == nil {
+            self.titleTextNode.view.addSubview(self.supporter)
+        }
         let statusSpacing: CGFloat = 3.0
         let titleSideInset: CGFloat = 12.0 + 8.0
         var titleFrame: CGRect
@@ -1077,7 +1099,8 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
             titleInsets.left = verifiedIconWidth + inlineLeftIconWidth
         }
         
-        var titleSize = self.titleTextNode.updateLayout(size: CGSize(width: size.width - leftIconWidth - credibilityIconWidth - verifiedIconWidth - statusIconWidth - rightIconWidth - titleSideInset * 2.0, height: size.height), insets: titleInsets, animated: titleTransition.isAnimated)
+        var titleSize = self.titleTextNode.updateLayout(size: CGSize(width: max(0.0, size.width - leftIconWidth - credibilityIconWidth - verifiedIconWidth - statusIconWidth - supporterWidth - rightIconWidth - titleSideInset * 2.0), height: size.height), insets: titleInsets, animated: titleTransition.isAnimated)
+        titleSize.width += supporterWidth
         titleSize.width += credibilityIconWidth
         titleSize.width += verifiedIconWidth
         titleSize.width += inlineLeftIconWidth
@@ -1123,6 +1146,10 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
         }
         
         var nextIconX: CGFloat = titleFrame.width
+        if hasSupporter {
+            self.supporter.frame = CGRect(x: nextIconX - 19.0, y: floor((titleFrame.height - 19.0) * 0.5), width: 19.0, height: 19.0)
+            nextIconX -= supporterWidth
+        }
         
         titleTransition.updateFrame(view: self.titleVerifiedIconView, frame: CGRect(origin: CGPoint(x: 0.0, y: floor((titleFrame.height - titleVerifiedSize.height) / 2.0)), size: titleVerifiedSize))
         
@@ -1175,6 +1202,9 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         if !self.isUserInteractionEnabled {
             return nil
+        }
+        if !self.supporter.isHidden, self.supporter.superview != nil, self.supporter.point(inside: self.convert(point, to: self.supporter), with: event) {
+            return self.supporter
         }
         if self.button.frame.contains(point) {
             return self.button.view

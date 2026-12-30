@@ -84,9 +84,14 @@ final class SettingsScreenComponent: Component {
         /// Inside the look switch's layout (`runLookSwitch`): the bar's glass and the colours fade with it.
         private var isSwitchingLook = false
 
+        @objc private func supportersChanged() {
+            self.state?.updated(transition: .immediate)
+        }
+
         override init(frame: CGRect) {
             super.init(frame: frame)
             self.core.host = self
+            NotificationCenter.default.addObserver(self, selector: #selector(self.supportersChanged), name: PawlyGramSupporters.changed, object: nil)
             self.core.install(in: self)
             // The account's photos as today's Settings lists them ("Public Photo" on the fallback).
             self.core.photoView.isSettings = true
@@ -291,7 +296,7 @@ final class SettingsScreenComponent: Component {
                 self.rowActions = rows.actions
                 self.accountMenus = rows.accountMenus
                 let footerStyle = ProfileSectionStackView.FooterStyle(color: pageGradient != nil ? cardColors.label : theme.list.freeTextColor, fontSize: component.presentationData.listsFontSize.itemListBaseHeaderFontSize, linkHighlightColor: cardColors.linkHighlight)
-                stackHeight = self.sectionStackView.measure(sections: rows.sections, width: cardWidth, firstCardGap: 0.0, cardSpacing: ProfileHeaderMetrics.cardSpacing, context: component.context, theme: theme, footerStyle: footerStyle, colors: cardColors, transition: transition)
+                stackHeight = self.sectionStackView.measure(sections: rows.sections, width: cardWidth, firstCardGap: 0.0, cardSpacing: 20.0, context: component.context, theme: theme, footerStyle: footerStyle, colors: cardColors, transition: transition)
             }
 
             var contentHeight = availableSize.height
