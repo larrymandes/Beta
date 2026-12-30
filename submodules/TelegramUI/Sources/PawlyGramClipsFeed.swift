@@ -28,9 +28,18 @@ struct PawlyGramClipOrder {
     static func spaceSounds(_ clips: inout [PawlyGramClip], fixed: Int) {
         let start = min(clips.count, max(1, fixed))
         for i in start..<clips.count {
-            guard let sound = clips[i].musicId, clips[i - 1].musicId == sound else { continue }
-            if let j = ((i + 1)..<clips.count).first(where: { clips[$0].musicId != sound }) {
-                clips.swapAt(i, j)
+            guard let sound = clips[i].musicId else { continue }
+            let recent = clips[max(0, i - 4)..<i].compactMap { $0.musicId }
+            guard recent.contains(sound) else { continue }
+            let candidates = (i + 1)..<clips.count
+            let fresh = candidates.first { j in
+                guard let id = clips[j].musicId else { return false }
+                return !recent.contains(id)
+            }
+            if let fresh {
+                clips.swapAt(i, fresh)
+            } else if clips[i - 1].musicId == sound, let next = candidates.first(where: { clips[$0].musicId != sound }) {
+                clips.swapAt(i, next)
             }
         }
     }

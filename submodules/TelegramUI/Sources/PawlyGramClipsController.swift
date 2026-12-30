@@ -277,15 +277,7 @@ final class PawlyGramClipsController: ViewController {
         statusBar.statusBarStyle = .White
         setLanguage(language)
         let icon = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
-            UIColor.black.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 1, y: 7, width: 4, height: 16), cornerRadius: 2).fill()
-            let shape = UIBezierPath(roundedRect: CGRect(x: 7, y: 2, width: 21, height: 26), cornerRadius: 6)
-            shape.move(to: CGPoint(x: 14, y: 9))
-            shape.addLine(to: CGPoint(x: 22, y: 15))
-            shape.addLine(to: CGPoint(x: 14, y: 21))
-            shape.close()
-            shape.usesEvenOddFillRule = true
-            shape.fill()
+            PawlyGramClipsSettings.drawClipsGlyph(.black)
         }.withRenderingMode(.alwaysTemplate)
         tabBarItem.image = icon
         tabBarItem.selectedImage = icon
@@ -715,7 +707,7 @@ final class PawlyGramClipsController: ViewController {
         tabGlass.isHidden = tabs.isHidden
         var offset: CGFloat = 0
         for (i, button) in buttons.enumerated() {
-            button.isHidden = (i == 0 && !preferences.showLikes) || (i == 1 && !preferences.showComments)
+            button.isHidden = (i == 0 && !preferences.showLikes) || (i == 1 && hideCommentAction)
             if button.isHidden { continue }
             let showsValue = i < counters.count && preferences.showCounts
             let height: CGFloat = showsValue ? 62 : 46
@@ -1246,10 +1238,10 @@ final class PawlyGramClipsController: ViewController {
             guard !feed.loading else { return }
             let message: String
             if feed.recommendations.monitor.needsUpdate {
-                message = tr("Доступно новое обновление", "Update available")
+                message = tr("Обновите PawlyGram", "Update PawlyGram")
                 seenRow.isHidden = true
             } else if let reason = feed.disabledReason {
-                message = tr("Лента отключена", "Feed disabled") + "\n\n" + reason
+                message = reason.trimmingCharacters(in: .whitespacesAndNewlines)
                 seenRow.isHidden = true
             } else if !feed.permitted {
                 message = tr("Не удалось проверить доступность ленты", "Could not check feed availability")
@@ -1276,11 +1268,20 @@ final class PawlyGramClipsController: ViewController {
             }
             let repeatSeen = feed.canReplay
             let hint = repeatSeen ? tr("\nСбросить просмотренные", "\nReset watched clips") : tr("\nНажмите для обновления", "\nTap to refresh")
-            if feed.recommendations.monitor.needsUpdate {
-                let text = NSMutableAttributedString(string: message + "\n\n")
-                text.append(NSAttributedString(string: tr("Обновить PawlyGram", "Update PawlyGram"), attributes: [.foregroundColor: UIColor.systemBlue]))
-                empty.setAttributedTitle(text, for: .normal)
+            if feed.recommendations.monitor.needsUpdate, let header = feed.recommendations.monitor.lastHeader {
+                let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+                let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+                let installed = tr("Установлена", "Installed") + " · \(currentVersion) (\(currentBuild))"
+                let latest = tr("Доступна", "Available") + " · \(header.version) (\(header.build))"
+                showFeedStatus(symbol: "arrow.down.circle.fill", title: message, detail: installed + "\n" + latest,
+                               action: tr("Обновить PawlyGram", "Update PawlyGram"))
+            } else if feed.disabledReason != nil {
+                let reason = message.isEmpty ? tr("Попробуйте зайти немного позже.", "Please check back later.") : message
+                showFeedStatus(symbol: "pause.circle.fill", title: tr("Лента на паузе", "Feed paused"),
+                               detail: reason, action: tr("Проверить снова", "Check again"))
             } else {
+                empty.backgroundColor = .clear
+                empty.accessibilityLabel = nil
                 empty.setAttributedTitle(nil, for: .normal)
                 empty.setTitle(message + (feed.hasOlder ? "" : hint), for: .normal)
             }
@@ -1827,11 +1828,36 @@ final class PawlyGramClipsController: ViewController {
         feed.open(at: index)
     }
 
+    private func showFeedStatus(symbol: String, title: String, detail: String, action: String) {
+        let text = NSMutableAttributedString(string: "")
+        let blue = UIColor(red: 0.30, green: 0.67, blue: 1.0, alpha: 1)
+        if let image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 34)) {
+            let attachment = NSTextAttachment()
+            attachment.image = image.withTintColor(blue, renderingMode: .alwaysOriginal)
+            text.append(NSAttributedString(attachment: attachment))
+        }
+        func line(_ value: String, _ size: CGFloat, _ weight: UIFont.Weight, _ color: UIColor) {
+            text.append(NSAttributedString(string: "\n\n" + value, attributes: [
+                .font: UIFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color
+            ]))
+        }
+        line(title, 21, .bold, .white)
+        line(detail, 15, .regular, UIColor(white: 0.78, alpha: 1))
+        line(action, 17, .semibold, blue)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        empty.backgroundColor = UIColor(white: 0.105, alpha: 1)
+        empty.accessibilityLabel = [title, detail, action].joined(separator: ". ")
+        empty.setAttributedTitle(text, for: .normal)
+    }
+
     @objc private func emptyTapped() {
         if feed.recommendations.monitor.needsUpdate, let url = URL(string: "https://github.com/larrymandes/PawlyGram-iOS/releases/latest") {
             UIApplication.shared.open(url)
             return
         }
+        if feed.disabledReason != nil { feed.checkControl(force: true); return }
         if feed.anchored, let sharedPost {
             openPost(sharedPost.url, message: sharedPost.message, key: sourceKey)
             return
@@ -1850,7 +1876,7 @@ final class PawlyGramClipsController: ViewController {
         clearSender()
         resetStage()
         feed.recommendations.resetSeen()
-        feed.reset(liked: false)
+        feed.reset(liked: false, reload: feed.shuffle)
         render()
     }
 
@@ -1874,6 +1900,20 @@ final class PawlyGramClipsController: ViewController {
     @objc private func refresh() {
         guard !refreshing else { return }
         markDisplayedFriend()
+        if let clip = current, let id = feed.learningId(clip) {
+            feed.recommendations.noteDisplay(id)
+            if currentPlayer.hasFrame {
+                let sample = viewing
+                feed.recommendations.record(id) { value in
+                    if sample.id == id && sample.seconds > 0 {
+                        value.saveSample(sample)
+                        if !value.seen || sample.points > value.watched { value.watched = sample.points }
+                    }
+                    value.seen = true
+                    value.replayable = nil
+                }
+            }
+        }
         sharedPost = nil
         sourceKey = nil
         lastWatched = nil
@@ -1953,16 +1993,25 @@ final class PawlyGramClipsController: ViewController {
         render()
     }
 
+    private var hideCommentAction: Bool {
+        guard preferences.showComments else { return true }
+        return current.map { feed.noDiscussion($0) } ?? false
+    }
+
     private func updateButtons() {
         guard let clip = current, buttons.count == 4 else { return }
         let liked = feed.liked(clip, source: sourceMessage(for: clip))
         likeButton?.tintColor = liked ? .systemPink : .white
         likeButton?.isSelected = liked
         likeIcon?.tintColor = liked ? .systemPink : .white
+        if buttons[1].isHidden != hideCommentAction {
+            layoutActions()
+            layoutInfo()
+        }
         buttons[1].isEnabled = clip.channelId != nil || feed.canLocate(clip)
         buttons[1].alpha = clip.channelId != nil ? 1 : (buttons[1].isEnabled ? 0.72 : 0.45)
         likeButton?.accessibilityHint = sourceMessage(for: clip) != nil
-            ? tr("Добавить в «Нравится» и поставить реакцию в чате", "Save to Likes and react in chat")
+            ? tr("Сохранить, поставить реакцию в чате и на найденном посте канала", "Save and react in chat and on the matching channel post")
             : clip.channelId == nil ? tr("Сохранится на устройстве", "Saved on this device") : nil
         let values = [clip.counts[0], feed.comments(clip), clip.counts[2]]
         for (i, value) in values.enumerated() {
@@ -2214,6 +2263,7 @@ final class PawlyGramClipsController: ViewController {
         guard (mini || showing), !returningFromMessage, UIApplication.shared.applicationState == .active, activeComments == nil, presentedViewController == nil,
               pagingAnimator == nil, pagingOffset == 0, let clip = current,
               currentPlayer.hasFrame, !currentPlayer.isPausedVideo else { watchTicks = 0; viewing.last = nil; return }
+        if let id = feed.learningId(clip) { feed.recommendations.noteDisplay(id) }
         if let id = feed.learningId(clip), currentPlayer.advancing {
             viewing.sample(id: id, time: CACurrentMediaTime(), progress: currentPlayer.progress,
                            slide: currentPlayer.visibleSlide, count: clip.photos.count)
@@ -2378,7 +2428,7 @@ final class PawlyGramClipsController: ViewController {
         var groups: [UIMenuElement] = [share]
         if reviewBar.editor.admin, !feed.reviewing, !feed.friends, !feed.likedOnly,
            let clip = current, let mid = clip.channelId, sourceMessage(for: clip) == nil {
-            groups.append(UIAction(title: tr("Удалить из публикаций", "Remove publication"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+            groups.append(UIAction(title: tr("Убрать из рекомендаций", "Unlist from recommendations"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
                 self?.confirmRemoval(clip, mid: mid)
             })
         }
@@ -2433,14 +2483,14 @@ final class PawlyGramClipsController: ViewController {
 
     private func confirmRemoval(_ clip: PawlyGramClip, mid: Int32) {
         guard current?.id == clip.id, current?.channelId == mid, reviewBar.editor.admin else { return }
-        let alert = UIAlertController(title: tr("Удалить клип для всех?", "Remove clip for everyone?"),
-            message: tr("Клип @\(clip.handle) исчезнет из рекомендаций после обновления индекса. Бот также попробует удалить пост №\(mid) из канала.",
-                        "The clip by @\(clip.handle) will leave recommendations after the index updates. The bot will also try to delete channel post #\(mid)."),
+        let alert = UIAlertController(title: tr("Убрать из рекомендаций?", "Unlist this clip?"),
+            message: tr("Клип @\(clip.handle) исчезнет из рекомендаций после обновления индекса. Пост №\(mid) останется в канале. Для удаления из канала отправьте боту /deletepost \(mid) и подтвердите действие.",
+                        "The clip by @\(clip.handle) will leave recommendations after the index updates. Channel post #\(mid) will remain. To delete it, send /deletepost \(mid) to the bot and confirm."),
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: tr("Удалить", "Delete"), style: .destructive) { [weak self] _ in
             guard let self, self.current?.id == clip.id, self.current?.channelId == mid else { return }
-            self.reviewBar.editor.send("remove \(mid) \(clip.id)", reply: nil, context: self.context) { [weak self] result in
+            self.reviewBar.editor.send("unlist \(mid) \(clip.id)", reply: nil, context: self.context) { [weak self] result in
                 guard let self else { return }
                 guard result == "deleted" || result == "unlisted" else {
                     self.notice(self.tr("Бот не подтвердил удаление. Проверьте /status", "Deletion not confirmed. Check /status"))

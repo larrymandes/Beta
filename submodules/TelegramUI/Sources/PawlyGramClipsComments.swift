@@ -109,6 +109,10 @@ private final class ClipCommentCell: UITableViewCell {
     private var profileStatus: EmojiTextAttachmentView?
     private let relation = UILabel()
     var relationPeer: EnginePeer.Id?
+    var explainBadge: ((String) -> Void)?
+    @objc private func badgeTapped() {
+        if let text = relation.text, !relation.isHidden { explainBadge?(text) }
+    }
     func badge(_ text: String?) {
         relation.text = text
         relation.isHidden = text?.isEmpty != false
@@ -167,8 +171,11 @@ private final class ClipCommentCell: UITableViewCell {
         contentView.addSubview(authorButton)
         relation.font = .systemFont(ofSize: 11, weight: .medium)
         contentView.addSubview(supporter)
-        relation.textColor = UIColor(white: 0.94, alpha: 1)
-        relation.backgroundColor = UIColor(white: 0.22, alpha: 1)
+        relation.textColor = .secondaryLabel
+        relation.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.13)
+        relation.isUserInteractionEnabled = true
+        relation.accessibilityTraits = .button
+        relation.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(badgeTapped)))
         relation.adjustsFontSizeToFitWidth = true
         relation.minimumScaleFactor = 0.85
         relation.layer.cornerRadius = 5
@@ -270,6 +277,7 @@ private final class ClipCommentCell: UITableViewCell {
             contentView.addSubview(icon)
             profileStatus = icon
         }
+        explainBadge = nil
         relationPeer = peer?.id
         badge(nil)
         authorButton.setTitle(name, for: .normal)
@@ -442,7 +450,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     private var pendingEntities: [MessageTextEntity] = []
     private var deleted = Set<EngineMessage.Id>()
     private var menuVisible = false
-    private var pendingDeletion: EngineMessage?
+    private var pendingMenuAction: (() -> Void)?
     private var retryThread = false
     private var retryPage = false
     var updatedCount: ((Int) -> Void)?
@@ -451,7 +459,9 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     var standardKeyboardHeight: (() -> CGFloat?)?
     private weak var playing: ClipVoiceRow?
     private var recording = false
-    private let popularFirst: Bool
+    private var filters: PawlyGramClipsSettings
+    private var popularFirst: Bool { filters.popularFirst }
+    private var mayDeleteInDiscussion = false
     private var ranking: [EngineMessage.Id: Int] = [:]
     private var stickerPresentation: PresentationContext?
     private var threadCounts: [EngineMessage.Id: Int] = [:]
@@ -586,7 +596,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     init(context: AccountContext, hearts: ClipHeartWriter, postId: EngineMessage.Id, count: Int, russian: Bool) {
         self.context = context
         self.hearts = hearts
-        self.popularFirst = PawlyGramClipsSettings(context: context).popularFirst
+        self.filters = PawlyGramClipsSettings(context: context)
         self.postId = postId
         self.total = count
         self.russian = russian
@@ -761,6 +771,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         slowmodeInterval = 0
         slowmodeUntil = 0
         root = nil
+        mayDeleteInDiscussion = false
         retryThread = false
         show(nil)
         updateSend()
@@ -797,6 +808,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             connect()
         } else if retryPage {
             reload()
+        } else if !loading, more, displayRows.isEmpty, let last = comments.last {
+            load(before: last.id.id)
         }
     }
 
@@ -891,7 +904,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                     self.ranking[message.id] = (self.reactions[message.id] ?? ClipHeart(message)).count
                 }
             }
-            self.resolveEmoji(combined)
+            self.resolveEmoji(combined.filter { !self.filteredOut($0) })
             self.more = addedAny && self.comments.count < Int(count)
             self.total = Int(count)
             self.updateNavigation()
@@ -914,22 +927,37 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
             // Telegram pages replies by date. Sample up to three pages for the first
             // ranking, then load on demand. Never move a row during a gesture.
-            if self.automaticPagesLeft > 0, self.more, !self.loading, self.comments.count < 120,
+            if (self.automaticPagesLeft > 0 || self.displayRows.isEmpty), self.more, !self.loading,
+               (self.comments.count < 120 || self.displayRows.isEmpty && self.comments.count < 300),
                !self.posting, !self.recording, self.playing == nil,
                !self.table.isDragging, !self.table.isDecelerating, self.table.contentOffset.y <= 4,
                let last = self.comments.last, last.id.id != before {
-                self.automaticPagesLeft -= 1
+                self.automaticPagesLeft = max(0, self.automaticPagesLeft - 1)
                 self.load(before: last.id.id)
             } else {
                 self.automaticPagesLeft = 0
+                if self.more && self.displayRows.isEmpty {
+                    self.show(self.tr("Показать ещё", "Show more"))
+                }
             }
         }))
+    }
+
+    private func filteredOut(_ message: EngineMessage) -> Bool {
+        if let author = message.author, filters.ignoredCommenters[String(author.id.toInt64())] != nil { return true }
+        if !filters.showVoiceComments || !filters.showStickerComments {
+            for case let file as TelegramMediaFile in message.media {
+                if file.isVoice && !filters.showVoiceComments { return true }
+                if !filters.showStickerComments && (file.isSticker || file.isAnimatedSticker || file.isVideoSticker) { return true }
+            }
+        }
+        return false
     }
 
     private func rebuildRows() {
         let rootId = self.root
         var byId: [EngineMessage.Id: EngineMessage] = [:]
-        for message in comments where !deleted.contains(message.id) {
+        for message in comments where !deleted.contains(message.id) && !filteredOut(message) {
             byId[message.id] = message
         }
         func directParentId(of message: EngineMessage) -> EngineMessage.Id? {
@@ -993,6 +1021,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             }
         }
         displayRows = rows
+        if rows.isEmpty {
+            emptyLabel.text = comments.contains(where: filteredOut)
+                ? tr("Комментарии скрыты фильтрами", "Comments hidden by filters")
+                : tr("Оставьте первый комментарий", "Be the first to comment")
+        }
         table.backgroundView = rows.isEmpty && !loading && !retryThread && !retryPage ? emptyLabel : nil
     }
 
@@ -1075,6 +1108,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
             TelegramEngine.EngineData.Item.Peer.AppliedBoosts(id: peerId)
         ) |> deliverOnMainQueue).start(next: { [weak self] peer, interval, until, required, boosts in
             guard let self, self.root?.peerId == peerId else { return }
+            if case let .channel(channel)? = peer {
+                self.mayDeleteInDiscussion = channel.hasPermission(.deleteAllMessages)
+            } else {
+                self.mayDeleteInDiscussion = false
+            }
             let exempt = required.map { (boosts ?? -1) >= $0 } ?? false
             if case let .channel(channel)? = peer, channel.isRestrictedBySlowmode, !exempt {
                 self.slowmodeInterval = max(0, interval ?? 0)
@@ -1583,13 +1621,17 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let finish: () -> Void = { [weak self] in
             guard let self else { return }
             self.menuVisible = false
-            if let message = self.pendingDeletion {
-                self.pendingDeletion = nil
-                self.removeComment(message)
-            }
+            let action = self.pendingMenuAction
+            self.pendingMenuAction = nil
+            action?()
         }
         if let animator { animator.addCompletion { DispatchQueue.main.async(execute: finish) } }
         else { DispatchQueue.main.async(execute: finish) }
+    }
+
+    private func afterMenu(_ action: @escaping () -> Void) {
+        if menuVisible { pendingMenuAction = action }
+        else { action() }
     }
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
@@ -1611,11 +1653,17 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                     guard let self, let open = self.openProfile else { return }
                     self.dismiss(animated: true) { open(peer) }
                 })
-                if peer.id == self.context.account.peerId {
+                if peer.id != self.context.account.peerId {
+                    actions.append(UIAction(title: self.tr("Скрыть комментарии автора", "Hide this author"), image: UIImage(systemName: "eye.slash")) { [weak self] _ in
+                        self?.afterMenu { [weak self] in self?.hideCommenter(peer) }
+                    })
+                    actions.append(UIAction(title: self.tr("Пожаловаться", "Report"), image: UIImage(systemName: "flag"), attributes: .destructive) { [weak self] _ in
+                        self?.afterMenu { [weak self] in self?.reportComment(message) }
+                    })
+                }
+                if self.canDelete(message) {
                     actions.append(UIAction(title: self.tr("Удалить", "Delete"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
-                        guard let self else { return }
-                        if self.menuVisible { self.pendingDeletion = message }
-                        else { self.removeComment(message) }
+                        self?.afterMenu { [weak self] in self?.removeComment(message) }
                     })
                 }
             }
@@ -1623,7 +1671,57 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
+    private func canDelete(_ message: EngineMessage) -> Bool {
+        guard let root, message.id.peerId == root.peerId, message.id != root,
+              message.id.namespace == Namespaces.Message.Cloud, message.id.id > 0 else { return false }
+        return message.author?.id == context.account.peerId || mayDeleteInDiscussion
+    }
+
+    private func hideCommenter(_ peer: EnginePeer) {
+        guard peer.id != context.account.peerId else { return }
+        let alert = UIAlertController(title: tr("Скрыть комментарии?", "Hide comments?"),
+            message: peer.compactDisplayTitle + "\n" + tr("Вернуть автора можно в настройках клипов в разделе «Комментарии». Это не блокирует личные сообщения.", "Restore this author in Clips Settings → Comments. Private messages are unaffected."), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: tr("Скрыть", "Hide"), style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.filters = PawlyGramClipsSettings(context: self.context)
+            self.filters.ignoredCommenters[String(peer.id.toInt64())] = peer.compactDisplayTitle
+            self.filters.save(context: self.context)
+            if let target = self.replyTarget, self.comments.contains(where: { $0.id == target && $0.author?.id == peer.id }) {
+                self.cancelReply()
+            }
+            self.playing?.stop()
+            self.rebuildRows()
+            self.table.reloadData()
+            if self.displayRows.isEmpty && self.more && !self.loading, let last = self.comments.last {
+                self.load(before: last.id.id)
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func reportComment(_ message: EngineMessage) {
+        guard let root, message.id.peerId == root.peerId, message.id != root,
+              message.author?.id != context.account.peerId, !deleted.contains(message.id) else { return }
+        composer.dismissInput()
+        context.sharedContext.makeContentReportScreen(context: context, subject: .messages([message.id]),
+            forceDark: traitCollection.userInterfaceStyle == .dark, present: { [weak self] screen in
+                guard let self, self.viewIfLoaded?.window != nil else { return }
+                self.presentAboveSheet(screen)
+            }, completion: {}, requestSelectMessages: nil)
+    }
+
     private func showRelationship(_ peer: EnginePeer, in cell: ClipCommentCell) {
+        guard filters.showRelationships else { return }
+        cell.explainBadge = { [weak self] label in
+            guard let self else { return }
+            let reason = label == self.tr("Друг", "Friend")
+                ? self.tr("В вашей личной переписке нашли ссылку на TikTok. Её могли отправить вы или собеседник.", "A TikTok link was found in your private chat. Either of you may have sent it.")
+                : self.tr("У вас есть личная переписка. В проверенных сообщениях мы пока не нашли ссылок на TikTok.", "You have a private chat. We haven’t found any TikTok links in the messages checked.")
+            let alert = UIAlertController(title: label, message: reason + "\n\n" + self.tr("Эту метку видите только вы. Отключить её можно в настройках клипов в разделе «Комментарии».", "Only you see this label. Hide labels in Clips Settings → Comments."), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: self.tr("Понятно", "OK"), style: .default))
+            self.present(alert, animated: true)
+        }
         let id = peer.id
         guard id != context.account.peerId, case let .user(user) = peer, user.botInfo == nil, !peer.isDeleted else { return }
         if knownShares.contains(id) {
@@ -1696,8 +1794,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     private func removeComment(_ message: EngineMessage) {
-        guard !posting, let root, message.author?.id == context.account.peerId,
-              message.id.peerId == root.peerId, message.id != root, !deleted.contains(message.id) else { return }
+        guard !posting, canDelete(message), !deleted.contains(message.id) else { return }
         if replyTarget == message.id { cancelReply() }
         dissolve(message.id)
         var positions: [EngineMessage.Id: CGFloat] = [:]

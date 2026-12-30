@@ -214,6 +214,7 @@ struct PGTopicEntry: Codable {
 struct PGDirectory: Decodable {
     let subjects: [PGTopicEntry]?
     let sponsors: [Int64]?
+    let withdrawn: Set<Int32>?
     struct Part: Decodable {
         let bucket: Int
         let mid: Int32
@@ -313,6 +314,7 @@ struct PGHistory: Codable {
         // Preserve the evidence after a range has aged out of the active window.
         var features: [UInt16: Double]?
         var author: UInt64?
+        var sound: UInt64?
         var photo: Bool?
         var slides: Int?
         var totalSlides: Int?
@@ -339,6 +341,15 @@ struct PGHistory: Codable {
             let extra = (liked ? 5 : 0) + (commented ? 3 : 0) + (shared ? 7 : 0)
             return Double(min(8, max(-8, watched + extra)))
         }
+    }
+
+    // Display order, unlike Event.at, is unaffected by late network acknowledgments.
+    var recentDisplays: [UInt64]?
+    mutating func noteDisplay(_ id: UInt64) {
+        var ids = recentDisplays ?? []
+        ids.removeAll { $0 == id }
+        ids.append(id)
+        recentDisplays = Array(ids.suffix(12))
     }
 
     var adjustments: [UInt16: Double]?
@@ -370,7 +381,7 @@ struct PGHistory: Codable {
     }
 
     mutating func resetSeen() {
-        for id in Array(events.keys) where events[id]?.seen == true {
+        for id in Array(events.keys) where events[id]?.seen == true && events[id]?.liked != true {
             events[id]?.replayable = true
         }
     }
@@ -503,15 +514,24 @@ final class PGRanker {
         return history.hiddenAuthors.contains(snapshot.rows[i].author) || !history.hiddenTags.isDisjoint(with: features[i].keys)
     }
 
-    func learn(_ history: PGHistory, now: Double) -> (long: Table, recent: Table, authors: [UInt64: Double]) {
+    func learn(_ history: PGHistory, now: Double) -> (long: Table, recent: Table, authors: [UInt64: Double], sounds: [UInt64: Double]) {
         var long = Table(), recent = Table(), authors = [UInt64: Double]()
+        var sounds = [UInt64: Double]()
         var mass = 0.0, recentMass = 0.0
         for (id, event) in history.events {
-            guard event.points != 0, let weights = self.weights(id) ?? event.features else { continue }
+            guard event.points != 0 else { continue }
             let age = max(0, now - event.at) / 86400
             let a = pow(2.0, -age / 21), b = pow(2.0, -age / 1.5)
-            let author = snapshot.byTikTokId[id].map { snapshot.rows[$0].author } ?? event.author ?? 0
+            let row = snapshot.byTikTokId[id].map { snapshot.rows[$0] }
+            let author = row?.author ?? event.author ?? 0
+            let sound = event.sound ?? row?.sound ?? 0
+            if sound != 0 {
+                // A video like is a weak music preference. Repeated skips still matter.
+                let signal = max(-5.0, min(5.0, event.points))
+                sounds[sound, default: 0] += signal * pow(2.0, -age / 5.0)
+            }
             if author != 0 { authors[author, default: 0] += event.points * a }
+            guard let weights = self.weights(id) ?? event.features else { continue }
             let scale = event.points / max(1.0, weights.values.reduce(0,+))
             mass += max(0, event.points) / 7 * a
             recentMass += max(0, event.points) / 7 * b
@@ -540,7 +560,7 @@ final class PGRanker {
         for (tag, adjustment) in history.adjustments ?? [:] where adjustment.isFinite {
             long[tag, default: 0] += min(12, max(-12, adjustment))
         }
-        return (long, recent, authors)
+        return (long, recent, authors, sounds)
     }
 
     struct Pick {
@@ -549,6 +569,7 @@ final class PGRanker {
         let topic: UInt16?
         let weight: Double
         let authorWeight: Double
+        let soundWeight: Double
         let languageMatch: Bool
     }
     func page(history: PGHistory, reserved: Set<UInt64>, previous: [UInt64], language: UInt8, now: Double, includeSeen: Bool = false, minDay: Int = 0) -> [Pick] {
@@ -557,13 +578,15 @@ final class PGRanker {
         for (tag, w) in model.long {
             for parent in tags[tag]?.parents ?? [] { near[parent] = max(near[parent] ?? 0, w) }
         }
-        // Reset reopens everything, but give the last few watches a later slot.
+        // A reset never reopens liked or explicitly rejected clips.
         let justSeen = Set(history.events.filter { $0.value.replayable == true }
             .sorted { $0.value.at > $1.value.at }.prefix(10).map { $0.key })
+        let impressions = history.recentDisplays ?? []
+        let recentIds = Set(impressions).union(justSeen)
         var pools = Array(repeating: [(Double, Int)](), count: 5)
         for (i, row) in snapshot.rows.enumerated() {
             if Int(row.day) < minDay || reserved.contains(row.tiktokId) || history.hiddenAuthors.contains(row.author) { continue }
-            if let event = history.events[row.tiktokId], event.mark < 0 || (event.excludedAsSeen && !includeSeen) { continue }
+            if let event = history.events[row.tiktokId], event.liked || event.mark < 0 || (event.excludedAsSeen && !includeSeen) { continue }
             let weights = features[i]
             if !history.hiddenTags.isDisjoint(with: weights.keys) { continue }
             func affinity(_ table: Table) -> Double {
@@ -582,10 +605,11 @@ final class PGRanker {
             let arrival = pow(2.0, -channelAge / 7.0)
             let fresh = row.created == 0 ? 0.0 : pow(2.0, -max(0, age) / 2592000)
             var bias = 0.12 * Double(row.popularity) / 255.0 + Double.random(in: 0..<0.22)
-            if justSeen.contains(row.tiktokId) { bias -= 3 }
+            if recentIds.contains(row.tiktokId) { bias -= 3 }
             bias += 0.15 * arrival
             if row.language == language { bias += 0.08 }
-            bias += 0.17 * tanh((model.authors[row.author] ?? 0) / 5)
+            bias += 0.34 * tanh((model.authors[row.author] ?? 0) / 8)
+            bias += 0.13 * tanh((model.sounds[row.sound] ?? 0) / 7)
             pools[0].append((bias + a + 0.15 * b + 0.07 * fresh, i))
             if b > 0.01 { pools[1].append((bias + b + 0.15 * a, i)) }
             if neighbor > 0 && a < 0.25 { pools[2].append((bias + 0.4 * tanh(neighbor / 5) + min(0, a), i)) }
@@ -593,7 +617,8 @@ final class PGRanker {
             if a <= 0.25 { pools[4].append((Double.random(in: 0..<1) + 0.1 * bias + min(0, a), i)) }
         }
         for i in pools.indices { pools[i].sort { $0.0 > $1.0 } }
-        var trail = previous.suffix(9).compactMap { snapshot.byTikTokId[$0] }
+        var trail = (previous.isEmpty ? impressions : previous).suffix(9).compactMap { snapshot.byTikTokId[$0] }
+        let hasAlternative = pools[0].count > 1
         var selected = Set<Int>()
         var output = [Pick]()
         for slot in [0,1,0,2,0,3,1,0,4,0] {
@@ -610,6 +635,7 @@ final class PGRanker {
             for (source, level) in [(slot,0),(0,0),(4,0),(0,1),(0,2),(0,3),(0,4)] {
                 for (_, i) in pools[source] where !selected.contains(i) {
                     let row = snapshot.rows[i]
+                    if output.isEmpty && hasAlternative && row.tiktokId == impressions.last { continue }
                     if level < 2 && row.author > 0 && (last?.author == row.author || (authors[row.author] ?? 0) >= 2) { continue }
                     if row.sound > 0 {
                         if level < 3 && sounds.contains(row.sound) { continue }
@@ -635,7 +661,8 @@ final class PGRanker {
             let signals = features[i].map { ($0.key, $0.value * (table[$0.key] ?? 0)) }
             let best = signals.max { $0.1 < $1.1 }
             output.append(Pick(id: row.tiktokId, reason: reason, topic: best?.0, weight: best?.1 ?? 0,
-                               authorWeight: model.authors[row.author] ?? 0, languageMatch: row.language == language))
+                               authorWeight: model.authors[row.author] ?? 0,
+                               soundWeight: model.sounds[row.sound] ?? 0, languageMatch: row.language == language))
         }
         return output
     }

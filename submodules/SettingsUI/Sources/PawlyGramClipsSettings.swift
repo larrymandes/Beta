@@ -11,6 +11,10 @@ import AccountContext
 
 public struct PawlyGramClipsSettings: Equatable {
     public var popularFirst = true
+    public var showRelationships = true
+    public var showVoiceComments = true
+    public var showStickerComments = true
+    public var ignoredCommenters: [String: String] = [:]
     public var startupPreload = true
     public var privateClips = true
     public var groupClips = false
@@ -55,6 +59,7 @@ public struct PawlyGramClipsSettings: Equatable {
         let saved = UserDefaults.standard.dictionary(forKey: Self.key(context)) ?? [:]
         if let days = saved["friendDays"] as? Int, [0, 1, 7, 30, 90].contains(days) { friendDays = days }
         if let size = saved["videoCacheMB"] as? Int, [0, 8, 24, 48].contains(size) { videoCacheMB = size }
+        ignoredCommenters = saved["ignoredCommenters"] as? [String: String] ?? [:]
         selectedChats = saved["selectedChats"] as? [String: String] ?? [:]
         excludedChats = saved["excludedChats"] as? [String: String] ?? [:]
         if saved["recommendations"] == nil && saved["shuffle"] as? Bool == true { recommendations = false }
@@ -66,7 +71,7 @@ public struct PawlyGramClipsSettings: Equatable {
     }
 
     public func save(context: AccountContext) {
-        var values: [String: Any] = ["friendDays": friendDays, "videoCacheMB": videoCacheMB, "selectedChats": selectedChats, "excludedChats": excludedChats]
+        var values: [String: Any] = ["friendDays": friendDays, "videoCacheMB": videoCacheMB, "selectedChats": selectedChats, "excludedChats": excludedChats, "ignoredCommenters": ignoredCommenters]
         for option in ClipsOption.allCases {
             values[option.rawValue] = self[keyPath: option.path]
         }
@@ -81,11 +86,15 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
+    case relationships, voiceComments, stickerComments
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
     case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
+        case .relationships: return \.showRelationships
+        case .voiceComments: return \.showVoiceComments
+        case .stickerComments: return \.showStickerComments
         case .popular: return \.popularFirst
         case .startup: return \.startupPreload
         case .privateClips: return \.privateClips
@@ -191,7 +200,11 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "smallCache": return PresentationResourcesSettings.photosBlue
         case "shuffle": return tile("shuffle", .systemIndigo)
         case "likes": return tile("heart.fill", .systemPink)
-        case "comments": return PresentationResourcesSettings.messages
+        case "comments", "discussion": return PresentationResourcesSettings.messages
+        case "relationships": return tile("person.2.fill", .systemBlue)
+        case "voiceComments": return tile("mic.fill", .systemPurple)
+        case "stickerComments": return tile("face.smiling", .systemOrange)
+        case "ignore": return tile("person.crop.circle.badge.minus", .systemRed)
         case "counts": return tile("number", .systemGreen)
         case "preload": return PresentationResourcesSettings.download
         case "speed": return tile("forward.fill", .systemBlue)
@@ -254,14 +267,44 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
     }
 }
 
+public extension PawlyGramClipsSettings {
+    static let tileIcon: UIImage = {
+        let bounds = CGRect(x: 0, y: 0, width: 30, height: 30)
+        return UIGraphicsImageRenderer(size: bounds.size).image { renderer in
+            UIBezierPath(roundedRect: bounds, cornerRadius: 8).addClip()
+            let colors = [UIColor(red: 0.57, green: 0.40, blue: 1, alpha: 1).cgColor,
+                          UIColor(red: 0.27, green: 0.29, blue: 0.92, alpha: 1).cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: nil) {
+                renderer.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 24, y: 30), options: [])
+            }
+            renderer.cgContext.translateBy(x: 4.5, y: 4.5)
+            renderer.cgContext.scaleBy(x: 0.7, y: 0.7)
+            drawClipsGlyph(.white)
+        }
+    }()
+
+    static func drawClipsGlyph(_ color: UIColor) {
+        color.setFill()
+        UIBezierPath(roundedRect: CGRect(x: 1, y: 7, width: 4, height: 16), cornerRadius: 2).fill()
+        let shape = UIBezierPath(roundedRect: CGRect(x: 7, y: 2, width: 21, height: 26), cornerRadius: 6)
+        shape.move(to: CGPoint(x: 14, y: 9))
+        shape.addLine(to: CGPoint(x: 22, y: 15))
+        shape.addLine(to: CGPoint(x: 14, y: 21))
+        shape.close()
+        shape.usesEvenOddFillRule = true
+        shape.fill()
+    }
+}
+
 private enum ClipsPage: String {
-    case main, recommendations, transfer, feed, playback, friends, sources, storage, period, limit
+    case main, recommendations, transfer, feed, discussion, playback, friends, sources, storage, period, limit
 
     func title(_ ru: Bool) -> String {
         switch self {
         case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
         case .transfer: return ru ? "Перенос интересов" : "Transfer interests"
         case .recommendations: return ru ? "Рекомендации" : "Recommendations"
+        case .discussion: return ru ? "Комментарии" : "Comments"
         case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
         case .playback: return ru ? "Воспроизведение" : "Playback"
         case .friends: return ru ? "Друзья" : "Friends"
@@ -320,6 +363,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         let mode = settings.fitVideo ? (ru ? "Вписать" : "Fit") : (ru ? "Весь экран" : "Fill")
         link(0, .playback, mode + " · " + quality)
         link(0, .feed)
+        link(0, .discussion, settings.showComments ? "" : off)
         link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
         row(1, .header(ru ? "Для вас" : "For You"))
         link(1, .recommendations, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : (settings.recommendations ? (ru ? "По интересам" : "Personalized") : off))
@@ -358,14 +402,19 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
     case .feed:
         row(1, .header(ru ? "На экране" : "On screen"))
         toggle(1, .likes, ru ? "Лайки" : "Likes")
-        toggle(1, .comments, ru ? "Комментарии" : "Comments")
         toggle(1, .counts, ru ? "Счётчики" : "Counts")
-        row(1, .footer(ru ? "Лайк на клипе из чата сохраняет его в «Нравится» и ставит ❤️ на сообщении. Реакцию видят участники чата." : "Liking a clip from a chat saves it to Likes and reacts to the original message with ❤️. Others in the chat can see your reaction."))
-        if settings.showComments {
-            row(2, .header(ru ? "Комментарии" : "Comments"))
-            toggle(2, .popular, ru ? "Сначала популярные" : "Most liked first")
-            row(2, .footer(ru ? "Выключите, чтобы видеть новые комментарии первыми." : "Turn off to see the newest comments first."))
-        }
+        row(1, .footer(ru ? "Лайк из чата сохраняет клип в «Нравится» и ставит ❤️ на сообщении. Если в канале есть этот клип, сердечко появится и под публикацией." : "A like saves the clip and reacts to the chat message. If the clip is in the channel, its post gets a heart too."))
+    case .discussion:
+        toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
+        toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")
+        row(1, .header(ru ? "Показывать в обсуждениях" : "Show in discussions"))
+        toggle(1, .relationships, ru ? "Метки «Друг» и «Знакомый»" : "Friend and Known labels")
+        toggle(1, .voiceComments, ru ? "Голосовые сообщения" : "Voice messages")
+        toggle(1, .stickerComments, ru ? "Стикеры" : "Stickers")
+        row(1, .footer(ru ? "Нажмите на метку рядом с именем, чтобы узнать, почему она появилась." : "Tap a label next to a name to see why it appears."))
+        let count = settings.ignoredCommenters.count
+        row(2, .choose(ru ? "Скрытые пользователи" : "Hidden users", count == 0 ? (ru ? "Нет" : "None") : String(count), "ignore"))
+        row(2, .footer(ru ? "Чтобы скрыть автора, удерживайте его комментарий. Фильтры действуют только для вас в «Клипах» и не блокируют личные сообщения." : "Hold a comment to hide its author. These filters only apply to your Clips and do not block private messages."))
     case .playback:
         row(0, .header(ru ? "Звук и качество" : "Sound and quality"))
         toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
@@ -482,10 +531,11 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         }
         let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
         let ru = strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
-        if command == "add" || command == "exclude" {
+        if command == "add" || command == "exclude" || command == "ignore" {
+            let ignoring = command == "ignore"
             let include = command == "add"
-            let title = include ? (ru ? "Показывать" : "Include") : (ru ? "Не показывать" : "Exclude")
-            let list = include ? model.current.selectedChats : model.current.excludedChats
+            let title = ignoring ? (ru ? "Скрытые пользователи" : "Hidden users") : include ? (ru ? "Показывать" : "Include") : (ru ? "Не показывать" : "Exclude")
+            let list = ignoring ? model.current.ignoredCommenters : include ? model.current.selectedChats : model.current.excludedChats
             let ids = list.keys.compactMap { key -> EnginePeer.Id? in
                 guard let value = Int64(key) else { return nil }
                 return EnginePeer.Id(value)
@@ -505,10 +555,12 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
                         for (id, value) in peers where id != context.account.peerId && id.namespace != Namespaces.Peer.SecretChat {
                             let key = String(id.toInt64())
                             values[key] = EnginePeer(value.peer).compactDisplayTitle
+                            if ignoring { continue }
                             if include { model.current.excludedChats[key] = nil }
                             else { model.current.selectedChats[key] = nil }
                         }
-                        if include { model.current.selectedChats = values }
+                        if ignoring { model.current.ignoredCommenters = values }
+                        else if include { model.current.selectedChats = values }
                         else { model.current.excludedChats = values }
                         model.commit()
                     })
@@ -532,8 +584,8 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         while let next = presenter.presentedViewController { presenter = next }
         let ru = model.context.sharedContext.currentPresentationData.with { $0.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru") }
         let message = ru
-            ? "Настройки этого аккаунта вернутся к исходным. Исключения для чатов во вкладке «Друзья» будут удалены. Лайки, просмотры, интересы, скрытые авторы и темы сохранятся."
-            : "Restores defaults for this account and removes Friends chat exceptions. Likes, watch history, interests, hidden creators and topics are kept."
+            ? "Настройки этого аккаунта вернутся к исходным. Списки исключений в «Друзьях» и скрытых пользователей в комментариях очистятся. Лайки, просмотры, интересы, скрытые авторы и темы сохранятся."
+            : "Restores defaults for this account and clears Friends exceptions and hidden commenters. Likes, watch history, interests, hidden creators and topics are kept."
         let alert = UIAlertController(title: ru ? "Сбросить настройки клипов?" : "Reset Clips settings?", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: ru ? "Отмена" : "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: ru ? "Сбросить" : "Reset", style: .destructive) { _ in
@@ -556,7 +608,8 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "сбросить настройки", "reset settings"]),
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
-        (.feed, ["лайки", "реакции", "комментарии", "comments", "likes"]),
+        (.feed, ["лайки", "реакции", "likes"]),
+        (.discussion, ["комментарии", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
         (.playback, ["звук", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),

@@ -257,7 +257,7 @@ enum SettingsRowBuilder {
             if !cardRows.isEmpty {
                 sections.append(ProfileSectionStackView.Section(id: "settings.\(section.rawValue)", header: nil, rows: cardRows, footer: nil))
                 if section == .proxy {
-                    let clips = disclosure("pawlygram.clips", icon: PresentationResourcesSettings.camera, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips)
+                    let clips = disclosure("pawlygram.clips", icon: PawlyGramClipsSettings.tileIcon, title: PawlyGramClipsSettings.title(language), destination: .pawlyGramClips)
                     sections.append(ProfileSectionStackView.Section(id: "settings.pawlygram.clips", header: nil, rows: [clips], footer: nil))
                 }
             }

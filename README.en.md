@@ -53,13 +53,13 @@ This guide covers `main`. Some features may arrive in the next release. Each rel
 | --- | --- |
 | **For You** | Public clips from [@pawlygramvideos](https://t.me/pawlygramvideos), ranked using views, skips and reactions in this feed. See why a clip was recommended or hide an author or topic. |
 | **Friends** | By default, unwatched clips you sent and received in private chats over the last seven days. Include groups, channels and bots, select specific chats or add exceptions. |
-| **Liked** | Channel posts you reacted to with ❤️ on Telegram, newest first. |
+| **Liked** | Clips you liked in chats or Friends, alongside channel posts you reacted to with ❤️. |
 
 - **From chat to feed.** Open a link and swipe in either direction within that chat. Each share is a separate entry. Tap a long note to expand it or tap the name to reply in the original chat. Tap **Friends** to return to all selected chats.
 - **Video and photos.** Tap to pause, hold either edge for 2× playback or swipe across photos. Drag along the dots to jump to a photo. Pinch to zoom and temporarily hide the controls.
 - **Mini player.** Select **… → Watch in Chats** to keep watching while you message. Drag the top edge to move the player or tap it to return to the feed.
 - **Save to Photos.** When available, save a video, the current photo or a complete carousel from the clip menu.
-- **Discussions.** Channel posts support threaded replies, voice messages, reactions and stickers. The most popular loaded threads appear first by default.
+- **Discussions.** Reply with text, voice messages or stickers. Tap a Friend or Known label to see why it appears. Hold a comment to hide its author or report it through Telegram. Group administrators with permission to delete messages can remove comments by other people.
 
 > **Comments are public.** Posting a comment sends a message from your Telegram account to the linked discussion group. Tap the sender’s name to reply in the original chat instead.
 
@@ -72,14 +72,15 @@ Open **Settings → Clips Settings** or use the **…** menu in the player.
 | --- | --- |
 | **Recommendations** | Choose personalized ranking or shuffle. View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
 | **Exceptions** | In Recommendations, hide multiple creators or topics at once. Swipe left on an entry to bring it back. |
-| **Feed and reactions** | Hide counts and controls or change the comment order. |
+| **Feed and reactions** | Hide likes or counts. |
+| **Comments** | Change the order, hide labels, voice messages or stickers, and manage hidden commenters. |
 | **Playback** | New installations enable **Best quality (HD)** and **Fill screen**. Fill screen zooms only portrait videos close to 9:16. **Fit to screen** keeps more detail at the edges. With HD off, the player prefers standard quality and keeps other streams available as backups. |
 | **Friends** | Choose chats and time range, include watched clips, and control chat browsing and reply preparation. |
 | **Data and cache** | Manage preloading, clear cached media and set the video fragment limit. The default is 24 MB. |
 
-**Reset Clips settings** restores defaults for this account and clears Friends chat exceptions. Likes, watch history, interests, hidden creators and topics are kept.
+**Reset Clips settings** restores defaults for this account and clears Friends chat exceptions and hidden commenters. Likes, watch history, interests, hidden creators and topics are kept.
 
-Tap the active **For You** or **Friends** tab again to refresh. Watch history, watched markers in Friends and recommendations have separate reset controls.
+Tap the active **For You** or **Friends** tab again to refresh. Reset watched clips to see recommendations again. Liked and hidden clips stay excluded. Watch history and watched markers in Friends have separate reset controls.
 
 <a id="privacy"></a>
 ## Data and privacy
@@ -98,7 +99,7 @@ Tap the active **For You** or **Friends** tab again to refresh. Watch history, w
 
 When you open a clip from a chat or Friends, PawlyGram looks for the same clip in the public channel. Tap the comments icon to open its discussion. This lookup may take a few seconds. To reply in the original chat, tap the name.
 
-If no match is found, the heart is stored locally and the clip stays out of the Liked feed. The count shown below the heart comes from TikTok. Telegram reactions do not change it.
+When PawlyGram confirms there is no channel post, it hides the comments button. Liking a clip from chat saves it to **Liked** on this device and sends a ❤️ reaction to the chat message. If PawlyGram verifies a matching [channel post](https://t.me/pawlygramvideos), it reacts there too. People in the chat may see your reaction. The count shown below the heart comes from TikTok.
 
 </details>
 

@@ -297,6 +297,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     private(set) var preparingSharedCatalog = false
     private var previous: [UInt64] = []
     private var reserved = Set<UInt64>()
+    var savedLikes = Set<UInt64>()
     private var misses = 0
     private var reasons = [UInt64: PGRanker.Pick]()
 
@@ -307,6 +308,15 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         }
         if let ranker { return ranker.hidden(id, history: history) }
         return history.events[id]?.mark == -1
+    }
+
+    func confirmedAbsent(_ id: UInt64) -> Bool {
+        guard monitor.allowed, let directory = monitor.directory?.parsed else { return false }
+        if directory.parts.isEmpty { return true }
+        // A missing entry in a partial, outdated or failed catalog is not proof.
+        guard directory.parts.count == 1, let part = directory.parts.first,
+              let snapshot = ranker?.snapshot, part.matches(snapshot) else { return false }
+        return snapshot.byTikTokId[id] == nil
     }
 
     func row(_ id: UInt64) -> PGSnapshot.Row? {
@@ -337,6 +347,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
             }
         }
         if pick.authorWeight > 0 { lines.append(ru ? "Вам уже нравились клипы этого автора." : "You’ve enjoyed this creator before.") }
+        if pick.soundWeight >= 4 { lines.append(ru ? "Вы положительно реагировали на клипы с этим звуком." : "You’ve enjoyed clips with this sound.") }
         if !topics.isEmpty { lines.append((ru ? "Темы — " : "Topics · ") + topics) }
         lines.append(ru ? "Чтобы изменить подборку, нажмите «Интересно» или «Неинтересно» в меню клипа." : "Choose Interested or Not interested in the clip menu to tune your feed.")
         return lines.joined(separator: "\n\n")
@@ -441,10 +452,20 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                 change(&event)
                 if let row {
                     event.author = row.author
+                    if row.sound != 0 { event.sound = row.sound }
                     event.features = weights
                     event.photo = row.photo
                 }
             }
+            self.persist()
+        }
+    }
+
+    func noteDisplay(_ id: UInt64) {
+        guard history.recentDisplays?.last != id else { return }
+        whenReady { [weak self] in
+            guard let self, self.history.recentDisplays?.last != id else { return }
+            self.history.noteDisplay(id)
             self.persist()
         }
     }
@@ -726,6 +747,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                 let row = model.snapshot.rows[i]
                 history.events[id]?.features = model.weights(id)
                 history.events[id]?.author = row.author
+                if row.sound != 0 { history.events[id]?.sound = row.sound }
                 history.events[id]?.photo = row.photo
                 changed = true
             }
@@ -798,7 +820,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     private func select(_ peer: EnginePeer.Id, _ done: @escaping ([PGTelegramWindow.Bound]) -> Void) {
         guard !exhausted else { done([]); return }
         guard let model = ranker else { fallback = true; done([]); return }
-        let token = generation, history = self.history, recent = previous, blocked = reserved, language = self.language
+        let token = generation, history = self.history, recent = previous, blocked = reserved.union(savedLikes), language = self.language
         let minDay = activeDirectory?.header.minimumDay(now: Date().timeIntervalSince1970) ?? 0
         worker.async { [weak self] in
             let now = Date().timeIntervalSince1970

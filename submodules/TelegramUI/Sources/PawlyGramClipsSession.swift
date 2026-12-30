@@ -38,17 +38,17 @@ final class ClipHeartWriter {
 
     func busy(_ id: EngineMessage.Id) -> Bool { writes[id] != nil }
 
-    func set(_ desired: Bool, id: EngineMessage.Id, completion: @escaping (ClipHeart?) -> Void) {
+    func set(_ desired: Bool, id: EngineMessage.Id, expectedPost: URL? = nil, completion: @escaping (ClipHeart?) -> Void) {
         writes[id]?.dispose()
         let write = MetaDisposable()
         writes[id] = write
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak write] in
             guard let write else { return }
-            self?.load(id, write, desired, verification: false, completion: completion)
+            self?.load(id, write, desired, verification: false, expectedPost: expectedPost, completion: completion)
         }
     }
 
-    private func load(_ id: EngineMessage.Id, _ write: MetaDisposable, _ desired: Bool, verification: Bool, completion: @escaping (ClipHeart?) -> Void) {
+    private func load(_ id: EngineMessage.Id, _ write: MetaDisposable, _ desired: Bool, verification: Bool, expectedPost: URL?, completion: @escaping (ClipHeart?) -> Void) {
         guard writes[id] === write else { return }
         // Search results are not necessarily in Telegram's local store yet.
         let request = id.peerId.namespace == Namespaces.Peer.CloudChannel
@@ -57,7 +57,8 @@ final class ClipHeartWriter {
         write.set((request
         |> deliverOnMainQueue).start(next: { [weak self, weak write] value in
             guard let self, let write, self.writes[id] === write, case let .result(messages) = value else { return }
-            guard let message = messages.first(where: { $0.id == id }) else {
+            guard let message = messages.first(where: { $0.id == id }),
+                  expectedPost == nil || PawlyGramClip.firstPost(in: message.text) == expectedPost else {
                 self.finish(id, write, nil, completion)
                 return
             }
@@ -71,7 +72,7 @@ final class ClipHeartWriter {
             self.context.engine.messages.setMessageReactions(ids: [id], reactions: selected)
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak write] in
                 guard let write else { return }
-                self?.load(id, write, desired, verification: true, completion: completion)
+                self?.load(id, write, desired, verification: true, expectedPost: expectedPost, completion: completion)
             }
         }, error: { [weak self, weak write] _ in
             if let write { self?.finish(id, write, nil, completion) }
@@ -153,9 +154,15 @@ final class PawlyGramClipsFeed {
     private func controlChanged() {
         let revision = recommendations.monitor.directory?.header.revision
         let resume = waitingForControl || (revision != nil && revision != knownRevision)
+        if knownRevision != revision {
+            emptySearch.removeAll()
+            if lookup == nil { lookupClip = nil }
+        }
         knownRevision = revision
         waitingForControl = false
         if !permitted {
+            for request in reactionLookups.values { request.dispose() }
+            reactionLookups.removeAll()
             generation += 1
             coverGeneration += 1
             recommendations.reset()
@@ -200,6 +207,8 @@ final class PawlyGramClipsFeed {
     private var lookupClip: PawlyGramClip?
     private var lookupMid: Int32?
     private var lookupAnswer: ((Bool) -> Void)?
+    private var emptySearch = Set<String>()
+    private var reactionLookups: [String: DisposableSet] = [:]
     private var postByClip = [String: Int32]()
     private let localKey: String
     private var localLikes: [String]
@@ -207,6 +216,7 @@ final class PawlyGramClipsFeed {
         let link: String
         let peer: Int64?
         let message: Int32?
+        var channelPost: Int32? = nil
         var source: EngineMessage.Id? {
             guard let peer, let message, message > 0 else { return nil }
             return EngineMessage.Id(peerId: EnginePeer.Id(peer), namespace: Namespaces.Message.Cloud, id: message)
@@ -232,14 +242,20 @@ final class PawlyGramClipsFeed {
     let recommendations: PGRecommendations
     private(set) var personalize = true
     private var ranked: Bool { personalize && !shuffle && !friends && !likedOnly }
-    var finishedCatalog: Bool { ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed }
+    var finishedCatalog: Bool {
+        if shuffle && !friends && !likedOnly { return exhausted && !failed }
+        return ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed
+    }
     var canReplay: Bool {
         permitted && finishedCatalog && !loading &&
-            recommendations.history.events.values.contains(where: { $0.excludedAsSeen && $0.mark >= 0 })
+            recommendations.history.events.contains(where: { entry in
+                let event = entry.value
+                return event.excludedAsSeen && event.mark >= 0 && !event.liked && !self.recommendations.savedLikes.contains(entry.key)
+            })
     }
 
     func learningId(_ clip: PawlyGramClip) -> UInt64? {
-        guard ranked, clip.friendKey == nil, clip.channelId != nil, clip.source != standalone else { return nil }
+        guard (ranked || shuffle && !friends && !likedOnly), clip.friendKey == nil, clip.channelId != nil, clip.source != standalone else { return nil }
         return UInt64(clip.id)
     }
     private(set) var shuffle = false
@@ -645,7 +661,9 @@ final class PawlyGramClipsFeed {
         recommendations = PGRecommendations(context: context)
         let key = "PawlyGram.Clips.local." + String(describing: context.account.id)
         localKey = key
-        localLikes = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let likes = UserDefaults.standard.stringArray(forKey: key) ?? []
+        localLikes = likes
+        recommendations.savedLikes = Set(likes.compactMap { UInt64($0) })
         if let data = UserDefaults.standard.data(forKey: key + ".shares") {
             savedShares = (try? JSONDecoder().decode([String: SavedShare].self, from: data)) ?? [:]
         }
@@ -687,6 +705,7 @@ final class PawlyGramClipsFeed {
         page.dispose()
         latest.dispose()
         lookup?.dispose()
+        for request in reactionLookups.values { request.dispose() }
         details.invalidateAndCancel()
     }
 
@@ -892,8 +911,13 @@ final class PawlyGramClipsFeed {
         lookupAnswer = nil
     }
 
+    func noDiscussion(_ clip: PawlyGramClip) -> Bool {
+        guard clip.channelId == nil, emptySearch.contains(clip.id), let id = UInt64(clip.id) else { return false }
+        return recommendations.confirmedAbsent(id)
+    }
+
     func canLocate(_ clip: PawlyGramClip) -> Bool {
-        permitted && !reviewing && (clip.friendKey != nil || (likedOnly && displayedSources[clip.id] != nil) || (standalone != nil && clip.source == standalone))
+        permitted && !reviewing && !noDiscussion(clip) && (clip.friendKey != nil || (likedOnly && displayedSources[clip.id] != nil) || (standalone != nil && clip.source == standalone))
     }
 
     // Only the visible shared clip needs a lookup. The private chat message
@@ -902,14 +926,16 @@ final class PawlyGramClipsFeed {
         guard canLocate(clip), clip.channelId == nil else { cancelLookup(); return }
         if lookupClip?.id != clip.id { cancelLookup() }
         if let answer { lookupAnswer = answer }
-        if friends || likedOnly {
+        if friends || likedOnly || !ranked {
             recommendations.prepareSharedCatalog { [weak self] in
                 guard let self, let focused = self.lookupClip, let id = UInt64(focused.id) else { return }
                 if let mid = self.recommendations.row(id)?.mid, mid != self.lookupMid {
                     self.locateVisiblePost(focused)
-                } else if self.lookup == nil, let answer = self.lookupAnswer {
+                } else if self.lookup == nil {
+                    let callback = self.lookupAnswer
                     self.lookupAnswer = nil
-                    answer(false)
+                    callback?(false)
+                    if self.noDiscussion(focused) { self.changed?() }
                 }
             }
         }
@@ -920,11 +946,12 @@ final class PawlyGramClipsFeed {
         lookup = request
         lookupClip = clip
         lookupMid = mid
-        let link = clip.source ?? clip.link
-        let finish: (ClipPost?) -> Void = { [weak self, weak request] post in
+        findPost(clip, mid: mid, request: request) { [weak self, weak request] post, complete in
             guard let self, let request, self.lookup === request else { return }
             self.lookup = nil
             request.dispose()
+            if post != nil { self.emptySearch.remove(clip.id) }
+            else if complete { self.emptySearch.insert(clip.id) }
             // A cold catalog can still locate a post when text search was
             // faster but empty. Preserve an early tap until it finishes.
             if post == nil && self.recommendations.preparingSharedCatalog { return }
@@ -933,13 +960,20 @@ final class PawlyGramClipsFeed {
             if let post {
                 if !self.hearts.busy(post.id) { self.storePost(post, verifiedId: clip.id) }
                 self.pump()
+            } else if self.noDiscussion(clip) {
+                self.changed?()
             }
             callback?(post != nil)
         }
-        let deadline = DispatchWorkItem { [weak self, weak request] in
-            guard let self, let request, self.lookup === request else { return }
-            self.recommendations.monitor.log.add("Обсуждение · тайм-аут поиска поста")
-            finish(nil)
+    }
+
+    // The visible comments lookup can be cancelled by swiping. A requested
+    // reaction has its own lifetime, but must pass the same identity checks.
+    private func findPost(_ clip: PawlyGramClip, mid: Int32?, request: DisposableSet, finish: @escaping (ClipPost?, Bool) -> Void) {
+        let link = clip.source ?? clip.link
+        let deadline = DispatchWorkItem { [weak self] in
+            self?.recommendations.monitor.log.add("Обсуждение · тайм-аут поиска поста")
+            finish(nil, false)
         }
         request.add(ActionDisposable { deadline.cancel() })
         DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: deadline)
@@ -951,7 +985,6 @@ final class PawlyGramClipsFeed {
             return self.matches(post, clip: clip, link: link) ? post : nil
         }
         func search(_ peer: EnginePeer.Id) {
-            guard self.lookup === request else { return }
             let location = SearchMessagesLocation.peer(peerId: peer, fromId: nil, tags: nil, reactions: nil, threadId: nil, minDate: nil, maxDate: nil)
             var terms = [clip.id]
             if !PawlyGramClip.isPostPath(link.path) { terms.append(link.lastPathComponent) }
@@ -965,19 +998,18 @@ final class PawlyGramClipsFeed {
             request.add((combineLatest(queries) |> take(1) |> deliverOnMainQueue).start(next: { batches in
                 for (batch, _) in batches {
                     for message in batch.messages {
-                        if let post = verified(EngineMessage(message), peer: peer) { finish(post); return }
+                        if let post = verified(EngineMessage(message), peer: peer) { finish(post, true); return }
                     }
                 }
-                finish(nil)
+                finish(nil, batches.allSatisfy { $0.0.completed })
             }))
         }
         func read(_ peer: EnginePeer.Id) {
-            guard self.lookup === request else { return }
             guard let mid else { search(peer); return }
             let id = EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Cloud, id: mid)
             request.add(PGPublicMessages.read([id], context: self.context, log: self.recommendations.monitor.log) { messages in
                 if let message = messages?.first(where: { $0.id == id }), let post = verified(message, peer: peer) {
-                    finish(post)
+                    finish(post, true)
                 } else {
                     search(peer)
                 }
@@ -988,9 +1020,9 @@ final class PawlyGramClipsFeed {
         } else {
             request.add((context.engine.peers.resolvePeerByName(name: "pawlygramvideos", referrer: nil)
             |> deliverOnMainQueue).start(next: { [weak self] value in
-                guard let self, self.lookup === request, case let .result(peer) = value else { return }
+                guard let self, case let .result(peer) = value else { return }
                 guard let id = peer?.id, id.namespace == Namespaces.Peer.CloudChannel,
-                      id.id._internalGetInt64Value() == PGChannels.source else { finish(nil); return }
+                      id.id._internalGetInt64Value() == PGChannels.source else { finish(nil, false); return }
                 self.peerId = id
                 read(id)
             }))
@@ -1055,9 +1087,23 @@ final class PawlyGramClipsFeed {
                 if queue.count >= limit { break }
             }
         }
+        // Never drop an already displayed card under a tap, even if its
+        // reaction or watch state changes while the next page is arriving.
+        let onScreen = Set(items.prefix(shownThrough).compactMap { $0.channelId })
+        let removed = recommendations.monitor.directory?.parsed?.withdrawn
         for id in orderedIds {
             if friends || queue.count >= limit + 1 { break }
             guard !withdrawn.contains(id), let post = posts[id] else { continue }
+            if !likedOnly, removed?.contains(id) == true { continue }
+            if !likedOnly && !onScreen.contains(id) && (ranked || shuffle) {
+                if post.liked { continue }
+                if let key = post.linkedId ?? resolved[post.url]?.1.id ?? aliases[post.url.absoluteString],
+                   let tid = UInt64(key) {
+                    let event = recommendations.history.events[tid]
+                    if recommendations.savedLikes.contains(tid) || event?.liked == true || event?.excludedAsSeen == true ||
+                       recommendations.hidden(tid) { continue }
+                }
+            }
             if likedOnly {
                 if post.liked { displayedLikes.insert(id) }
                 guard displayedLikes.contains(id) else { continue }
@@ -1247,6 +1293,67 @@ final class PawlyGramClipsFeed {
         }))
     }
 
+    private func mirrorShareHeart(_ desired: Bool, clip: PawlyGramClip, forwarded: Int32?, except source: EngineMessage.Id?) {
+        reactionLookups.removeValue(forKey: clip.id)?.dispose()
+        func react(_ post: ClipPost) {
+            guard post.id != source, post.id.peerId.namespace == Namespaces.Peer.CloudChannel,
+                  post.id.peerId.id._internalGetInt64Value() == PGChannels.source,
+                  matches(post, clip: clip, link: clip.source ?? clip.link) else { return }
+            posts[post.id.id]?.liked = desired
+            if desired, savedShares[clip.id]?.channelPost != post.id.id {
+                savedShares[clip.id]?.channelPost = post.id.id
+                saveLocalLikes()
+            }
+            hearts.set(desired, id: post.id, expectedPost: post.url) { [weak self] result in
+                guard let self else { return }
+                let actual = result?.liked ?? post.confirmed
+                self.posts[post.id.id]?.liked = actual
+                self.posts[post.id.id]?.confirmed = actual
+                if result != nil, let tid = UInt64(clip.id) {
+                    self.recommendations.record(tid) { event in
+                        event.liked = actual
+                        if let music = clip.musicId.flatMap({ UInt64($0) }) { event.sound = music }
+                    }
+                }
+                self.recommendations.monitor.log.add("Лайк из чата · пост канала · подтверждение \(result != nil && actual == desired)")
+                if result == nil || actual != desired { self.reactionFailed?() }
+                self.changed?()
+            }
+        }
+        if let mid = forwarded ?? clip.channelId ?? cachedPost(clip, link: clip.source ?? clip.link),
+           let post = posts[mid], matches(post, clip: clip, link: clip.source ?? clip.link) {
+            react(post)
+            return
+        }
+        guard forwarded != nil || !noDiscussion(clip) else { return }
+        let request = DisposableSet()
+        reactionLookups[clip.id] = request
+        let mid = forwarded ?? UInt64(clip.id).flatMap { recommendations.row($0)?.mid }
+        findPost(clip, mid: mid, request: request) { [weak self, weak request] post, complete in
+            guard let self, let request, self.reactionLookups[clip.id] === request else { return }
+            self.reactionLookups[clip.id] = nil
+            request.dispose()
+            guard self.permitted, self.localLikes.contains(clip.id) == desired else { return }
+            guard let post else {
+                // A short URL may only become resolvable once the cold catalog arrives.
+                if mid == nil, let tid = UInt64(clip.id), let found = self.recommendations.row(tid)?.mid {
+                    self.mirrorShareHeart(desired, clip: clip, forwarded: found, except: source)
+                    return
+                }
+                if !complete { self.recommendations.monitor.log.add("Лайк из чата · не удалось проверить пост канала") }
+                return
+            }
+            self.storePost(post, verifiedId: clip.id)
+            react(post)
+            self.pump()
+        }
+    }
+
+    private func saveLocalLikes() {
+        UserDefaults.standard.set(localLikes, forKey: localKey)
+        if let data = try? JSONEncoder().encode(savedShares) { UserDefaults.standard.set(data, forKey: localKey + ".shares") }
+    }
+
     func toggle(_ clip: PawlyGramClip, source: EngineMessage?) {
         guard permitted, !reviewing else { return }
         let saved = likedOnly ? displayedSources[clip.id] : nil
@@ -1254,16 +1361,28 @@ final class PawlyGramClipsFeed {
             let desired = !liked(clip, source: source)
             let message = source?.id ?? saved?.source
             let target = message.flatMap { $0.namespace == Namespaces.Message.Cloud && $0.id > 0 ? $0 : nil }
+            // Only trust the origin as a lookup hint. Read and verify the actual
+            // channel post before mirroring a reaction on a forwarded message.
+            var forwarded = saved?.channelPost
+            if let original = source?.forwardInfo?.sourceMessageId,
+               original.peerId.namespace == Namespaces.Peer.CloudChannel,
+               original.peerId.id._internalGetInt64Value() == PGChannels.source,
+               original.namespace == Namespaces.Message.Cloud, original.id > 0 {
+                forwarded = original.id
+            }
             localLikes.removeAll { $0 == clip.id }
             if desired {
                 localLikes.insert(clip.id, at: 0)
-                savedShares[clip.id] = SavedShare(link: clip.link.absoluteString, peer: target?.peerId.toInt64(), message: target?.id)
+                savedShares[clip.id] = SavedShare(link: clip.link.absoluteString, peer: target?.peerId.toInt64(), message: target?.id, channelPost: forwarded)
                 while localLikes.count > 2000 { savedShares[localLikes.removeLast()] = nil }
             } else {
                 savedShares[clip.id] = nil
             }
-            UserDefaults.standard.set(localLikes, forKey: localKey)
-            if let data = try? JSONEncoder().encode(savedShares) { UserDefaults.standard.set(data, forKey: localKey + ".shares") }
+            recommendations.savedLikes = Set(localLikes.compactMap { UInt64($0) })
+            saveLocalLikes()
+            if target != nil || clip.channelId != nil || forwarded != nil {
+                mirrorShareHeart(desired, clip: clip, forwarded: forwarded, except: target)
+            }
             if let target {
                 shareSelections[target] = desired
                 hearts.set(desired, id: target) { [weak self] result in
@@ -1278,9 +1397,10 @@ final class PawlyGramClipsFeed {
         }
         guard let id = messageId(clip), let post = posts[id.id] else { return }
         let desired = !post.liked
-        let learn = learningId(clip)
+        let learn = UInt64(clip.id)
+        reactionLookups.removeValue(forKey: clip.id)?.dispose()
         posts[id.id]?.liked = desired
-        hearts.set(desired, id: id) { [weak self] result in
+        hearts.set(desired, id: id, expectedPost: post.url) { [weak self] result in
             guard let self else { return }
             let actual = result?.liked ?? post.confirmed
             self.posts[id.id]?.liked = actual

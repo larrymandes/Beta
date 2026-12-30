@@ -243,6 +243,20 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         }
         controllers.append(contactsController)
         let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
+        PawlyGramSupportBadge.openSupportLink = { [weak self] url in
+            guard let self else { return }
+            let navigate = { [weak self] in
+                guard let self else { return }
+                self.context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic,
+                    url: url, forceExternal: false, presentationData: self.presentationData,
+                    navigationController: self, dismissInput: {})
+            }
+            if let presented = self.presentedViewController as? UINavigationController {
+                presented.dismiss(animated: true, completion: navigate)
+            } else {
+                navigate()
+            }
+        }
         clipsController.setZoomBarHidden = { [weak tabBarController] hidden in
             tabBarController?.updateIsTabBarHidden(hidden, transition: .immediate)
         }
