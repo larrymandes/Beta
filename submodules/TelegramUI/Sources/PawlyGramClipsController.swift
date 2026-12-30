@@ -303,9 +303,28 @@ final class PawlyGramClipsController: ViewController {
             self.sharedPost = nil
             self.notice(self.tr("Не удалось открыть публикацию", "Could not open this post"))
         }
-        feed.reactionFailed = { [weak self] in
+        feed.reactionFailed = { [weak self] channel, status in
             guard let self else { return }
-            self.notice(self.tr("Telegram не подтвердил реакцию", "Telegram did not confirm the reaction"))
+            switch status {
+            case .applied:
+                return
+            case .restricted:
+                self.notice(channel
+                    ? self.tr("Telegram не разрешил реакцию на пост канала", "Telegram blocked the reaction on the channel post")
+                    : self.tr("Telegram не разрешил реакцию в чате", "Telegram blocked the reaction in this chat"))
+            case .limited:
+                self.notice(channel
+                    ? self.tr("Лимит реакций в канале", "Channel reaction limit reached")
+                    : self.tr("Лимит реакций в чате", "Chat reaction limit reached"))
+            case .uncertain:
+                self.notice(channel
+                    ? self.tr("Нет ответа. Проверьте реакцию в канале", "No response. Check the channel reaction")
+                    : self.tr("Нет ответа. Проверьте реакцию в чате", "No response. Check the chat reaction"))
+            case .unavailable, .failed:
+                self.notice(channel
+                    ? self.tr("Не удалось изменить реакцию в канале", "Couldn’t update the channel reaction")
+                    : self.tr("Не удалось изменить реакцию в чате", "Couldn’t update the chat reaction"))
+            }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)

@@ -12,11 +12,13 @@ xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(
 badge=submodules/Display/Source/PawlyGramSupportBadge.swift
 settings=submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift
 art=submodules/TelegramUI/Resources/Animations
+test -s "$art/PawlyGramSupporter.tgs"
 test -s "$art/PawlyGramSupporter.png"
 test -s "$art/PawlyGramSupporterFrames.png"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$badge" "$src/PawlyGramClipsHidden.swift"
 xcrun swiftc -frontend -parse \
+    "$src/PawlyGramSupportSheet.swift" \
     submodules/ChatListUI/Sources/Node/ChatListItem.swift \
     submodules/TelegramUI/Components/Chat/ChatMessageForwardInfoNode/Sources/ChatMessageForwardInfoNode.swift \
     submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift \
@@ -40,7 +42,35 @@ sed -n '/^public struct PawlyGramClipsSettings:/,/^private struct ClipsSettingsA
     | sed '/^private struct ClipsSettingsActions {/d;s/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
 sed -n '/^public enum PawlyGramSupporters {/,/^}/p' "$badge" \
     | sed 's/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
+# Exercise the exact RPC classification and counter model used by the app.
+sed -n '/^public enum ClipReactionStatus: String {/,/^}/p' \
+    submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift >> "$work/main.swift"
+sed -n '/^struct ClipHeart {/,/^}/p' "$src/PawlyGramClipsSession.swift" >> "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
+do {
+    precondition(ClipHeart.isHeart("❤") && ClipHeart.isHeart("❤️") && !ClipHeart.isHeart("💔"))
+    var chat = ClipHeart(count: 2, liked: false)
+    let channel = ClipHeart(count: 55, liked: false)
+    let unchanged = ClipReactionStatus.rpcError("MESSAGE_NOT_MODIFIED", code: 400)
+    precondition(chat.outcome(for: true, status: unchanged) == .applied)
+    let denied = ClipReactionStatus.rpcError("CHANNEL_PRIVATE", code: 400)
+    precondition(channel.outcome(for: true, status: denied) == .restricted)
+    precondition(ClipReactionStatus.rpcError("CHAT_WRITE_FORBIDDEN", code: 403) == .restricted)
+    precondition(ClipReactionStatus.rpcError("FLOOD_WAIT_3", code: 420) == .limited)
+    precondition(ClipReactionStatus.rpcError("MESSAGE_ID_INVALID", code: 400) == .unavailable)
+    let lost = ClipReactionStatus.rpcError("TIMEOUT", code: 500)
+    precondition(chat.outcome(for: true, status: lost) == .uncertain)
+    chat.select(true)
+    chat.select(true)
+    precondition(chat.liked && chat.count == 3 && !channel.liked && channel.count == 55)
+    precondition(chat.outcome(for: true, status: lost) == .applied)
+    precondition(chat.outcome(for: true, status: denied) == .restricted)
+    chat.select(false)
+    chat.select(false)
+    precondition(!chat.liked && chat.count == 2)
+    chat.select(true)
+    precondition(chat.count == 3 && chat.liked)
+}
 // Keep fixture-local names out of the shared catalog and chat test scope.
 do {
     let primaryAccount = AccountContext(account: .init(id: 1))

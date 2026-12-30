@@ -27,6 +27,12 @@ private enum ClipCommentRow {
 }
 
 private enum ClipCommentStyle {
+    // Opaque foreground colors don't pick up the changing material behind
+    // a sheet when UIKit settles it at its large detent or opens the keyboard.
+    static let author = UIColor(white: 0.80, alpha: 1)
+    static let metadata = UIColor(white: 0.72, alpha: 1)
+    static let badgeFill = UIColor(white: 1, alpha: 0.10)
+
     static let bodyFont = UIFont.systemFont(ofSize: 16.0)
     static let boldFont = UIFont.boldSystemFont(ofSize: 16.0)
     static let italicFont = UIFont.italicSystemFont(ofSize: 16.0)
@@ -157,7 +163,7 @@ private final class ClipCommentCell: UITableViewCell {
         contentView.clipsToBounds = true
 
         ageLabel.font = .systemFont(ofSize: 13)
-        ageLabel.textColor = .secondaryLabel
+        ageLabel.textColor = ClipCommentStyle.metadata
         contentView.addSubview(ageLabel)
 
         avatar.view.isUserInteractionEnabled = true
@@ -171,8 +177,8 @@ private final class ClipCommentCell: UITableViewCell {
         contentView.addSubview(authorButton)
         relation.font = .systemFont(ofSize: 11, weight: .medium)
         contentView.addSubview(supporter)
-        relation.textColor = .secondaryLabel
-        relation.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.13)
+        relation.textColor = ClipCommentStyle.author
+        relation.backgroundColor = ClipCommentStyle.badgeFill
         relation.isUserInteractionEnabled = true
         relation.accessibilityTraits = .button
         relation.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(badgeTapped)))
@@ -187,7 +193,7 @@ private final class ClipCommentCell: UITableViewCell {
         replyButton.titleLabel?.adjustsFontSizeToFitWidth = true
         replyButton.titleLabel?.minimumScaleFactor = 0.83
         replyButton.contentHorizontalAlignment = .left
-        replyButton.setTitleColor(.secondaryLabel, for: .normal)
+        replyButton.setTitleColor(ClipCommentStyle.metadata, for: .normal)
         replyButton.addTarget(self, action: #selector(replyTapped), for: .touchUpInside)
         contentView.addSubview(replyButton)
 
@@ -243,7 +249,7 @@ private final class ClipCommentCell: UITableViewCell {
 
     func showHeart(_ value: ClipHeart) {
         heart = value
-        heartButton.tintColor = value.liked ? .systemPink : .secondaryLabel
+        heartButton.tintColor = value.liked ? .systemPink : ClipCommentStyle.metadata
         heartButton.setTitleColor(heartButton.tintColor, for: .normal)
         let icon = UIImage(systemName: value.liked ? "heart.fill" : "heart", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular, scale: .medium))
         heartButton.setImage(icon?.withRenderingMode(.alwaysTemplate), for: .normal)
@@ -281,7 +287,8 @@ private final class ClipCommentCell: UITableViewCell {
         relationPeer = peer?.id
         badge(nil)
         authorButton.setTitle(name, for: .normal)
-        authorButton.setTitleColor(.secondaryLabel, for: .normal)
+        authorButton.setTitleColor(ClipCommentStyle.author, for: .normal)
+        authorButton.setTitleColor(ClipCommentStyle.author, for: .disabled)
         authorButton.isEnabled = peer != nil
         authorButton.accessibilityLabel = name
 
@@ -1078,12 +1085,11 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let id = message.id
         guard id.peerId == root?.peerId, comments.contains(where: { $0.id == id }) else { return }
         var state = reactions[id] ?? ClipHeart(message)
-        state.liked.toggle()
-        state.count = max(0, state.count + (state.liked ? 1 : -1))
+        state.select(!state.liked)
         reactions[id] = state
         cell.showHeart(state)
         if state.liked && !UIAccessibility.isReduceMotionEnabled { cell.animateHeart() }
-        hearts.set(state.liked, id: id) { [weak self] result in
+        hearts.set(state.liked, id: id, peer: message.enginePeers[id.peerId]) { [weak self] result, status in
             guard let self, !self.deleted.contains(id) else { return }
             let actual = result ?? ClipHeart(message)
             self.reactions[id] = actual
@@ -1092,8 +1098,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                     (self.table.cellForRow(at: index) as? ClipCommentCell)?.showHeart(actual)
                 }
             }
-            if result == nil || actual.liked != state.liked {
-                self.show(self.tr("Telegram не подтвердил реакцию", "Telegram did not confirm the reaction"))
+            self.log?("Реакция · комментарий · \(status.rawValue)")
+            switch status {
+            case .applied: break
+            case .restricted: self.show(self.tr("Реакция недоступна в обсуждении", "Reaction not allowed in this discussion"))
+            case .limited: self.show(self.tr("Достигнут лимит реакций", "Reaction limit reached"))
+            case .uncertain: self.show(self.tr("Нет ответа. Обновите комментарии", "No response. Refresh comments"))
+            case .unavailable, .failed: self.show(self.tr("Не удалось изменить реакцию на комментарий", "Couldn’t update the comment reaction"))
             }
         }
     }

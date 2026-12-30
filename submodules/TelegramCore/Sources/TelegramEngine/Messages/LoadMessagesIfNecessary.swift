@@ -18,7 +18,7 @@ public enum GetMessagesError {
     case privateChannel
 }
 
-func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false), requireServerResult: Bool = false) -> Signal<GetMessagesResult, GetMessagesError> {
+func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false), requireServerResult: Bool = false, readOnly: Bool = false, fallbackPeer: Peer? = nil) -> Signal<GetMessagesResult, GetMessagesError> {
     let postboxSignal = postbox.transaction { transaction -> ([Message], Set<MessageId>, SimpleDictionary<PeerId, Peer>) in
         var ids = messageIds
         
@@ -36,8 +36,14 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
         for messageId in ids {
             if case let .cloud(skipLocal) = strategy, skipLocal {
                 missingMessageIds.insert(messageId)
-                if let peer = transaction.getPeer(messageId.peerId) {
-                    supportPeers[messageId.peerId] = peer
+                // Global search renders peers in memory without necessarily saving
+                // them. Only accept the exact chat of a read-only Clips lookup.
+                let storedPeer = transaction.getPeer(messageId.peerId)
+                if readOnly, let fallbackPeer, fallbackPeer.id == messageId.peerId,
+                   storedPeer.flatMap(apiInputPeer) == nil {
+                    supportPeers[messageId.peerId] = fallbackPeer
+                } else if let storedPeer {
+                    supportPeers[messageId.peerId] = storedPeer
                 }
             } else {
                 if let message = transaction.getMessage(messageId) {
@@ -96,7 +102,8 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                 }
             }
             
-            return .single(.progress) 
+            if signals.isEmpty && requireServerResult { return .single(.result([])) }
+            return .single(.progress)
             |> castError(GetMessagesError.self)
             |> then(combineLatest(signals) |> mapToSignal { results -> Signal<GetMessagesResult, GetMessagesError> in
                 return postbox.transaction { transaction -> GetMessagesResult in
@@ -127,6 +134,9 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                                         guard case let .Id(receivedId) = message.id, missingMessageIds.contains(receivedId),
                                               receivedId.peerId == peer.id, confirmed.insert(receivedId).inserted else { continue }
                                         remote[receivedId] = locallyRenderedMessage(message: message, peers: peers)
+                                        // Reading reactions must not replace a private message, its pending
+                                        // edits or local attributes with a second copy of the server row.
+                                        if readOnly { continue }
                                         if transaction.getMessage(receivedId) != nil {
                                             transaction.updateMessage(receivedId, update: { _ in
                                                 return .update(message)
@@ -137,9 +147,10 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                                     storeMessages.append(message)
                                 }
                             }
-                            _ = transaction.addMessages(storeMessages, location: .Random)
+                            if !readOnly { _ = transaction.addMessages(storeMessages, location: .Random) }
                         }
                         
+                        if readOnly { continue }
                         let parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
                         updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
                     }
