@@ -48,6 +48,11 @@ do {
     let pgInitial = PawlyGramClipsSettings(context: primaryAccount)
     precondition(!pgInitial.fitVideo && pgInitial.preferHD && pgInitial.recommendations && !pgInitial.shuffle)
     var pgChanged = pgInitial
+    precondition(pgInitial.showRelationships && pgInitial.showVoiceComments && pgInitial.showStickerComments)
+    pgChanged.ignoredCommenters = ["441": "Test"]
+    pgChanged.showRelationships = false
+    pgChanged.showStickerComments = false
+    pgChanged.showVoiceComments = false
     pgChanged.fitVideo = true
     pgChanged.shuffle = true
     pgChanged.recommendations = false
@@ -189,7 +194,6 @@ for row in pgSnapshot.rows {
     replay.record(row.tiktokId, at: 100) { event in
         event.seen = true
         event.watched = 3
-        event.liked = true
         event.seconds = 12
     }
 }
@@ -203,14 +207,31 @@ func replayPage(_ state: PGHistory) -> [UInt64] {
 }
 precondition(replayPage(replay).isEmpty)
 replay.resetSeen()
+do {
+    var likedHistory = replay
+    likedHistory.events[firstClip]?.liked = true
+    likedHistory.events[firstClip]?.seen = false
+    precondition(replayPage(likedHistory).isEmpty)
+    likedHistory.events[firstClip]?.seen = true
+    likedHistory.resetSeen()
+    precondition(replayPage(likedHistory).isEmpty)
+    var impressions = PGHistory()
+    for _ in 0..<24 {
+        let nextPicks = pgModel.page(history: impressions, reserved: [], previous: [], language: 1, now: 100)
+        guard let next = nextPicks.first else { fatalError("Missing refresh candidate") }
+        precondition(next.id != impressions.recentDisplays?.last)
+        impressions.noteDisplay(next.id)
+    }
+    precondition((impressions.recentDisplays ?? []).count <= 12)
+}
 var reopened = try JSONDecoder().decode(PGHistory.self, from: JSONEncoder().encode(replay))
 precondition(replayPage(reopened) == [firstClip])
-precondition(reopened.events[firstClip]?.points == 8 && reopened.events[firstClip]?.seconds == 12)
+precondition(reopened.events[firstClip]?.points == 3 && reopened.events[firstClip]?.seconds == 12)
 precondition(reopened.events[firstClip]?.seen == true && reopened.hiddenAuthors == replay.hiddenAuthors)
 reopened.events[firstClip]?.saveSample(PGViewing())
 precondition(replayPage(reopened).isEmpty)
 precondition(reopened.events[firstClip]?.earlierViews == 1 && reopened.events[firstClip]?.earlierFinishes == 1)
-precondition(reopened.events[firstClip]?.liked == true && reopened.events[firstClip]?.seconds == 0)
+precondition(reopened.events[firstClip]?.liked == false && reopened.events[firstClip]?.seconds == 0)
 
 // Diversity still applies in a small catalog where every author is the same.
 let soundRows = pgSnapshot.rows.enumerated().map { i, row in
@@ -222,6 +243,16 @@ let soundCatalog = PGSnapshot(revision: pgSnapshot.revision, source: pgSnapshot.
     rows: soundRows, byTikTokId: pgSnapshot.byTikTokId, byteCount: pgSnapshot.byteCount,
     fileDigest: pgSnapshot.fileDigest, latestDay: pgSnapshot.latestDay)
 let soundsRanker = PGRanker(soundCatalog)
+do {
+    var listening = PGHistory()
+    listening.record(soundRows[0].tiktokId, at: 100) { $0.liked = true }
+    listening.record(soundRows[1].tiktokId, at: 100) { $0.mark = -1 }
+    let learned = soundsRanker.learn(listening, now: 100)
+    precondition((learned.sounds[1] ?? 0) > 0 && (learned.sounds[2] ?? 0) < 0)
+    precondition((learned.authors[1] ?? 0) < 0)
+    let available = soundsRanker.page(history: listening, reserved: [], previous: [], language: 1, now: 100)
+    precondition(!available.contains { $0.id == soundRows[0].tiktokId || $0.id == soundRows[1].tiktokId })
+}
 let soundPage = soundsRanker.page(history: PGHistory(), reserved: [], previous: [], language: 1, now: 100).map { $0.id }
 let soundEnd = soundsRanker.page(history: PGHistory(), reserved: Set(soundPage), previous: soundPage, language: 1, now: 100).map { $0.id }
 precondition(soundPage.count == 10 && soundEnd.count == 6 && Set(soundPage + soundEnd).count == 16)

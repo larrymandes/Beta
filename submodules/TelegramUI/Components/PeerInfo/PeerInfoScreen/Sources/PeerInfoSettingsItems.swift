@@ -359,7 +359,7 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
     
     let language = presentationData.strings.primaryComponent.languageCode
     let ru = language.lowercased().hasPrefix("ru")
-    items[.clips]!.append(PeerInfoScreenDisclosureItem(id: 0, text: PawlyGramClipsSettings.title(language), icon: PresentationResourcesSettings.camera, action: {
+    items[.clips]!.append(PeerInfoScreenDisclosureItem(id: 0, text: PawlyGramClipsSettings.title(language), icon: PawlyGramClipsSettings.tileIcon, action: {
         interaction.openSettings(.pawlyGramClips)
     }))
     items[.support]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_Support, icon: PresentationResourcesSettings.support, action: {
