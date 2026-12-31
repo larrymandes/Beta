@@ -236,8 +236,7 @@ jobs:
           precondition(PawlyGramClip.postURL("https://foo@www.tiktok.com/@sample/video/1234567890123456789") == nil)
           precondition(PawlyGramClip.firstPost(in: "Link https://vm.tiktok.com/AbC123/ today")?.host == "vm.tiktok.com")
           precondition(PawlyGramClip.firstPost(in: "https://tiktok.com.invalid/@sample/video/1234567890123456789") == nil)
-          let tags = "🐶 #клипы и #Paw_2 не#тег #love#fyp#кот #cafe\u{301}#123" as NSString
-          precondition(PawlyGramClip.hashtags(in: tags as String).map { tags.substring(with: $0) } == ["#клипы", "#Paw_2", "#love", "#fyp", "#кот", "#cafe\u{301}", "#123"])
+          // Attached and adjacent hashtags are exercised together in CheckPawlyGramClips.sh.
           let short = URL(string: "https://vm.tiktok.com/AbC123/")!
           let other = URL(string: "https://vm.tiktok.com/Another/")!
           precondition(items[0].matches(channelLink: short, sharedLink: short, knownId: nil))

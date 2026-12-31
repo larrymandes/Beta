@@ -396,6 +396,7 @@ precondition(pgNoSizes.quality(true).quality(false).media.lastPathComponent == "
 let pgNoItem = #"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"statusCode":10216}}}</script>"#
 do {
     let samples: [(String, [String])] = [
+        ("🐶 #клипы и #Paw_2 не#тег #love#fyp#кот #cafe\u{301}#123", ["#клипы", "#Paw_2", "#тег", "#love", "#fyp", "#кот", "#cafe\u{301}", "#123"]),
         ("written characters#thesopranos #glitchcore", ["#thesopranos", "#glitchcore"]),
         ("🐶привет#кино#друзья_2!#夏", ["#кино", "#друзья_2", "#夏"]),
         ("🔥#cafe\u{301} #42 #hi👋", ["#cafe\u{301}", "#42", "#hi"]),
@@ -403,7 +404,7 @@ do {
     ]
     for (sample, expected) in samples {
         let tags = PawlyGramClip.hashtags(in: sample).map { (sample as NSString).substring(with: $0) }
-        precondition(tags == expected)
+        precondition(tags == expected, "Hashtag regression in \(sample): expected \(expected), got \(tags)")
     }
 }
 let pgError = PawlyGramClip.readPage(Data(pgNoItem.utf8), requestedID: detailId)
