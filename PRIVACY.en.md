@@ -25,6 +25,8 @@ Friend and Contact labels are specific to your account. Other viewers may see di
 
 The client uses Telegram to sign in, access chats, find clips, read the catalog and handle reactions and comments. See [Telegram’s privacy policy](https://telegram.org/privacy) for cloud data.
 
+If a message has no usable thumbnail, the client may ask Telegram for a preview using the clip link. This request omits the message text and chat ID. PawlyGram keeps compressed thumbnails in memory while the chat is open. Telegram also has its own media cache.
+
 Your device contacts TikTok and its media servers to load links, previews, videos, sounds, photos and public reposts. Preloading can start before you tap a clip. Servers receive requests including your network address and the requested resource. See TikTok’s privacy policy for your region.
 
 ## What does the bot receive?

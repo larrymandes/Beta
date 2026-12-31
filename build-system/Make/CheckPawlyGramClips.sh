@@ -28,7 +28,9 @@ xcrun swiftc -frontend -parse \
     submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift \
     submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift \
     submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" > "$work/main.swift"
+chat=submodules/TelegramUI/Components/ChatControllerInteraction/Sources
+xcrun swiftc -frontend -parse "$chat/ChatControllerInteraction.swift" "$chat/PawlyGramChatCovers.swift"
+cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" "$chat/PawlyGramCoverQueue.swift" > "$work/main.swift"
 # Exercise the real serializers and registry in a disposable preferences suite.
 cat >> "$work/main.swift" <<'SWIFT'
 
@@ -49,6 +51,35 @@ sed -n '/^public enum ClipReactionStatus: String {/,/^}/p' \
     submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift >> "$work/main.swift"
 sed -n '/^struct ClipHeart {/,/^}/p' "$src/PawlyGramClipsSession.swift" >> "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
+do {
+    let links = (0..<96).map { "cover-\($0)" }
+    let nearby = ["offscreen", "offscreen-2", "offscreen-3"]
+    let initial = PawlyGramCoverQueue.next(visible: [], nearby: nearby, active: [])
+    precondition(initial == Array(nearby.prefix(2)))
+    let first = PawlyGramCoverQueue.next(visible: [links[0], links[0], links[1], links[2]], nearby: nearby, active: Set(initial))
+    precondition(first == Array(links.prefix(2)))
+    var pending = links
+    var running = Set<String>()
+    var finished = Set<String>()
+    // Both failed and successful completions must release a slot. Keep pumping
+    // well beyond the old four-request and 32-image limits.
+    while !pending.isEmpty {
+        let next = PawlyGramCoverQueue.next(visible: pending + pending, nearby: [], active: running)
+        precondition(Set(next).count == next.count && running.isDisjoint(with: next))
+        running.formUnion(next)
+        precondition(running.count <= 4 && running.contains(pending[0]))
+        let done = pending.removeFirst()
+        running.remove(done)
+        finished.insert(done)
+    }
+    precondition(finished == Set(links) && running.isEmpty)
+    let bare = "https://www.tiktok.com/@demo/video/7300000000000000099"
+    precondition(PawlyGramCoverQueue.key("https://m.tiktok.com/@demo/video/7300000000000000099?a=1#title") == bare)
+    precondition(PawlyGramCoverQueue.key(bare) == bare)
+    let clip = PawlyGramClip(["id": "7300000000000000099", "author": ["uniqueId": "demo"],
+        "video": ["playAddr": "https://v16.tiktokcdn.com/test.mp4", "cover": ["urlList": ["https://v16.tiktokcdn.com/thumb.jpeg"]]]])
+    precondition(clip?.cover?.lastPathComponent == "thumb.jpeg")
+}
 do {
     precondition(ClipHeart.isHeart("❤") && ClipHeart.isHeart("❤️") && !ClipHeart.isHeart("💔"))
     var chat = ClipHeart(count: 2, liked: false)

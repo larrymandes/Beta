@@ -374,7 +374,7 @@ final class PawlyGramClipsController: ViewController {
         }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: UIApplication.didBecomeActiveNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(releaseCache), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.hasOpened, UIApplication.shared.applicationState != .background else { return }
             self.feed.warmStartup(self.preferences)
@@ -1168,9 +1168,13 @@ final class PawlyGramClipsController: ViewController {
         updateRefreshIndicator()
     }
 
-    @objc private func releaseCache() {
+    @objc private func memoryWarning() {
+        releaseCache(keepingOpenChats: true)
+    }
+
+    private func releaseCache(keepingOpenChats: Bool = false) {
         coverTask?.cancel()
-        feed.clearCache()
+        feed.clearCache(keepingOpenChats: keepingOpenChats)
         for player in players { player.trim() }
     }
 

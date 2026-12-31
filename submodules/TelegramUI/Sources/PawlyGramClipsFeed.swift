@@ -303,7 +303,8 @@ struct PawlyGramClip {
             self.standard = choices.standard
             self.streams = choices.all
             self.media = media
-            self.cover = Self.mediaURL(video["cover"]) ?? Self.mediaURL(video["originCover"])
+            self.cover = Self.progressive(video["cover"]) ?? Self.progressive(video["originCover"])
+                ?? Self.progressive(video["origin_cover"]) ?? Self.progressive(video["Cover"])
             self.audio = nil
         }
         self.id = id

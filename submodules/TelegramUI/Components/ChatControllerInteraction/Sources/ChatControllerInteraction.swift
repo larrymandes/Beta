@@ -141,6 +141,9 @@ public final class ChatSendMessageEffect {
 }
 
 public final class ChatControllerInteraction: ChatControllerInteractionProtocol {
+    /// One store per open chat. Creating and recycling message nodes does not recreate it.
+    public private(set) lazy var pawlyGramCovers = PawlyGramChatCovers()
+
     public enum OpenPeerSource {
         case `default`
         case reaction

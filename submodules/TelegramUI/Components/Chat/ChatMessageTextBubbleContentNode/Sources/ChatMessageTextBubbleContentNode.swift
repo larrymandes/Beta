@@ -4,6 +4,7 @@ import AsyncDisplayKit
 import Display
 import TelegramCore
 import TextFormat
+import TinyThumbnail
 import UrlEscaping
 import TelegramUniversalVideoContent
 import TextSelectionNode
@@ -107,43 +108,45 @@ private final class ClipLinkCard: UIView {
         button.overrideUserInterfaceStyle = .dark
         return button
     }()
-    private let fetch = MetaDisposable()
-    private let data = MetaDisposable()
+    private var observation: PawlyGramChatCovers.Card?
+    private weak var store: PawlyGramChatCovers?
+    private weak var observedMessage: EngineRawMessage?
+    private var hasFullCover = false
+    var visible = false {
+        didSet { observation?.visible = visible }
+    }
     private(set) var link = ""
 
-    deinit {
-        fetch.dispose()
-        data.dispose()
-    }
-
-    func configure(_ url: String, item: ChatMessageBubbleContentItem) {
-        if link != url {
-            fetch.set(nil)
-            data.set(nil)
+    func configure(_ url: String, item: ChatMessageBubbleContentItem, visible: Bool) {
+        let session = item.controllerInteraction.pawlyGramCovers
+        if link != url || store !== session {
+            observation = nil
+            observedMessage = nil
+            store = session
             link = url
-            updateCover()
+            hasFullCover = false
+            cover.image = nil
         }
-        guard cover.image == nil else { return }
-        for media in item.message.media {
-            guard let page = media as? TelegramMediaWebpage, case let .Loaded(content) = page.content,
-                  let photo = content.image,
-                  let rep = photo.representations.min(by: { abs(Int($0.dimensions.width) - 400) < abs(Int($1.dimensions.width) - 400) }) else { continue }
-            let resources = item.context.engine.resources
-            let resource = EngineMediaResource(rep.resource)
-            data.set((resources.data(resource: resource)
-            |> map { value -> UIImage? in
-                guard value.isComplete, let bytes = value.read() else { return nil }
-                return UIImage(data: bytes)
+        self.visible = visible
+        guard !hasFullCover, observedMessage !== item.message else { return }
+        observedMessage = item.message
+        observation = nil
+        observation = session.observe(url, context: item.context, message: item.message, visible: visible,
+                                      allowLookup: !item.associatedData.isSuspiciousPeer) { [weak self, weak session] image in
+            guard let self, let session, self.store === session, self.link == url else { return }
+            self.hasFullCover = true
+            self.cover.image = image
+        }
+        // Telegram often includes a tiny JPEG in the message itself. Show it
+        // in the first layout pass, but don't treat it as a finished download.
+        if cover.image == nil {
+            for media in item.message.media {
+                guard let page = media as? TelegramMediaWebpage, case let .Loaded(content) = page.content,
+                      let bytes = content.image?.immediateThumbnailData ?? content.file?.immediateThumbnailData,
+                      let jpeg = decodeTinyThumbnail(data: bytes), let image = UIImage(data: jpeg) else { continue }
+                cover.image = image
+                break
             }
-            |> deliverOnMainQueue).start(next: { [weak self] image in
-                guard let self, self.link == url, let image else { return }
-                self.cover.image = image
-            }))
-            fetch.set(resources.fetchedResource(resource: resource).start())
-            return
-        }
-        if item.message.author?.id == item.context.account.peerId || item.message.id.peerId == item.context.account.peerId {
-            PawlyGramClipCovers.request?(url)
         }
     }
 
@@ -160,18 +163,9 @@ private final class ClipLinkCard: UIView {
         cover.clipsToBounds = true
         addSubview(cover)
         addSubview(play)
-        NotificationCenter.default.addObserver(self, selector: #selector(coverChanged(_:)), name: PawlyGramClipCovers.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { return nil }
-
-    @objc private func coverChanged(_ event: Notification) {
-        if event.object as? String == link { updateCover() }
-    }
-
-    private func updateCover() {
-        cover.image = PawlyGramClipCovers.image(for: link)
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -242,8 +236,10 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
             if oldValue != self.visibility {
                 switch self.visibility {
                 case .none:
+                    self.clipCard?.visible = false
                     self.textNode.visibilityRect = nil
                 case let .visible(_, subRect):
+                    self.clipCard?.visible = true
                     var subRect = subRect
                     subRect.origin.x = 0.0
                     subRect.size.width = 10000.0
@@ -959,7 +955,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
                             strongSelf.item = item
                             if let previewLink {
                                 let card = strongSelf.clipCard ?? ClipLinkCard(frame: .zero)
-                                card.configure(previewLink, item: item)
+                                card.configure(previewLink, item: item, visible: strongSelf.visibility != .none)
                                 card.frame = bareClip ? CGRect(origin: .zero, size: boundingSize) : CGRect(x: textFrameWithoutInsets.minX, y: textFrameWithoutInsets.maxY + (imageOnly ? 0 : 5), width: min(cardWidth, max(0, boundingSize.width - sideInsets)), height: previewHeight - (imageOnly ? 4 : 9))
                                 if card.superview == nil { strongSelf.view.addSubview(card) }
                                 strongSelf.clipCard = card
