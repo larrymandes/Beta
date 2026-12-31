@@ -88,6 +88,8 @@ Tap the active **For You** or **Friends** tab again to refresh. Reset watched cl
 <a id="privacy"></a>
 ## Data and privacy
 
+Read the [privacy policy](PRIVACY.en.md) to see who can view your comments and reactions, what the bot stores and how to request deletion. Check the recipient before sending a private reply. Comments on channel clips go to the Telegram discussion group.
+
 - **On your iPhone**, settings, watch history and interests are stored separately for each Telegram account. Ranking happens on the device. Watching clips from your private chats does not train For You.
 - **Telegram** hosts channel links, reactions and discussions. The app reads the [catalog](https://t.me/pawlygramindexes) in parts and checks selected clips against their channel posts.
 - **Supporter badges** appear in chats, profiles and Clips. PawlyGram matches user IDs against the public supporter list in the catalog and caches the list on the device. Tap the dog for details.

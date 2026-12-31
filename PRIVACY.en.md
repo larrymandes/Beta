@@ -1,0 +1,50 @@
+# PawlyGram privacy policy
+
+31 December 2026 · [Русский](PRIVACY.md)
+
+This page covers the iOS public beta, [pawlygram.lol](https://pawlygram.lol/) and [@pawlygrambot](https://t.me/pawlygrambot). The project owner, [@fucklarin](https://t.me/fucklarin), runs PawlyGram and handles privacy requests. The Android and Windows apps are in development.
+
+**Other people can read comments you post under a clip.** Recommendations are calculated on your device. Comments and reactions go through Telegram. The project also stores feedback in the bot’s working database.
+
+## Who can see my comments and likes?
+
+A comment on a channel clip is a message in a Telegram discussion group. In a public discussion, anyone with access to the post can see the text, voice message or sticker, time, replies and the sender’s visible profile information. This includes replies within a thread. Other people may save a copy. Hiding a comment or its author in your settings only changes your own view.
+
+A heart saves a clip to Liked. When reactions to shared messages are enabled, a like may also add a reaction to the original message and the matching channel post. Who can see the reaction and your identity depends on the chat type and Telegram’s rules. You can turn off reactions to shared messages in Clips Settings. Existing reactions remain.
+
+Friend and Contact labels are specific to your account. Other viewers may see different labels. **Supporter badges work differently.** The badge uses a numeric Telegram ID listed in a public catalog. Devices may keep copies. Contact the owner to have your ID removed from future releases of the catalog.
+
+## What stays on my device?
+
+- The client keeps watch history, interests, local likes, preferences, hidden creators and chat exclusions separately for each account to personalize the feed and resume viewing. It can store a link, chat ID and message ID to take you back to a post.
+- Friends searches your accessible chats for links through Telegram and uses message text for captions. This feature does not forward the conversation to the feedback bot. Viewing clips in Friends does not train your For You feed.
+- Importing interests from public reposts is optional. Exported files can reveal your interests. Review diagnostic logs and files before sharing them.
+- Local data stays until you clear it, the app replaces the relevant records or you remove app data. Resetting watched clips keeps your preferences. Resetting settings keeps history, interests and likes. Items saved to Photos or Files must be removed separately.
+
+## Which services receive requests?
+
+The client uses Telegram to sign in, access chats, find clips, read the catalog and handle reactions and comments. See [Telegram’s privacy policy](https://telegram.org/privacy) for cloud data.
+
+Your device contacts TikTok and its media servers to load links, previews, videos, sounds, photos and public reposts. Preloading can start before you tap a clip. Servers receive requests including your network address and the requested resource. See TikTok’s privacy policy for your region.
+
+## What does the bot receive?
+
+When you write to the bot, Telegram provides the message and sender details. The bot submits your suggestion, report or bug description to the owner after you confirm. Please leave out passwords, sign-in codes and other people’s messages.
+
+- **Drafts.** The bot temporarily stores your Telegram ID, topic, message and a draft token so that you can preview the text. A draft expires 30 minutes after its last save. Use `/cancel` to discard the current draft.
+- **Feedback.** The owner receives your message to review and answer it. The bot keeps the ticket number, Telegram ID, topic, message, date, status and reply for 30 days from creation. Check My requests for updates.
+- **Clip submissions.** When submissions are open, the bot stores the sender ID, link, timestamp and status to review links and limit repeat submissions. The link is checked with TikTok. Completed queue entries are cleared once they are over 7 days old. Pending entries can remain longer. The sender ID in the publication record is reset to zero 30 days after the record is created. The link, public clip metadata and publication status may remain in the catalog and channel.
+
+The working database is cleaned at startup and hourly while the bot runs. These time periods apply to that database. Cleanup does not erase Telegram messages or separate database backups. Only the owner can manage feedback. The bot checks access to individual tickets in the private chat.
+
+## How does the website work?
+
+The demo uses fictional profiles. What you type stays in tab memory until you reload. The site does not send demo messages to Telegram or the bot. Your browser saves your language choice in local storage. Clear site data to reset it.
+
+To serve the site, the host receives request data including your IP address, requested page and browser information. The website code has no third-party advertising or analytics trackers. Links to GitHub, Telegram or TikTok take you to services governed by their own policies. GitHub issues in public repositories are visible to everyone.
+
+## How can I correct or delete my data?
+
+Use the message menu to delete your own comment if Telegram permits it. Otherwise, send the message link to a moderator. Uninstalling the app leaves public messages in place.
+
+To ask what data the project holds about you, request correction or deletion, withdraw consent or raise a privacy concern, contact [@fucklarin](https://t.me/fucklarin) from the relevant account. Describe your request and include a ticket number or message link if available. Keep personal details out of public comments and GitHub issues.
