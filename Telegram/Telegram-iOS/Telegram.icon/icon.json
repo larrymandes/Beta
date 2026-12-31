@@ -15,10 +15,10 @@
           "name" : "Pawly",
           "glass" : false,
           "position" : {
-            "scale" : 1.82,
+            "scale" : 0.55,
             "translation-in-points" : [
               0,
-              -30
+              -9
             ]
           }
         }

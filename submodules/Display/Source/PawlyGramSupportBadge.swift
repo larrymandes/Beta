@@ -58,12 +58,12 @@ public enum PawlyGramBadgeArt {
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
-    public static func makeHeroFrames() -> [CGImage] {
+    // 15 x 12 cells, each with a two-pixel transparent gutter. The sheet
+    // moves one texture window, so no frame needs to be cropped during playback.
+    public static func loadHeroAtlas() -> CGImage? {
         guard let atlas = image("PawlyGramSupportHeroFrames"),
-              atlas.width == 1920, atlas.height == 1152 else { return [] }
-        return (0 ..< 60).compactMap { index in
-            atlas.cropping(to: CGRect(x: index % 10 * 192, y: index / 10 * 192, width: 192, height: 192))
-        }
+              atlas.width == 2700, atlas.height == 2160 else { return nil }
+        return atlas
     }
 
     static let frames: [CGImage] = {
@@ -251,7 +251,9 @@ public final class PawlyGramSupportBadge: UIControl {
               var controller = window?.rootViewController else { return }
         while let presented = controller.presentedViewController { controller = presented }
         guard !controller.isBeingDismissed, !controller.isBeingPresented else { return }
-        playOnce()
+        // Avoid animating the small badge underneath the sheet.
+        generation &+= 1
+        dog?.layer.removeAnimation(forKey: "dog")
         Self.presentSupport?(controller, russian)
     }
 }

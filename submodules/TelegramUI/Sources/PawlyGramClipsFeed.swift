@@ -195,21 +195,13 @@ struct PawlyGramClip {
     let posted: Date?
     let counts: [Int?]
 
-    private static let hashtag = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}\p{M}_])(?:#[\p{L}\p{N}\p{M}_]+)+"#)
+    // TikTok lets a tag start immediately after text or another tag. ICU
+    // returns UTF-16 ranges, the same coordinate system used by NSAttributedString.
+    private static let hashtag = try? NSRegularExpression(pattern: #"#[\p{L}\p{N}_][\p{L}\p{N}\p{M}_]*"#)
 
     static func hashtags(in text: String) -> [NSRange] {
-        // Apply the word boundary to the entire run, then style each tag in UTF-16.
-        let source = text as NSString
-        var tags: [NSRange] = []
-        for match in hashtag?.matches(in: text, range: NSRange(location: 0, length: source.length)) ?? [] {
-            var start = match.range.location
-            for tag in source.substring(with: match.range).split(separator: "#") {
-                let length = 1 + tag.utf16.count
-                tags.append(NSRange(location: start, length: length))
-                start += length
-            }
-        }
-        return tags
+        let range = NSRange(text.startIndex..., in: text)
+        return hashtag?.matches(in: text, range: range).map { $0.range } ?? []
     }
 
     func matches(channelLink: URL, sharedLink: URL, knownId: String?) -> Bool {
@@ -342,11 +334,19 @@ struct PawlyGramClip {
         readPage(data, requestedID: requestedID).clips
     }
 
-    static func readPage(_ data: Data, requestedID: String?) -> (clips: [PawlyGramClip], issue: String) {
+    // Only repeated, identical provider responses warrant a longer break.
+    // An HTTP 200 on its own says nothing about whether a clip is available.
+    static func missingDelay(first: Int?, second: Int?) -> TimeInterval {
+        guard let first, first != 0, first == second else { return 60 }
+        return 180
+    }
+
+    static func readPage(_ data: Data, requestedID: String?) -> (clips: [PawlyGramClip], issue: String, providerCode: Int?) {
         guard data.count <= 8 * 1024 * 1024, let html = String(data: data, encoding: .utf8) else {
-            return ([], "неверный размер или кодировка")
+            return ([], "неверный размер или кодировка", nil)
         }
         var issue = "нет данных о публикации"
+        var providerCode: Int?
         typealias Object = [String: Any]
         func script(_ id: String) -> Object? {
             let tag = #"<script\b[^>]*\sid\s*=\s*["']"# + id + #"["'][^>]*>"#
@@ -367,15 +367,16 @@ struct PawlyGramClip {
             for key in ["webapp.video-detail", "webapp.reflow.video.detail", "webapp.photo-detail"] {
                 guard let detail = scope[key] as? Object else { continue }
                 if let code = detail["statusCode"] as? NSNumber, code.intValue != 0 {
+                    providerCode = code.intValue
                     issue = "код TikTok " + String(code.intValue)
                 }
                 let info = detail["itemInfo"] as? Object ?? detail
                 guard let post = info["itemStruct"] as? Object else { continue }
-                if let clip = matched(post) { return ([clip], "") }
+                if let clip = matched(post) { return ([clip], "", nil) }
             }
             if let feed = scope["webapp.foryou.video"] as? Object, let posts = feed["itemList"] as? [Object] {
                 let clips = posts.compactMap(matched)
-                if !clips.isEmpty { return (clips, "") }
+                if !clips.isEmpty { return (clips, "", nil) }
             }
         }
         if let requestedID, let state = script("SIGI_STATE"), let items = state["ItemModule"] as? Object,
@@ -384,9 +385,9 @@ struct PawlyGramClip {
                let accounts = users["users"] as? Object, let user = accounts[key] as? Object {
                 item["author"] = user
             }
-            if let clip = matched(item) { return ([clip], "") }
+            if let clip = matched(item) { return ([clip], "", nil) }
         }
-        return ([], issue)
+        return ([], issue, providerCode)
     }
 }
 

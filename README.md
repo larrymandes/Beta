@@ -1,10 +1,11 @@
 <p align="center">
-  <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest"><img src=".github/pawlygram.jpg" width="100%" alt="PawlyGram — Telegram с клипами для iPhone"></a>
+  <a href="https://pawlygram.lol/"><img src=".github/pawlygram.jpg" width="100%" alt="PawlyGram — Telegram с клипами · iOS, Android, Windows"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest/download/PawlyGram.ipa"><strong>Скачать IPA</strong></a> ·
   <a href="https://github.com/larrymandes/PawlyGram-iOS/releases">Все релизы</a> ·
+  <a href="https://pawlygram.lol/">Сайт</a> ·
   <a href="https://t.me/pawlygram">Telegram-канал</a> ·
   <a href="https://github.com/larrymandes/PawlyGram-iOS/issues">Сообщить об ошибке</a> ·
   <a href="README.en.md">English</a>
@@ -12,7 +13,9 @@
 
 **PawlyGram** — неофициальный клиент [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS) с отдельной вкладкой **Клипы**. Откройте TikTok из переписки, посмотрите другие ролики из того же чата и нажмите на имя отправителя, чтобы ответить на исходное сообщение.
 
-Приложение работает на **iPhone с iOS 15 и новее**. Для просмотра публичных клипов достаточно войти в Telegram. Интерфейс клипов доступен на русском и английском языках.
+**Публичная бета.** В этом репозитории доступен клиент для **iOS 15 и новее**. Для [Android](https://github.com/larrymandes/PawlyGram-Android) и [Windows](https://github.com/larrymandes/PawlyGram-Desktop) уже есть отдельные репозитории. В них пока исходный код Telegram. Сборки PawlyGram для этих платформ в разработке. Следить за новостями можно на [pawlygram.lol](https://pawlygram.lol/) и в [канале проекта](https://t.me/pawlygram).
+
+Мы продолжаем дорабатывать клиент, и в бета-версии возможны ошибки. [Сообщите о проблеме или предложите улучшение](https://t.me/pawlygrambot?start=feedback). Для просмотра публичных клипов достаточно войти в Telegram. Интерфейс клипов доступен на русском и английском языках.
 
 [Установка](#install) · [Возможности](#clips) · [Настройки](#settings) · [Данные](#privacy) · [Помощь](#help) · [Сборка](#development) · [Лицензия](#license)
 
@@ -108,7 +111,7 @@
 
 Повторно нажмите активную вкладку. Отдельный ролик может быть удалён, закрыт или ограничен в регионе. Если лента просит обновиться, проверьте [последний выпуск](https://github.com/larrymandes/PawlyGram-iOS/releases/latest).
 
-Если проблема повторяется, откройте **Настройки клипов → Журнал клипов**. В **Настройки клипов → Обратная связь** можно написать [боту проекта](https://t.me/pawlygrambot?start=feedback). Укажите номер сборки, версию iOS, модель iPhone и шаги для воспроизведения. Журнал автоматически не отправляется.
+Если проблема повторяется, откройте **Настройки клипов → Журнал клипов**. В **Настройки клипов → Ошибки и предложения** можно написать [боту проекта](https://t.me/pawlygrambot?start=feedback). Укажите номер сборки, версию iOS, модель iPhone и шаги для воспроизведения. Журнал автоматически не отправляется.
 
 Обращение получит владелец PawlyGram. Бот хранит текст обращения и ваш Telegram ID для ответа 30 дней. Ответ можно посмотреть в «Моих обращениях». Не отправляйте пароли, коды входа и личную переписку. Для публичного обсуждения ошибки есть [GitHub Issues](https://github.com/larrymandes/PawlyGram-iOS/issues/new).
 
@@ -151,3 +154,11 @@ bash build-system/Make/CheckPawlyGramClips.sh
 PawlyGram основан на [TelegramMessenger/Telegram-iOS](https://github.com/TelegramMessenger/Telegram-iOS). Исходный код распространяется по [GNU GPL версии 2 или более поздней](https://telegram.org/apps) ([текст лицензии](LICENSE)). Для сторонних библиотек действуют их собственные лицензии.
 
 PawlyGram — независимый проект. Telegram и TikTok не выпускают и не поддерживают этот клиент. Для разработчиков сторонних приложений действуют [условия Telegram API](https://core.telegram.org/api/terms).
+
+### TikTok и права на материалы
+
+Название и логотип TikTok принадлежат соответствующим правообладателям. Права на ролики, музыку, фотографии и другие материалы остаются у их авторов и иных правообладателей. Лицензия на код PawlyGram на эти материалы не распространяется. Подробнее в [политике TikTok об интеллектуальной собственности](https://t.tiktok.com/legal/page/global/copyright-policy/en).
+
+Клиент запрашивает публичные страницы и медиа TikTok. Условия доступа зависят от региона. Например, [условия TikTok для США](https://t.tiktok.com/legal/page/us/terms-of-service/en) требуют письменного разрешения на автоматизированное извлечение данных. Публичная ссылка сама по себе такого разрешения не даёт.
+
+Если в подборку попала ссылка на материал, нарушающий ваши права, [сообщите владельцу PawlyGram](https://t.me/pawlygrambot?start=feedback) и укажите ссылку. Для удаления оригинала используйте процедуру TikTok.

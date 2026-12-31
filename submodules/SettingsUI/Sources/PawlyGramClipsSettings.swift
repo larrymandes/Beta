@@ -198,6 +198,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "reactToShares": return tile("heart.circle.fill", .systemRed)
         case "shareNotes": return tile("text.bubble.fill", .systemTeal)
         case "feedback": return PresentationResourcesSettings.bot
+        case "website": return PresentationResourcesSettings.links
         case "prepareReply": return tile("arrowshape.turn.up.left.fill", .systemBlue)
         case "seen": return tile("eye.fill", .systemTeal)
         case "scrub": return tile("slider.horizontal.3", .systemIndigo)
@@ -383,9 +384,12 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(3, .header(ru ? "Данные и диагностика" : "Data and diagnostics"))
         link(3, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         row(3, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
-        row(3, .choose(ru ? "Обратная связь" : "Send feedback", "", "feedback"))
-        row(3, .footer(ru ? "Отправьте идею, сообщение об ошибке или жалобу в @pawlygrambot. Журнал останется на устройстве." : "Suggest an idea, report a problem or flag a clip in the bot chat. Your log is never sent automatically."))
-        row(4, .action(ru ? "Сбросить настройки клипов" : "Reset Clips settings", key, "settings.reset"))
+        row(3, .footer(ru ? "Журнал остаётся на устройстве. При обращении в бот можно вставить нужные строки без личных данных." : "The log stays on your device. You can paste relevant lines into a report after removing personal data."))
+        row(4, .header(ru ? "PawlyGram · публичная бета" : "PawlyGram · Public beta"))
+        row(4, .choose(ru ? "Ошибки и предложения" : "Bugs and suggestions", "", "feedback"))
+        row(4, .choose(ru ? "Сайт проекта" : "Project website", "pawlygram.lol", "website"))
+        row(4, .footer(ru ? "Мы продолжаем улучшать клипы. Если что-то работает не так, напишите в @pawlygrambot, что произошло и как это повторить." : "We’re still improving Clips. If something goes wrong, tell @pawlygrambot what happened and how to reproduce it."))
+        row(5, .action(ru ? "Сбросить настройки клипов" : "Reset Clips settings", key, "settings.reset"))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
         toggle(0, .shuffle, ru ? "Перемешивать клипы" : "Shuffle clips")
@@ -513,15 +517,15 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let key = PawlyGramClipsSettings.storage(context)
     var push: ((ViewController) -> Void)?
     var confirmReset: (() -> Void)?
-    var openFeedback: (() -> Void)?
+    var openProjectLink: ((String) -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
         if option == .recommendations && value { model.current.shuffle = false }
         if option == .shuffle && value { model.current.recommendations = false }
         model.commit()
     }, choose: { command in
-        if command == "feedback" {
-            openFeedback?()
+        if command == "feedback" || command == "website" {
+            openProjectLink?(command == "feedback" ? "https://t.me/pawlygrambot?start=feedback" : "https://pawlygram.lol/")
             return
         }
         if command == "settings.reset" {
@@ -594,10 +598,10 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         return (controller, (list, actions))
     }
     let controller = ItemListController(context: context, state: signal)
-    openFeedback = { [weak controller] in
+    openProjectLink = { [weak controller] url in
         guard let navigation = controller?.navigationController as? NavigationController else { return }
         context.sharedContext.openExternalUrl(context: context, urlContext: .generic,
-            url: "https://t.me/pawlygrambot?start=feedback", forceExternal: false,
+            url: url, forceExternal: false,
             presentationData: context.sharedContext.currentPresentationData.with { $0 },
             navigationController: navigation, dismissInput: {})
     }
@@ -627,7 +631,7 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
 func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
-        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "обратная связь", "пожаловаться", "feedback", "сбросить настройки", "reset settings"]),
+        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "обратная связь", "ошибки", "предложения", "сайт", "пожаловаться", "feedback", "website", "beta", "сбросить настройки", "reset settings"]),
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
         (.feed, ["лайки", "реакции", "likes", "reactions"]),

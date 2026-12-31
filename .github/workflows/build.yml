@@ -610,7 +610,13 @@ jobs:
           run="$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           digest="$(cut -d ' ' -f1 PawlyGram.ipa.sha256)"
           cat > notes.md <<EOF
-          **PawlyGram для iPhone** · iOS 15+ · arm64
+          **PawlyGram для iOS** · публичная бета · iOS 15+ · arm64
+
+          В бета-версии возможны ошибки. [Сообщите о проблеме или предложите улучшение](https://t.me/pawlygrambot?start=feedback). Если что-то пошло не так, укажите сборку **$NUMBER**, версию iOS и шаги для повтора.
+
+          [Сайт проекта](https://pawlygram.lol/) · [Новости](https://t.me/pawlygram)
+
+          В разработке — [Android](https://github.com/larrymandes/PawlyGram-Android) и [Windows](https://github.com/larrymandes/PawlyGram-Desktop).
 
           Скачайте **PawlyGram.ipa** в разделе Assets. Перед установкой подпишите IPA самостоятельно.
 

@@ -1,6 +1,5 @@
 import UIKit
 import Display
-import AppBundle
 import TelegramPresentationData
 import PresentationDataUtils
 import SolidRoundedButtonNode
@@ -13,7 +12,9 @@ final class PawlyGramSupportSheet: UIViewController {
     private let openLink: (String) -> Void
     private var playbackGeneration = 0
     private let stickerHost = UIView()
-    private let poster = UIImageView(image: PawlyGramSupportBadge.heroPoster)
+    private let dog = CALayer()
+    private let fade = CAGradientLayer()
+    private let footer = UIView()
     private let button: SolidRoundedButtonView
     private var particles: CAEmitterLayer?
     private var buttonWidth: CGFloat = 0
@@ -26,14 +27,8 @@ final class PawlyGramSupportSheet: UIViewController {
         navigation.overrideUserInterfaceStyle = theme.overallDarkAppearance ? .dark : .light
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
-            if #available(iOS 16.0, *) {
-                // Only the copy scrolls. A second detent would move the
-                // action when a pan transfers between the scroll view and sheet.
-                sheet.detents = [.custom { min(660, $0.maximumDetentValue) }]
-            } else {
-                sheet.detents = [.large()]
-            }
-            sheet.prefersGrabberVisible = true
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = false
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
         presenter.present(navigation, animated: true)
@@ -43,8 +38,12 @@ final class PawlyGramSupportSheet: UIViewController {
         self.theme = theme
         self.russian = russian
         self.openLink = openLink
+        let indigo = UIColor(red: 0.33, green: 0.37, blue: 0.93, alpha: 1)
+        let violet = UIColor(red: 0.615, green: 0.275, blue: 0.793, alpha: 1)
+        let action = SolidRoundedButtonTheme(backgroundColor: indigo,
+            backgroundColors: [indigo, violet], foregroundColor: .white)
         self.button = SolidRoundedButtonView(title: russian ? "Открыть канал PawlyGram" : "Open PawlyGram Channel",
-            theme: SolidRoundedButtonTheme(theme: theme), height: 50, cornerRadius: 11)
+            theme: action, height: 52, cornerRadius: 26)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -62,30 +61,74 @@ final class PawlyGramSupportSheet: UIViewController {
         return label
     }
 
-    private func feature(_ name: String, _ title: String, _ text: String) -> UIView {
-        let image = UIImage(bundleImageName: "Chat/Context Menu/" + name)?.withRenderingMode(.alwaysTemplate)
+    private func row(_ image: UIImage?, title: String, detail: String, action: Selector, separator: Bool) -> UIView {
+        let control = UIButton(type: .custom)
+        control.addTarget(self, action: action, for: .touchUpInside)
+        control.isAccessibilityElement = true
+        control.accessibilityLabel = title
+        control.accessibilityValue = detail
+        control.accessibilityTraits = [.button, .link]
         let icon = UIImageView(image: image)
-        icon.contentMode = .scaleAspectFit
-        icon.tintColor = theme.list.itemAccentColor
-        icon.widthAnchor.constraint(equalToConstant: 27).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 27).isActive = true
-        let copy = UIStackView(arrangedSubviews: [
-            label(title, size: 16, weight: .semibold),
-            label(text, size: 15, weight: .regular, secondary: true)
+        let arrow = UIImageView(image: UIImage(systemName: "chevron.forward",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)))
+        arrow.tintColor = theme.list.itemSecondaryTextColor.withAlphaComponent(0.65)
+        let labels = UIStackView(arrangedSubviews: [
+            label(title, size: 17, weight: .medium),
+            label(detail, size: 14, weight: .regular, secondary: true)
         ])
-        copy.axis = .vertical
-        copy.spacing = 3
-        let row = UIStackView(arrangedSubviews: [icon, copy])
-        row.alignment = .top
-        row.spacing = 14
-        return row
+        labels.axis = .vertical
+        labels.spacing = 3
+        let children: [UIView] = [icon, labels, arrow]
+        for child in children {
+            child.isUserInteractionEnabled = false
+            child.translatesAutoresizingMaskIntoConstraints = false
+            control.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: control.leadingAnchor, constant: 16),
+            icon.topAnchor.constraint(equalTo: control.topAnchor, constant: 15),
+            icon.widthAnchor.constraint(equalToConstant: 30),
+            icon.heightAnchor.constraint(equalToConstant: 30),
+            arrow.trailingAnchor.constraint(equalTo: control.trailingAnchor, constant: -15),
+            arrow.centerYAnchor.constraint(equalTo: control.centerYAnchor),
+            arrow.widthAnchor.constraint(equalToConstant: 9),
+            labels.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 15),
+            labels.trailingAnchor.constraint(equalTo: arrow.leadingAnchor, constant: -10),
+            labels.topAnchor.constraint(equalTo: control.topAnchor, constant: 13),
+            labels.bottomAnchor.constraint(equalTo: control.bottomAnchor, constant: -13)
+        ])
+        if separator {
+            let line = UIView()
+            line.isUserInteractionEnabled = false
+            line.backgroundColor = theme.list.itemBlocksSeparatorColor
+            line.translatesAutoresizingMaskIntoConstraints = false
+            control.addSubview(line)
+            NSLayoutConstraint.activate([
+                line.leadingAnchor.constraint(equalTo: labels.leadingAnchor),
+                line.trailingAnchor.constraint(equalTo: control.trailingAnchor),
+                line.bottomAnchor.constraint(equalTo: control.bottomAnchor),
+                line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale))
+            ])
+        }
+        control.addTarget(self, action: #selector(highlightRow(_:)), for: [.touchDown, .touchDragEnter])
+        control.addTarget(self, action: #selector(resetRow(_:)), for: [.touchUpInside, .touchUpOutside, .touchDragExit, .touchCancel])
+        return control
+    }
+
+    @objc private func highlightRow(_ control: UIButton) {
+        control.backgroundColor = theme.list.itemPrimaryTextColor.withAlphaComponent(0.07)
+    }
+
+    @objc private func resetRow(_ control: UIButton) {
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.15) { control.backgroundColor = .clear }
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = theme.list.plainBackgroundColor
+        let background = theme.list.blocksBackgroundColor
+        view.backgroundColor = background
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
 
         let scroll = UIScrollView()
         scroll.contentInsetAdjustmentBehavior = .never
@@ -94,95 +137,107 @@ final class PawlyGramSupportSheet: UIViewController {
         view.addSubview(scroll)
 
         let hero = UIView()
-        hero.heightAnchor.constraint(equalToConstant: 108).isActive = true
+        hero.heightAnchor.constraint(equalToConstant: 102).isActive = true
         stickerHost.translatesAutoresizingMaskIntoConstraints = false
         hero.addSubview(stickerHost)
-        poster.translatesAutoresizingMaskIntoConstraints = false
-        poster.contentMode = .scaleAspectFit
-        poster.isAccessibilityElement = false
-        stickerHost.addSubview(poster)
+        dog.contents = PawlyGramSupportBadge.heroPoster.cgImage
+        dog.contentsGravity = .resize
+        stickerHost.layer.addSublayer(dog)
 
-        let heading = label(tr("Поддержка PawlyGram", "Supporting PawlyGram"), size: 24, weight: .bold)
+        let heading = label(tr("Этот пользователь поддержал PawlyGram", "This user supports PawlyGram"), size: 21, weight: .bold)
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
-        let intro = label(tr("Собачка рядом с именем — знак благодарности за вклад в развитие PawlyGram.",
-                             "The puppy next to a name is our way of thanking someone who helped PawlyGram grow."), size: 16, weight: .regular)
+        let intro = label(tr("Собачка рядом с именем — наша благодарность за помощь проекту. Она видна в профиле, чатах и комментариях к клипам.",
+                             "The puppy next to a name is our way of saying thanks. It appears on profiles, in chats and in Clips comments."), size: 16, weight: .regular)
         intro.textAlignment = .center
+        let section = label(tr("КАК ПОМОЧЬ ПРОЕКТУ", "HOW TO HELP"), size: 13, weight: .regular, secondary: true)
+        section.textColor = theme.list.sectionHeaderTextColor
+        section.accessibilityTraits = .header
 
-        let help = feature("Gift", tr("Как помочь", "How to help"),
-            tr("Расскажите друзьям о PawlyGram или предложите идею владельцу проекта. Платежи пока не принимаем.",
-               "Share PawlyGram with friends or suggest an idea to the owner. Payments aren’t open yet."))
-        let owner = UIButton(type: .system)
-        owner.setTitle("@fucklarin", for: .normal)
-        owner.setTitleColor(theme.list.itemAccentColor, for: .normal)
-        owner.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        owner.titleLabel?.adjustsFontForContentSizeCategory = true
-        owner.contentHorizontalAlignment = .leading
-        owner.accessibilityLabel = tr("Открыть чат с владельцем проекта, @fucklarin", "Chat with the owner, @fucklarin")
-        owner.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        owner.addTarget(self, action: #selector(contactOwner), for: .touchUpInside)
-        let contact = UIView()
-        owner.translatesAutoresizingMaskIntoConstraints = false
-        contact.addSubview(owner)
-        NSLayoutConstraint.activate([
-            owner.leadingAnchor.constraint(equalTo: contact.leadingAnchor, constant: 41),
-            owner.trailingAnchor.constraint(equalTo: contact.trailingAnchor),
-            owner.topAnchor.constraint(equalTo: contact.topAnchor),
-            owner.bottomAnchor.constraint(equalTo: contact.bottomAnchor)
+        let card = UIStackView(arrangedSubviews: [
+            row(PresentationResourcesSettings.bot, title: tr("Обратная связь", "Give feedback"),
+                detail: tr("Нашли ошибку в бета-версии или придумали улучшение? Напишите в @pawlygrambot.",
+                           "Found a bug in the beta or have an idea? Tell @pawlygrambot."),
+                action: #selector(feedback), separator: true),
+            row(PresentationResourcesSettings.links, title: tr("Сайт PawlyGram", "PawlyGram website"),
+                detail: tr("Установка на iOS и возможности клиента на pawlygram.lol.",
+                           "Explore features and installation for iOS at pawlygram.lol."),
+                action: #selector(website), separator: true),
+            row(PresentationResourcesSettings.support, title: tr("Связаться с владельцем", "Contact the owner"),
+                detail: tr("Способы поддержки можно обсудить с @fucklarin. Платежи в приложении пока недоступны.",
+                           "Ask @fucklarin how to help. In-app payments are not available yet."),
+                action: #selector(contactOwner), separator: false)
         ])
-
-        let content = UIStackView(arrangedSubviews: [
-            hero, heading, intro,
-            feature("Chats", tr("Где виден значок", "Where it appears"),
-                tr("В профиле, чатах и комментариях к клипам у пользователей PawlyGram. Эмодзи-статус остаётся рядом.",
-                   "People using PawlyGram see it on profiles, in chats and in Clips comments, next to any emoji status.")),
-            feature("Privacy", tr("Как получить значок", "Getting a badge"),
-                tr("Владелец проекта подтверждает поддержку и добавляет ваш Telegram ID в открытый список. Premium для этого не нужен.",
-                   "The owner confirms your support and adds your Telegram ID to the public list of supporters. Premium is optional.")),
-            help, contact
-        ])
+        card.axis = .vertical
+        card.backgroundColor = theme.list.itemBlocksBackgroundColor
+        card.layer.cornerRadius = 24
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        let note = label(tr("Владелец выдаёт значок после подтверждения поддержки. Ваш Telegram ID попадает в открытый список. Значок работает без Premium и сохраняет ваш эмодзи-статус.",
+                            "The owner grants the badge after confirming your support. Your Telegram ID is added to a public list. The badge works alongside your emoji status and does not require Premium."),
+                         size: 13, weight: .regular, secondary: true)
+        func inset(_ label: UILabel) -> UIView {
+            let wrapper = UIStackView(arrangedSubviews: [label])
+            wrapper.isLayoutMarginsRelativeArrangement = true
+            wrapper.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+            return wrapper
+        }
+        let subtitle = inset(intro)
+        let content = UIStackView(arrangedSubviews: [hero, inset(heading), subtitle, inset(section), card, inset(note)])
         content.axis = .vertical
-        content.spacing = 18
-        content.setCustomSpacing(0, after: help)
-        content.setCustomSpacing(8, after: hero)
-        content.setCustomSpacing(7, after: heading)
-        content.setCustomSpacing(24, after: intro)
+        content.spacing = 10
+        content.setCustomSpacing(24, after: subtitle)
         content.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(content)
+
+        // Keep the action on the sheet, independent of scrolling and bounce.
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.isUserInteractionEnabled = false
+        view.addSubview(footer)
+        fade.colors = [background.withAlphaComponent(0).cgColor, background.withAlphaComponent(0.97).cgColor, background.cgColor]
+        fade.locations = [0, 0.35, 1]
+        footer.layer.addSublayer(fade)
         button.pressed = { [weak self] in self?.open("https://t.me/pawlygram") }
+        button.layer.cornerRadius = 26
+        button.clipsToBounds = true
         button.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(button)
         let safe = view.safeAreaLayoutGuide
-        let frame = scroll.frameLayoutGuide
         let guide = scroll.contentLayoutGuide
+        scroll.verticalScrollIndicatorInsets.bottom = 86
         NSLayoutConstraint.activate([
-            poster.leadingAnchor.constraint(equalTo: stickerHost.leadingAnchor),
-            poster.trailingAnchor.constraint(equalTo: stickerHost.trailingAnchor),
-            poster.topAnchor.constraint(equalTo: stickerHost.topAnchor),
-            poster.bottomAnchor.constraint(equalTo: stickerHost.bottomAnchor),
-            stickerHost.widthAnchor.constraint(equalToConstant: 96),
-            stickerHost.heightAnchor.constraint(equalToConstant: 96),
+            stickerHost.widthAnchor.constraint(equalToConstant: 88),
+            stickerHost.heightAnchor.constraint(equalToConstant: 88),
             stickerHost.centerXAnchor.constraint(equalTo: hero.centerXAnchor),
             stickerHost.centerYAnchor.constraint(equalTo: hero.centerYAnchor),
             scroll.topAnchor.constraint(equalTo: safe.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: button.topAnchor, constant: -8),
-            content.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
-            content.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -10),
-            content.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 24),
-            content.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -24),
-            content.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -48),
-            button.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            button.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            content.topAnchor.constraint(equalTo: guide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -108),
+            content.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
+            content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+            button.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 28),
+            button.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -28),
             button.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -10),
-            button.heightAnchor.constraint(equalToConstant: 50)
+            button.heightAnchor.constraint(equalToConstant: 52),
+            footer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            footer.topAnchor.constraint(equalTo: button.topAnchor, constant: -30),
+            footer.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(updateMotion), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dog.frame = stickerHost.bounds
+        fade.frame = footer.bounds
+        CATransaction.commit()
         if let particles { PawlyGramSupportBadge.layoutParticles(particles, in: stickerHost.bounds) }
         if button.bounds.width > 0 && buttonWidth != button.bounds.width {
             buttonWidth = button.bounds.width
@@ -202,7 +257,7 @@ final class PawlyGramSupportSheet: UIViewController {
 
     private func stopMotion() {
         playbackGeneration &+= 1
-        poster.layer.removeAnimation(forKey: "dog")
+        restorePoster()
         particles?.removeFromSuperlayer()
         particles = nil
     }
@@ -218,25 +273,49 @@ final class PawlyGramSupportSheet: UIViewController {
         stickerHost.layer.insertSublayer(stars, at: 0)
         particles = stars
 
-        // Never hide the poster, even for one run-loop tick. Core Animation
-        // temporarily replaces the image contents only once every frame exists.
+        // Decode one immutable atlas off the main queue. Only the normalized
+        // source rectangle changes during playback. Release it after one pass.
         playbackGeneration &+= 1
         let token = playbackGeneration
         DispatchQueue.global(qos: .userInitiated).async {
-            let frames = PawlyGramBadgeArt.makeHeroFrames()
-            guard frames.count == 60 else { return }
+            guard let atlas = PawlyGramBadgeArt.loadHeroAtlas() else { return }
+            let frames: [NSValue] = (0 ..< 180).map { frame in
+                let x = CGFloat(frame % 15 * 180 + 2) / CGFloat(atlas.width)
+                let y = CGFloat(frame / 15 * 180 + 2) / CGFloat(atlas.height)
+                return NSValue(cgRect: CGRect(x: x, y: y, width: 176 / CGFloat(atlas.width), height: 176 / CGFloat(atlas.height)))
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.playbackGeneration == token, self.view.window != nil,
                       !UIAccessibility.isReduceMotionEnabled else { return }
-                let animation = CAKeyframeAnimation(keyPath: "contents")
+                let animation = CAKeyframeAnimation(keyPath: "contentsRect")
                 animation.values = frames
                 animation.calculationMode = .discrete
                 animation.duration = 3
-                self.poster.layer.add(animation, forKey: "dog")
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                CATransaction.setCompletionBlock { [weak self] in
+                    guard let self, self.playbackGeneration == token else { return }
+                    self.restorePoster()
+                }
+                self.dog.contents = atlas
+                self.dog.contentsRect = frames[0].cgRectValue
+                self.dog.add(animation, forKey: "dog")
+                CATransaction.commit()
             }
         }
     }
 
+    private func restorePoster() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dog.removeAnimation(forKey: "dog")
+        dog.contents = PawlyGramSupportBadge.heroPoster.cgImage
+        dog.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        CATransaction.commit()
+    }
+
+    @objc private func website() { open("https://pawlygram.lol/") }
+    @objc private func feedback() { open("https://t.me/pawlygrambot?start=feedback") }
     @objc private func closeSheet() { dismiss(animated: true) }
     @objc private func contactOwner() { open("https://t.me/fucklarin") }
 
