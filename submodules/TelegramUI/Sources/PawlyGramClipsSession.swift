@@ -1231,7 +1231,7 @@ final class PawlyGramClipsFeed {
         task.resume()
     }
 
-    private func fetch(_ url: URL, canonical: URL, preview: Bool, retry: Bool = false) {
+    private func fetch(_ url: URL, canonical: URL, preview: Bool, retry: Bool = false, firstCode: Int? = nil) {
         let path = canonical.path.replacingOccurrences(of: "/photo/", with: "/video/")
         let target = retry ? canonical.absoluteString : "https://www.tiktok.com" + path + "?lang=ru-RU&region=US"
         guard let endpoint = URL(string: target) else { finish(url, nil, preview: preview); return }
@@ -1255,7 +1255,7 @@ final class PawlyGramClipsFeed {
                     let reason = page.map { " · " + $0.issue } ?? ""
                     self.recommendations.monitor.log.add("Метаданные TikTok · \(result) · \(elapsed) мс · \(data?.count ?? 0) Б\(reason) · \(action)")
                     if again {
-                        self.fetch(url, canonical: canonical, preview: false, retry: true)
+                        self.fetch(url, canonical: canonical, preview: false, retry: true, firstCode: page?.providerCode)
                         return
                     }
                     if self.ranked, self.standalone == nil, self.resolved[url] == nil,
@@ -1263,7 +1263,8 @@ final class PawlyGramClipsFeed {
                         if self.missingUntil.count >= 128, let oldest = self.missingUntil.min(by: { $0.value < $1.value }) {
                             self.missingUntil[oldest.key] = nil
                         }
-                        self.missingUntil[url] = Date().addingTimeInterval(60)
+                        let delay = PawlyGramClip.missingDelay(first: firstCode, second: page?.providerCode)
+                        self.missingUntil[url] = Date().addingTimeInterval(delay)
                     }
                 } else if retry {
                     self.recommendations.monitor.log.add("Метаданные TikTok · повтор успешен · \(elapsed) мс")

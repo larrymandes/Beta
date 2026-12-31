@@ -15,6 +15,11 @@ import UniversalMediaPlayer
 import AudioWaveform
 import AudioWaveformComponent
 
+private func clipComposerTheme(_ context: AccountContext) -> PresentationTheme {
+    let theme = context.sharedContext.currentPresentationData.with { $0.theme }
+    return theme.overallDarkAppearance ? defaultDarkColorPresentationTheme : theme
+}
+
 // The system owns the entire keyboard rectangle, including during interactive dismissal.
 private final class ClipEntityKeyboard: UIInputView {
     private let context: AccountContext
@@ -29,7 +34,7 @@ private final class ClipEntityKeyboard: UIInputView {
         autoresizingMask = [.flexibleWidth]
         clipsToBounds = true
         backgroundColor = .clear
-        interaction.forceTheme = defaultDarkColorPresentationTheme
+        interaction.forceTheme = clipComposerTheme(context)
         ready.set((data.get() |> take(1) |> deliverOnMainQueue).start(next: { [weak self] value in
             guard let self else { return }
             let node = ChatEntityKeyboardInputNode(
@@ -59,7 +64,7 @@ private final class ClipEntityKeyboard: UIInputView {
         guard let node, bounds.width > 1, bounds.height > 1 else { return }
         let p = context.sharedContext.currentPresentationData.with { $0 }
         let state = ChatPresentationInterfaceState(
-            chatWallpaper: .color(0), theme: defaultDarkColorPresentationTheme, preferredGlassType: .default, strings: p.strings,
+            chatWallpaper: .color(p.theme.overallDarkAppearance ? 0 : 0xffffff), theme: clipComposerTheme(context), preferredGlassType: .default, strings: p.strings,
             dateTimeFormat: p.dateTimeFormat, nameDisplayOrder: p.nameDisplayOrder,
             limitsConfiguration: context.currentLimitsConfiguration.with { $0 }, fontSize: p.chatFontSize,
             bubbleCorners: p.chatBubbleCorners, accountPeerId: context.account.peerId, mode: .standard(.default),
@@ -159,7 +164,7 @@ final class ClipComposer: UIView {
     func measure(width: CGFloat, maximum: CGFloat) -> CGFloat {
         let p = context.sharedContext.currentPresentationData.with { $0 }
         let control = ChatTextInputPanelComponent(
-            externalState: state, context: context, theme: defaultDarkColorPresentationTheme, strings: p.strings, chatPeerId: peer,
+            externalState: state, context: context, theme: clipComposerTheme(context), strings: p.strings, chatPeerId: peer,
             inlineActions: [.init(kind: .inputMode(state.embeddedKeyboard == nil ? .stickers : .text), action: { [weak self] in self?.toggleKeyboard() })],
             leftAction: .init(kind: .empty, action: {}), secondaryLeftAction: nil, rightAction: nil,
             secondaryRightAction: nil, sendAsConfiguration: nil, placeholder: placeholder, isEnabled: enabled,
@@ -356,7 +361,7 @@ final class ClipVoiceRow: UIView {
         } else { samples = nil }
         super.init(frame: .zero)
         backgroundColor = .clear
-        let accent = defaultDarkColorPresentationTheme.chat.inputPanel.panelControlAccentColor
+        let accent = clipComposerTheme(context).chat.inputPanel.panelControlAccentColor
         tintColor = accent
         control.tintColor = .white
         control.backgroundColor = accent

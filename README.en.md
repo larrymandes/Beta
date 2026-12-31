@@ -1,10 +1,11 @@
 <p align="center">
-  <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest"><img src=".github/pawlygram-en.jpg" width="100%" alt="PawlyGram — Telegram with clips for iPhone"></a>
+  <a href="https://pawlygram.lol/"><img src=".github/pawlygram-en.jpg" width="100%" alt="PawlyGram — Telegram with Clips · iOS, Android, Windows"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/larrymandes/PawlyGram-iOS/releases/latest/download/PawlyGram.ipa"><strong>Download IPA</strong></a> ·
   <a href="https://github.com/larrymandes/PawlyGram-iOS/releases">Releases</a> ·
+  <a href="https://pawlygram.lol/">Website</a> ·
   <a href="https://t.me/pawlygram">Telegram channel</a> ·
   <a href="https://github.com/larrymandes/PawlyGram-iOS/issues">Report an issue</a> ·
   <a href="README.md">Русский</a>
@@ -12,7 +13,9 @@
 
 **PawlyGram** is an independent [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS) client with a **Clips** tab. Open a TikTok link, swipe through other clips from the same chat and tap the sender’s name to reply to the original message.
 
-PawlyGram runs on **iPhone with iOS 15 or later**. Sign in to Telegram to watch public clips. No TikTok account is required. The Clips interface is available in English and Russian.
+**Public beta.** This repository contains the client for **iOS 15 and later**. We’ve started the [Android](https://github.com/larrymandes/PawlyGram-Android) and [Windows desktop](https://github.com/larrymandes/PawlyGram-Desktop) repositories. Both still contain upstream Telegram code. PawlyGram builds for these platforms are in development. Follow [pawlygram.lol](https://pawlygram.lol/) and the [project channel](https://t.me/pawlygram) for updates.
+
+You may encounter bugs as we improve the app. [Report a problem or suggest a feature](https://t.me/pawlygrambot?start=feedback). Sign in to Telegram to watch public clips. No TikTok account is required. The Clips interface is available in English and Russian.
 
 [Install](#install) · [Features](#clips) · [Settings](#settings) · [Data](#privacy) · [Help](#help) · [Build](#development) · [License](#license)
 
@@ -72,10 +75,10 @@ Open **Settings → Clips Settings** or use the **…** menu in the player.
 | --- | --- |
 | **Recommendations** | Choose personalized ranking or shuffle. View statistics, adjust topic weights from −12 to +12, import interests from public TikTok reposts or transfer weights as JSON. |
 | **Exceptions** | In Recommendations, hide multiple creators or topics at once. Swipe left on an entry to bring it back. |
-| **Feed and reactions** | Hide likes or counts. |
+| **Feed and reactions** | Hide likes or counts. Keep likes from chats and Friends on this device by turning off reaction sharing. |
 | **Comments** | Change the order, hide labels, voice messages or stickers, and manage hidden commenters. |
 | **Playback** | New installations enable **Best quality (HD)** and **Fill screen**. Fill screen zooms only portrait videos close to 9:16. **Fit to screen** keeps more detail at the edges. With HD off, the player prefers standard quality and keeps other streams available as backups. |
-| **Friends** | Choose chats and time range, include watched clips, and control chat browsing and reply preparation. |
+| **Friends** | Choose chats and a time range, include watched clips, hide the message above a clip, and control chat browsing and reply preparation. |
 | **Data and cache** | Manage preloading, clear cached media and set the video fragment limit. The default is 24 MB. |
 
 **Reset Clips settings** restores defaults for this account and clears Friends chat exceptions and hidden commenters. Likes, watch history, interests, hidden creators and topics are kept.
@@ -108,7 +111,9 @@ When PawlyGram confirms there is no channel post, it hides the comments button. 
 
 Tap the current tab again. Individual posts can be private, deleted or restricted in your region. If an update is required, check the [latest release](https://github.com/larrymandes/PawlyGram-iOS/releases/latest).
 
-If the issue persists, check **Clips Settings → Recommendations → Clips log**. Include your build number, iOS version, iPhone model and steps to reproduce in a [bug report](https://github.com/larrymandes/PawlyGram-iOS/issues/new). Remove personal data, login codes and tokens from screenshots and logs before posting.
+If the issue persists, check **Clips Settings → Clips log**. Choose **Clips Settings → Bugs and suggestions** to [message the project bot](https://t.me/pawlygrambot?start=feedback). Include the build number, iOS version, device model and steps to reproduce. The app does not send logs automatically.
+
+The project owner receives the report. The bot stores your message and Telegram ID for 30 days so you can get a reply. Never include personal chats, passwords or login codes. For public discussions, use [GitHub Issues](https://github.com/larrymandes/PawlyGram-iOS/issues/new).
 
 </details>
 
@@ -149,3 +154,11 @@ Open a pull request against `main` and explain what changed and how you tested i
 PawlyGram is based on [TelegramMessenger/Telegram-iOS](https://github.com/TelegramMessenger/Telegram-iOS). The source is licensed under the [GNU GPL version 2 or later](https://telegram.org/apps) ([license text](LICENSE)). Third-party libraries retain their own licenses.
 
 PawlyGram is an independent project. Telegram and TikTok do not publish or support this client. Developers should review the [Telegram API terms](https://core.telegram.org/api/terms).
+
+### TikTok and content rights
+
+The TikTok name and logo belong to their respective owners. Creators and other rights holders retain the rights to videos, music, photos and other content. The PawlyGram source code license does not cover that content. See [TikTok’s intellectual property policy](https://t.tiktok.com/legal/page/global/copyright-policy/en).
+
+The client requests public TikTok pages and media. Terms of access vary by region. For example, [TikTok’s US terms](https://t.tiktok.com/legal/page/us/terms-of-service/en) require written approval for automated data extraction. A public link alone does not grant that approval.
+
+To flag a link in the feed that infringes your rights, [send the link to the project owner](https://t.me/pawlygrambot?start=feedback). To request removal of the original post, follow TikTok’s reporting process.

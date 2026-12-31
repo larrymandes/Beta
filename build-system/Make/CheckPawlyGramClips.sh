@@ -394,8 +394,24 @@ precondition(pgNoSizes.quality(true).media.lastPathComponent == "high.mp4")
 precondition(pgNoSizes.quality(true).quality(false).media.lastPathComponent == "low.mp4")
 
 let pgNoItem = #"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"statusCode":10216}}}</script>"#
+do {
+    let samples: [(String, [String])] = [
+        ("written characters#thesopranos #glitchcore", ["#thesopranos", "#glitchcore"]),
+        ("🐶привет#кино#друзья_2!#夏", ["#кино", "#друзья_2", "#夏"]),
+        ("🔥#cafe\u{301} #42 #hi👋", ["#cafe\u{301}", "#42", "#hi"]),
+        ("C# и #, ## 🐾", [])
+    ]
+    for (sample, expected) in samples {
+        let tags = PawlyGramClip.hashtags(in: sample).map { (sample as NSString).substring(with: $0) }
+        precondition(tags == expected)
+    }
+}
 let pgError = PawlyGramClip.readPage(Data(pgNoItem.utf8), requestedID: detailId)
-precondition(pgError.clips.isEmpty && pgError.issue.contains("10216"))
+precondition(pgError.clips.isEmpty && pgError.issue.contains("10216") && pgError.providerCode == 10216)
+precondition(PawlyGramClip.missingDelay(first: pgError.providerCode, second: pgError.providerCode) == 180)
+precondition(PawlyGramClip.missingDelay(first: 10231, second: 10204) == 60)
+precondition(PawlyGramClip.missingDelay(first: nil, second: nil) == 60)
+precondition(PawlyGramClip.missingDelay(first: 0, second: 0) == 60)
 let another = hevcFormats.replacingOccurrences(of: detailId, with: "7300000000000000004")
 let mixedPage = #"<SCRIPT type="application/json" id = '__UNIVERSAL_DATA_FOR_REHYDRATION__'>{"__DEFAULT_SCOPE__":{"webapp.foryou.video":{"itemList":[\#(another)]},"webapp.reflow.video.detail":{"itemInfo":{"itemStruct":\#(hevcFormats)}}}}</SCRIPT>"#
 precondition(PawlyGramClip.parse(Data(mixedPage.utf8), requestedID: detailId).first?.id == detailId)

@@ -3,6 +3,7 @@ import AccountContext
 import SettingsUI
 import StorageUsageScreen
 import TelegramCore
+import TelegramPresentationData
 import Display
 import AsyncDisplayKit
 import SafariServices
@@ -229,7 +230,52 @@ final class PawlyGramClipsController: ViewController {
 
     private func tr(_ ru: String, _ en: String) -> String { russian ? ru : en }
 
+    private var appliedLightStyle: Bool?
+    private var controlInk: UIColor {
+        return appliedLightStyle == true ? UIColor(white: 0.09, alpha: 1) : .white
+    }
+
+    // Follow Telegram's selected appearance, including manual day/night themes.
+    // Keep the media itself neutral. Only translucent controls need a light surface.
+    private func applyClipsAppearance() {
+        guard rail.superview != nil else { return }
+        let light = context.sharedContext.currentPresentationData.with { !$0.theme.overallDarkAppearance }
+        guard appliedLightStyle != light else { return }
+        appliedLightStyle = light
+        let ink = controlInk
+        let style: UIUserInterfaceStyle = light ? .light : .dark
+        let material: UIBlurEffect.Style = light ? .systemMaterialLight : .systemUltraThinMaterialDark
+        for glass in [tabGlass, rail, refreshPill] {
+            glass.overrideUserInterfaceStyle = style
+            glass.contentView.backgroundColor = light ? UIColor.white.withAlphaComponent(0.56) : .clear
+            glass.layer.borderColor = ink.withAlphaComponent(light ? 0.12 : 0.18).cgColor
+            glass.effect = UIBlurEffect(style: material)
+        }
+        tabGlass.layer.borderWidth = 0.5
+        if #available(iOS 26.0, *), !light {
+            tabGlass.effect = UIGlassEffect(style: .regular)
+            tabGlass.layer.borderWidth = 0
+        }
+        tabs.overrideUserInterfaceStyle = style
+        tabs.selectedSegmentTintColor = light ? .white : UIColor.white.withAlphaComponent(0.24)
+        tabs.setTitleTextAttributes([.foregroundColor: ink.withAlphaComponent(0.78), .font: UIFont.systemFont(ofSize: 15, weight: .medium)], for: .normal)
+        tabs.setTitleTextAttributes([.foregroundColor: ink, .font: UIFont.systemFont(ofSize: 15, weight: .semibold)], for: .selected)
+        for (i, button) in buttons.enumerated() {
+            let tint: UIColor = i == 0 && button.isSelected ? .systemPink : ink
+            button.tintColor = tint
+            icons[i].tintColor = tint
+        }
+        for label in counters { label.textColor = ink }
+        for line in dividers { line.backgroundColor = ink.withAlphaComponent(light ? 0.14 : 0.18) }
+        refreshIcon.tintColor = ink
+        refreshSpinner.color = ink
+        refreshLabel.textColor = ink
+        metadata.textColor = UIColor.white.withAlphaComponent(light ? 0.92 : 0.70)
+        audience.textColor = UIColor.white.withAlphaComponent(light ? 0.92 : 0.77)
+    }
+
     func setLanguage(_ language: String) {
+        applyClipsAppearance()
         russian = language.lowercased().hasPrefix("ru")
         feed.recommendations.language = russian ? 1 : (language.lowercased().hasPrefix("uk") ? 3 : 2)
         for player in players { player.russian = russian }
@@ -450,24 +496,12 @@ final class PawlyGramClipsController: ViewController {
         let repeatTap = UITapGestureRecognizer(target: self, action: #selector(repeatTab(_:)))
         repeatTap.cancelsTouchesInView = false
         tabs.addGestureRecognizer(repeatTap)
-        tabs.overrideUserInterfaceStyle = .dark
         tabs.selectedSegmentIndex = 0
-        if #available(iOS 26.0, *) {
-            tabGlass.effect = UIGlassEffect(style: .regular)
-        } else {
-            tabGlass.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
-            tabGlass.layer.borderWidth = 0.5
-            tabGlass.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        }
-        tabGlass.overrideUserInterfaceStyle = .dark
         tabGlass.isUserInteractionEnabled = false
         tabGlass.layer.cornerRadius = 21
         tabGlass.clipsToBounds = true
         root.addSubview(tabGlass)
         tabs.backgroundColor = .clear
-        tabs.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.24)
-        tabs.setTitleTextAttributes([.foregroundColor: UIColor.white.withAlphaComponent(0.78), .font: UIFont.systemFont(ofSize: 15, weight: .medium)], for: .normal)
-        tabs.setTitleTextAttributes([.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 15, weight: .semibold)], for: .selected)
         tabs.layer.cornerRadius = 21
         tabs.layer.masksToBounds = true
         root.addSubview(tabs)
@@ -554,16 +588,14 @@ final class PawlyGramClipsController: ViewController {
         for button in buttons { button.isUserInteractionEnabled = true }
         layoutActions()
         setLanguage(russian ? "ru" : "en")
-        rail.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         rail.layer.borderWidth = 0.5
         root.addSubview(info)
         metadata.font = .systemFont(ofSize: 13)
         metadata.adjustsFontSizeToFitWidth = true
         metadata.minimumScaleFactor = 0.8
-        metadata.textColor = UIColor.white.withAlphaComponent(0.7)
         info.addSubview(metadata)
         for label in [nameLabel, audience, caption] {
-            label.textColor = .white
+            if label !== audience { label.textColor = .white }
             label.font = .systemFont(ofSize: 15, weight: .semibold)
             info.addSubview(label)
         }
@@ -579,7 +611,6 @@ final class PawlyGramClipsController: ViewController {
         caption.numberOfLines = 2
         caption.font = .systemFont(ofSize: 15)
         audience.font = .systemFont(ofSize: 12)
-        audience.textColor = UIColor.white.withAlphaComponent(0.77)
         avatar.layer.cornerRadius = 18
         avatar.clipsToBounds = true
         avatar.backgroundColor = UIColor.white.withAlphaComponent(0.15)
@@ -897,10 +928,22 @@ final class PawlyGramClipsController: ViewController {
         let height = senderHeight + h + 46 + extra
         info.frame = CGRect(x: info.frame.minX, y: infoBottom - height - (seek ? 50 : 0), width: w, height: height)
         let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
-        shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
-                        UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
-                        UIColor.black.withAlphaComponent(expanded ? 0.96 : 0.82).cgColor]
-        shade.locations = expanded ? [0, NSNumber(value: max(0.16, fade - 0.19)), NSNumber(value: fade), 1] : [0, 0.17, 0.69, 1]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if appliedLightStyle == true {
+            // Shade only the status bar and the actual caption area. Keep white
+            // text legible even on a white video without dimming the entire shot.
+            shade.colors = [UIColor.black.withAlphaComponent(0.32).cgColor, UIColor.clear.cgColor,
+                            UIColor.clear.cgColor, UIColor.black.withAlphaComponent(expanded ? 0.74 : 0.59).cgColor,
+                            UIColor.black.withAlphaComponent(expanded ? 0.94 : 0.73).cgColor]
+            shade.locations = [0, 0.12, NSNumber(value: max(0.14, fade - 0.12)), NSNumber(value: fade), 1]
+        } else {
+            shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
+                            UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
+                            UIColor.black.withAlphaComponent(expanded ? 0.96 : 0.82).cgColor]
+            shade.locations = expanded ? [0, NSNumber(value: max(0.16, fade - 0.19)), NSNumber(value: fade), 1] : [0, 0.17, 0.69, 1]
+        }
+        CATransaction.commit()
         info.alpha = min(info.alpha, 1)
         let authorY = senderHeight
         for player in players { player.dotCenterY = max(tabs.frame.maxY + 28, info.frame.minY - 26) }
@@ -1345,7 +1388,7 @@ final class PawlyGramClipsController: ViewController {
         audience.text = clip.followers.map { compact($0) + tr(" подп.", " followers") } ?? "@\(clip.handle)"
         let description = NSMutableAttributedString(string: clip.caption, attributes: [.font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.white])
         for range in PawlyGramClip.hashtags(in: clip.caption) {
-            description.addAttributes([.font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor(white: 0.86, alpha: 1)], range: range)
+            description.addAttributes([.font: UIFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor(white: appliedLightStyle == true ? 0.97 : 0.86, alpha: 1)], range: range)
         }
         caption.attributedText = description
         var parts: [String] = []
@@ -2021,9 +2064,9 @@ final class PawlyGramClipsController: ViewController {
     private func updateButtons() {
         guard let clip = current, buttons.count == 4 else { return }
         let liked = feed.liked(clip, source: sourceMessage(for: clip), reactToShares: preferences.reactToShares)
-        likeButton?.tintColor = liked ? .systemPink : .white
+        likeButton?.tintColor = liked ? .systemPink : controlInk
         likeButton?.isSelected = liked
-        likeIcon?.tintColor = liked ? .systemPink : .white
+        likeIcon?.tintColor = liked ? .systemPink : controlInk
         if buttons[1].isHidden != hideCommentAction {
             layoutActions()
             layoutInfo()
@@ -2143,7 +2186,7 @@ final class PawlyGramClipsController: ViewController {
             self?.feed.updateComments(id: id, count: total)
         }
         let navigation = UINavigationController(rootViewController: comments)
-        navigation.overrideUserInterfaceStyle = .dark
+        navigation.overrideUserInterfaceStyle = comments.overrideUserInterfaceStyle
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
             if #available(iOS 16.0, *) {

@@ -29,9 +29,9 @@ private enum ClipCommentRow {
 private enum ClipCommentStyle {
     // Opaque foreground colors don't pick up the changing material behind
     // a sheet when UIKit settles it at its large detent or opens the keyboard.
-    static let author = UIColor(white: 0.80, alpha: 1)
-    static let metadata = UIColor(white: 0.72, alpha: 1)
-    static let badgeFill = UIColor(white: 1, alpha: 0.10)
+    static let author = UIColor { UIColor(white: $0.userInterfaceStyle == .dark ? 0.80 : 0.18, alpha: 1) }
+    static let metadata = UIColor { UIColor(white: $0.userInterfaceStyle == .dark ? 0.72 : 0.37, alpha: 1) }
+    static let badgeFill = UIColor { UIColor(white: $0.userInterfaceStyle == .dark ? 0.22 : 0.91, alpha: 1) }
 
     static let bodyFont = UIFont.systemFont(ofSize: 16.0)
     static let boldFont = UIFont.boldSystemFont(ofSize: 16.0)
@@ -278,7 +278,7 @@ private final class ClipCommentCell: UITableViewCell {
             let emoji = ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: status.fileId, file: nil)
             let icon = EmojiTextAttachmentView(context: context, userLocation: .other, emoji: emoji, file: nil,
                 cache: context.animationCache, renderer: context.animationRenderer,
-                placeholderColor: UIColor(white: 1.0, alpha: 0.1), pointSize: CGSize(width: 18, height: 18))
+                placeholderColor: UIColor.label.withAlphaComponent(0.10), pointSize: CGSize(width: 18, height: 18))
             icon.isUserInteractionEnabled = false
             contentView.addSubview(icon)
             profileStatus = icon
@@ -306,7 +306,7 @@ private final class ClipCommentCell: UITableViewCell {
                 context: context,
                 cache: context.animationCache,
                 renderer: context.animationRenderer,
-                placeholderColor: UIColor(white: 1.0, alpha: 0.1),
+                placeholderColor: UIColor.label.withAlphaComponent(0.10),
                 attemptSynchronous: true
             ))
             node.textNode.displaysAsynchronously = false
@@ -337,7 +337,7 @@ private final class ClipCommentCell: UITableViewCell {
                 file: stickerFile,
                 cache: context.animationCache,
                 renderer: context.animationRenderer,
-                placeholderColor: UIColor(white: 1.0, alpha: 0.1),
+                placeholderColor: UIColor.label.withAlphaComponent(0.10),
                 pointSize: CGSize(width: size, height: size)
             )
             view.isUserInteractionEnabled = actionable
@@ -608,6 +608,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         self.total = count
         self.russian = russian
         super.init(nibName: nil, bundle: nil)
+        overrideUserInterfaceStyle = context.sharedContext.currentPresentationData.with { $0.theme.overallDarkAppearance } ? .dark : .light
         title = tr("Комментарии", "Comments")
     }
 
@@ -632,8 +633,19 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = .dark
-        view.backgroundColor = .secondarySystemBackground
+        // An opaque surface keeps small text independent of the current
+        // frame, including while UIKit moves between the two sheet heights.
+        view.backgroundColor = overrideUserInterfaceStyle == .light ? UIColor(white: 0.99, alpha: 1) : .secondarySystemBackground
+        if overrideUserInterfaceStyle == .light, let bar = navigationController?.navigationBar {
+            let appearance = UINavigationBarAppearance()
+            appearance.configureWithOpaqueBackground()
+            appearance.backgroundColor = view.backgroundColor
+            appearance.titleTextAttributes = [.foregroundColor: UIColor.label]
+            bar.standardAppearance = appearance
+            bar.compactAppearance = appearance
+            bar.scrollEdgeAppearance = appearance
+            bar.compactScrollEdgeAppearance = appearance
+        }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
         NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
@@ -1418,8 +1430,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         let attributed = stringWithAppliedEntities(
             text,
             entities: visibleEntities,
-            baseColor: .white,
-            linkColor: UIColor(red: 0.42, green: 0.64, blue: 1.0, alpha: 1.0),
+            baseColor: overrideUserInterfaceStyle == .light ? UIColor(white: 0.07, alpha: 1) : .white,
+            linkColor: overrideUserInterfaceStyle == .light
+                ? UIColor(red: 0.0, green: 0.33, blue: 0.70, alpha: 1)
+                : UIColor(red: 0.42, green: 0.64, blue: 1.0, alpha: 1.0),
             baseFont: ClipCommentStyle.bodyFont,
             linkFont: ClipCommentStyle.bodyFont,
             boldFont: ClipCommentStyle.boldFont,
