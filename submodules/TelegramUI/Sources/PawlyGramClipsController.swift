@@ -788,7 +788,7 @@ final class PawlyGramClipsController: ViewController {
             outgoingShare = source.author?.id == context.account.peerId || !source.effectivelyIncoming(context.account.peerId)
             let id = outgoingShare ? source.id.peerId : (source.author?.id ?? source.id.peerId)
             senderPeer = source.enginePeers[id] ?? (source.author?.id == id ? source.author : nil)
-            noteLabel.text = PawlyGramClip.shareNote(in: source.text)
+            noteLabel.text = preferences.showShareNotes ? PawlyGramClip.shareNote(in: source.text) : nil
             if senderPeer == nil {
                 let messageId = source.id
                 senderDisposable.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: id))
@@ -1069,6 +1069,7 @@ final class PawlyGramClipsController: ViewController {
         let previous = preferences
         preferences = PawlyGramClipsSettings(context: context)
         feed.videoCache.configure(megabytes: preferences.videoCacheMB)
+        if previous.showShareNotes != preferences.showShareNotes { clearSender() }
         if previous.startMuted != preferences.startMuted { muted = preferences.startMuted }
         for player in players { player.imageBudget = preferences.smallCache ? 5 : 16 }
         layoutVideo()
@@ -2019,7 +2020,7 @@ final class PawlyGramClipsController: ViewController {
 
     private func updateButtons() {
         guard let clip = current, buttons.count == 4 else { return }
-        let liked = feed.liked(clip, source: sourceMessage(for: clip))
+        let liked = feed.liked(clip, source: sourceMessage(for: clip), reactToShares: preferences.reactToShares)
         likeButton?.tintColor = liked ? .systemPink : .white
         likeButton?.isSelected = liked
         likeIcon?.tintColor = liked ? .systemPink : .white
@@ -2029,9 +2030,14 @@ final class PawlyGramClipsController: ViewController {
         }
         buttons[1].isEnabled = clip.channelId != nil || feed.canLocate(clip)
         buttons[1].alpha = clip.channelId != nil ? 1 : (buttons[1].isEnabled ? 0.72 : 0.45)
-        likeButton?.accessibilityHint = sourceMessage(for: clip) != nil
-            ? tr("Сохранить, поставить реакцию в чате и на найденном посте канала", "Save and react in chat and on the matching channel post")
-            : clip.channelId == nil ? tr("Сохранится на устройстве", "Saved on this device") : nil
+        let localHint = tr("Только на этом устройстве", "Only on this device")
+        if sourceMessage(for: clip) != nil {
+            likeButton?.accessibilityHint = preferences.reactToShares
+                ? tr("Изменить реакцию в чате и на найденном посте канала", "Update the reaction in chat and on the matching channel post")
+                : localHint
+        } else {
+            likeButton?.accessibilityHint = clip.channelId == nil ? localHint : nil
+        }
         let values = [clip.counts[0], feed.comments(clip), clip.counts[2]]
         for (i, value) in values.enumerated() {
             counters[i].text = value.map { compact($0) } ?? "–"
@@ -2086,8 +2092,8 @@ final class PawlyGramClipsController: ViewController {
 
     @objc private func likeClip() {
         guard preferences.showLikes, let clip = current else { return }
-        let adding = !feed.liked(clip, source: sourceMessage(for: clip))
-        feed.toggle(clip, source: sourceMessage(for: clip))
+        let adding = !feed.liked(clip, source: sourceMessage(for: clip), reactToShares: preferences.reactToShares)
+        feed.toggle(clip, source: sourceMessage(for: clip), reactToShares: preferences.reactToShares)
         guard current?.id == clip.id else { return }
         let bounce = CAKeyframeAnimation(keyPath: "transform.scale")
         bounce.values = adding ? [0.76, 1.46, 0.91, 1.1, 1.0] : [1.0, 0.73, 1.0]
@@ -2221,7 +2227,7 @@ final class PawlyGramClipsController: ViewController {
         }
         guard !clean, preferences.doubleTap, preferences.showLikes, let clip = current else { tap(); return }
         lastBurst = CACurrentMediaTime()
-        if !feed.liked(clip, source: sourceMessage(for: clip)) { likeClip() }
+        if !feed.liked(clip, source: sourceMessage(for: clip), reactToShares: preferences.reactToShares) { likeClip() }
         let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
         heart.isUserInteractionEnabled = false
         heart.tintColor = .systemPink
@@ -2309,6 +2315,15 @@ final class PawlyGramClipsController: ViewController {
         guard note.object as? String == libraryKey, let command = note.userInfo?["command"] as? String else { return }
         if command == "preferences" {
             let settings = PawlyGramClipsSettings(context: context)
+            if !settings.reactToShares { feed.cancelShareLookups() }
+            preferences.reactToShares = settings.reactToShares
+            if settings.showShareNotes != preferences.showShareNotes {
+                preferences.showShareNotes = settings.showShareNotes
+                if isViewLoaded, let clip = current {
+                    clearSender()
+                    setSender(feed.reviewing ? nil : sourceMessage(for: clip))
+                }
+            }
             feed.videoCache.configure(megabytes: settings.videoCacheMB)
             if !settings.preload || !settings.startupPreload || settings.videoCacheMB == 0 { feed.stopWarmup() }
             return
