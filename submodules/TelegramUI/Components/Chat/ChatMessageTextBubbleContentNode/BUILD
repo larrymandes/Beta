@@ -16,6 +16,7 @@ swift_library(
         "//submodules/Display",
         "//submodules/TelegramCore",
         "//submodules/TextFormat",
+        "//submodules/TinyThumbnail:TinyThumbnail",
         "//submodules/UrlEscaping",
         "//submodules/TelegramUniversalVideoContent",
         "//submodules/TextSelectionNode",

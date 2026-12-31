@@ -211,7 +211,9 @@ final class PawlyGramClipsFeed {
     let details = URLSession(configuration: .ephemeral)
     private var waitingForControl = false
     private var wantsFeed = false
-    private var previewQueue: [String] = []
+    // The chat owns scheduling. Join identical requests from multiple open
+    // views and keep every waiter, including while the first manifest loads.
+    private var previewWaiters: [URL: [(UIImage?) -> Void]] = [:]
     private var knownRevision: UInt64?
     var disabledReason: String? { recommendations.monitor.reason }
     var permitted: Bool { recommendations.monitor.allowed && !waitingForControl }
@@ -233,7 +235,7 @@ final class PawlyGramClipsFeed {
         if !permitted {
             cancelShareLookups()
             generation += 1
-            coverGeneration += 1
+            cancelPreviews()
             recommendations.reset()
             page.set(nil)
             earlier.cancel()
@@ -242,8 +244,6 @@ final class PawlyGramClipsFeed {
             cancelLookup()
             stopWarmup()
             for task in tasks.values { task.cancel() }
-            for task in previewTasks.values { task.cancel() }
-            previewTasks.removeAll()
             tasks.removeAll()
             resolved.removeAll()
             slow.removeAll()
@@ -264,9 +264,8 @@ final class PawlyGramClipsFeed {
                 failed = false
                 pump()
             }
-            for key in previewQueue { requestPreview(key) }
+            for url in Array(previewWaiters.keys) where previewTasks[url] == nil { startPreview(url) }
         }
-        previewQueue.removeAll()
     }
 
     private let page = MetaDisposable()
@@ -401,13 +400,11 @@ final class PawlyGramClipsFeed {
     }
 
     private var coverGeneration = 0
-    func clearCache() {
-        coverGeneration += 1
+    func clearCache(keepingOpenChats: Bool = false) {
         stopWarmup()
         videoCache.clear()
-        PawlyGramClipCovers.clear()
-        for task in previewTasks.values { task.cancel() }
-        previewTasks.removeAll()
+        PawlyGramClipCovers.clear(keepingOpenChats: keepingOpenChats)
+        if !keepingOpenChats { cancelPreviews() }
         // Preserve the active list, its pagination cursor and the current position.
         // These are links and metadata, not media buffers.
     }
@@ -705,32 +702,65 @@ final class PawlyGramClipsFeed {
         }
         aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
         recommendations.monitor.changed = { [weak self] in self?.controlChanged() }
-        PawlyGramClipCovers.request = { [weak self] key in self?.requestPreview(key) }
+        PawlyGramClipCovers.request = { [weak self] account, key, completion in
+            guard let self, self.context.account.peerId.toInt64() == account else { completion(nil); return }
+            self.requestPreview(key, completion: completion)
+        }
     }
 
-    private func requestPreview(_ key: String) {
-        guard let url = PawlyGramClip.postURL(key), previewTasks[url] == nil,
-              previewTasks.count < 4, PawlyGramClipCovers.image(for: key) == nil else { return }
+    private func cancelPreviews() {
+        coverGeneration += 1
+        let pending = previewWaiters
+        previewWaiters.removeAll()
+        for task in previewTasks.values { task.cancel() }
+        previewTasks.removeAll()
+        for callbacks in pending.values { for callback in callbacks { callback(nil) } }
+    }
+
+    private func requestPreview(_ key: String, completion: @escaping (UIImage?) -> Void) {
+        guard let url = PawlyGramClip.postURL(key) else { completion(nil); return }
+        if let image = PawlyGramClipCovers.image(for: url.absoluteString) { completion(image); return }
+        previewWaiters[url, default: []].append(completion)
+        guard previewWaiters[url]?.count == 1 else { return }
         guard permitted else {
-            if previewQueue.count < 4 && !previewQueue.contains(key) { previewQueue.append(key) }
             checkControl()
+            if !recommendations.monitor.checking { finishPreview(url, image: nil) }
+            return
+        }
+        startPreview(url)
+    }
+
+    private func startPreview(_ url: URL) {
+        if let image = PawlyGramClipCovers.image(for: url.absoluteString) {
+            finishPreview(url, image: image)
             return
         }
         if let cached = resolved[url], Date().timeIntervalSince(cached.0) < 900 { loadCover(cached.1, for: url) }
         else { resolve(url, preview: true) }
     }
 
+    private func finishPreview(_ url: URL, image: UIImage?) {
+        previewTasks[url] = nil
+        let callbacks = previewWaiters.removeValue(forKey: url) ?? []
+        for callback in callbacks { callback(image) }
+    }
+
     private func loadCover(_ clip: PawlyGramClip, for url: URL) {
-        guard let cover = clip.cover else { return }
+        if let image = PawlyGramClipCovers.image(for: clip.link.absoluteString) {
+            finishPreview(url, image: image)
+            return
+        }
+        guard let cover = clip.cover else { finishPreview(url, image: nil); return }
         let token = coverGeneration
-        let task = details.dataTask(with: cover) { [weak self] data, _, _ in
+        let task = details.dataTask(with: URLRequest(url: cover, timeoutInterval: 8)) { [weak self] data, _, _ in
             let thumbnail = data.flatMap { $0.count < 5000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 360, height: 480))
             DispatchQueue.main.async {
                 guard let self, self.coverGeneration == token else { return }
-                self.previewTasks[url] = nil
-                guard let thumbnail else { return }
-                PawlyGramClipCovers.save(thumbnail, for: url.absoluteString)
-                if clip.link != url { PawlyGramClipCovers.save(thumbnail, for: clip.link.absoluteString) }
+                if let thumbnail {
+                    PawlyGramClipCovers.save(thumbnail, for: url.absoluteString)
+                    if clip.link != url { PawlyGramClipCovers.save(thumbnail, for: clip.link.absoluteString) }
+                }
+                self.finishPreview(url, image: thumbnail)
             }
         }
         previewTasks[url] = task
@@ -1285,13 +1315,14 @@ final class PawlyGramClipsFeed {
             UserDefaults.standard.set(aliases, forKey: localKey + ".aliases")
         }
         if preview {
-            previewTasks[url] = nil
             if let clip {
                 if resolved[url] == nil, resolved.count < 128 {
                     resolved[url] = (Date(), clip)
                     if resolved[clip.link] == nil { resolved[clip.link] = (Date(), clip) }
                 }
                 loadCover(clip, for: url)
+            } else {
+                finishPreview(url, image: nil)
             }
             return
         }

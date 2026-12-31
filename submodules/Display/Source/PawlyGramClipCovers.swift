@@ -10,10 +10,16 @@ public enum PawlyGramClipCovers {
         return cache
     }()
 
-    public static var request: ((String) -> Void)?
+    /// Local sender only. The completion always runs on the main queue, including
+    /// when the directory is offline or the clip has no usable thumbnail.
+    public static var request: ((Int64, String, @escaping (UIImage?) -> Void) -> Void)?
     public static let changed = Notification.Name("PawlyGramClipCoverAvailable")
+    public static let cleared = Notification.Name("PawlyGramClipCoversCleared")
 
-    public static func clear() { images.removeAllObjects() }
+    public static func clear(keepingOpenChats: Bool = false) {
+        images.removeAllObjects()
+        if !keepingOpenChats { NotificationCenter.default.post(name: cleared, object: nil) }
+    }
 
     public static func image(for key: String) -> UIImage? {
         return images.object(forKey: key as NSString)
