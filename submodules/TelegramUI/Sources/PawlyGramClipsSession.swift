@@ -231,8 +231,7 @@ final class PawlyGramClipsFeed {
         knownRevision = revision
         waitingForControl = false
         if !permitted {
-            for request in reactionLookups.values { request.dispose() }
-            reactionLookups.removeAll()
+            cancelShareLookups()
             generation += 1
             coverGeneration += 1
             recommendations.reset()
@@ -287,6 +286,9 @@ final class PawlyGramClipsFeed {
         let peer: Int64?
         let message: Int32?
         var channelPost: Int32? = nil
+        // Optional for bookmarks created by older builds. Undoing a local
+        // bookmark must never remove a reaction the user left in Telegram.
+        var localOnly: Bool? = nil
         var source: EngineMessage.Id? {
             guard let peer, let message, message > 0 else { return nil }
             return EngineMessage.Id(peerId: EnginePeer.Id(peer), namespace: Namespaces.Message.Cloud, id: message)
@@ -750,7 +752,10 @@ final class PawlyGramClipsFeed {
     }
 
     func messageId(_ clip: PawlyGramClip) -> EngineMessage.Id? { clip.channelId.flatMap { posts[$0]?.id } }
-    func liked(_ clip: PawlyGramClip, source: EngineMessage?) -> Bool {
+    func liked(_ clip: PawlyGramClip, source: EngineMessage?, reactToShares: Bool) -> Bool {
+        if !reactToShares && (source != nil || clip.friendKey != nil) {
+            return localLikes.contains(clip.id)
+        }
         if let source {
             if let selected = shareSelections[source.id] { return selected }
             // Older versions saved the local bookmark even if the RPC never ran.
@@ -1243,14 +1248,12 @@ final class PawlyGramClipsFeed {
             DispatchQueue.main.async {
                 guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
                 let elapsed = Int(Date().timeIntervalSince(start) * 1000)
-                if !preview && (elapsed >= 1800 || clip == nil) {
-                    self.recommendations.monitor.log.add("Метаданные · \(elapsed) мс · код \(code?.rawValue ?? 0) · запросов \(self.tasks.count)")
-                }
+                let result = code.map { "ошибка сети \($0.rawValue)" } ?? (status == 0 ? "нет ответа" : "HTTP \(status)")
                 if clip == nil && !preview {
                     let again = !retry && transient && self.permitted
                     let action = again ? "повтор по прямой ссылке" : "пропуск"
                     let reason = page.map { " · " + $0.issue } ?? ""
-                    self.recommendations.monitor.log.add("Метаданные TikTok · HTTP \(status) · \(data?.count ?? 0) Б\(reason) · \(action)")
+                    self.recommendations.monitor.log.add("Метаданные TikTok · \(result) · \(elapsed) мс · \(data?.count ?? 0) Б\(reason) · \(action)")
                     if again {
                         self.fetch(url, canonical: canonical, preview: false, retry: true)
                         return
@@ -1263,7 +1266,9 @@ final class PawlyGramClipsFeed {
                         self.missingUntil[url] = Date().addingTimeInterval(60)
                     }
                 } else if retry {
-                    self.recommendations.monitor.log.add("Метаданные TikTok · повтор успешен")
+                    self.recommendations.monitor.log.add("Метаданные TikTok · повтор успешен · \(elapsed) мс")
+                } else if !preview && elapsed >= 1800 {
+                    self.recommendations.monitor.log.add("Метаданные TikTok · \(result) · \(elapsed) мс · запросов \(self.tasks.count)")
                 }
                 self.finish(url, clip, preview: preview)
             }
@@ -1331,6 +1336,12 @@ final class PawlyGramClipsFeed {
         }))
     }
 
+    func cancelShareLookups() {
+        let pending = reactionLookups
+        reactionLookups.removeAll()
+        for request in pending.values { request.dispose() }
+    }
+
     private func mirrorShareHeart(_ desired: Bool, clip: PawlyGramClip, forwarded: Int32?, except source: EngineMessage.Id?) {
         reactionLookups.removeValue(forKey: clip.id)?.dispose()
         func react(_ post: ClipPost) {
@@ -1391,11 +1402,12 @@ final class PawlyGramClipsFeed {
         if let data = try? JSONEncoder().encode(savedShares) { UserDefaults.standard.set(data, forKey: localKey + ".shares") }
     }
 
-    func toggle(_ clip: PawlyGramClip, source: EngineMessage?) {
+    func toggle(_ clip: PawlyGramClip, source: EngineMessage?, reactToShares: Bool) {
         guard permitted, !reviewing else { return }
         let saved = likedOnly ? displayedSources[clip.id] : nil
-        if source != nil || saved != nil || messageId(clip) == nil {
-            let desired = !liked(clip, source: source)
+        if source != nil || saved != nil || messageId(clip) == nil || (!reactToShares && clip.friendKey != nil) {
+            let desired = !liked(clip, source: source, reactToShares: reactToShares)
+            let localOnly = !reactToShares || saved?.localOnly == true
             let message = source?.id ?? saved?.source
             let target = message.flatMap { $0.namespace == Namespaces.Message.Cloud && $0.id > 0 ? $0 : nil }
             // Only trust the origin as a lookup hint. Read and verify the actual
@@ -1410,13 +1422,19 @@ final class PawlyGramClipsFeed {
             localLikes.removeAll { $0 == clip.id }
             if desired {
                 localLikes.insert(clip.id, at: 0)
-                savedShares[clip.id] = SavedShare(link: clip.link.absoluteString, peer: target?.peerId.toInt64(), message: target?.id, channelPost: forwarded)
+                savedShares[clip.id] = SavedShare(link: clip.link.absoluteString, peer: target?.peerId.toInt64(), message: target?.id, channelPost: forwarded, localOnly: localOnly)
+                if likedOnly { displayedSources[clip.id] = savedShares[clip.id] }
                 while localLikes.count > 2000 { savedShares[localLikes.removeLast()] = nil }
             } else {
                 savedShares[clip.id] = nil
             }
             recommendations.savedLikes = Set(localLikes.compactMap { UInt64($0) })
             saveLocalLikes()
+            if localOnly {
+                reactionLookups.removeValue(forKey: clip.id)?.dispose()
+                changed?()
+                return
+            }
             if target != nil || clip.channelId != nil || forwarded != nil {
                 mirrorShareHeart(desired, clip: clip, forwarded: forwarded, except: target)
             }

@@ -27,6 +27,8 @@ public struct PawlyGramClipsSettings: Equatable {
     public var excludedChats: [String: String] = [:]
     public var chatSequence = true
     public var prepareReply = true
+    public var showShareNotes = true
+    public var reactToShares = true
     public var showFriends = true
     public var includeSeen = false
     public var scrub = false
@@ -86,7 +88,7 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
-    case relationships, voiceComments, stickerComments
+    case relationships, voiceComments, stickerComments, shareNotes, reactToShares
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
     case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
@@ -104,6 +106,8 @@ private enum ClipsOption: String, CaseIterable {
         case .selectedOnly: return \.selectedOnly
         case .chatSequence: return \.chatSequence
         case .prepareReply: return \.prepareReply
+        case .shareNotes: return \.showShareNotes
+        case .reactToShares: return \.reactToShares
         case .friends: return \.showFriends
         case .seen: return \.includeSeen
         case .scrub: return \.scrub
@@ -191,6 +195,9 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "popular": return tile("flame.fill", .systemOrange)
         case "startup": return tile("bolt.fill", .systemOrange)
         case "selectedOnly": return tile("star.fill", .systemYellow)
+        case "reactToShares": return tile("heart.circle.fill", .systemRed)
+        case "shareNotes": return tile("text.bubble.fill", .systemTeal)
+        case "feedback": return PresentationResourcesSettings.bot
         case "prepareReply": return tile("arrowshape.turn.up.left.fill", .systemBlue)
         case "seen": return tile("eye.fill", .systemTeal)
         case "scrub": return tile("slider.horizontal.3", .systemIndigo)
@@ -376,6 +383,8 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(3, .header(ru ? "Данные и диагностика" : "Data and diagnostics"))
         link(3, .storage, ClipsPage.limit.valueTitle(settings.videoCacheMB, ru: ru))
         row(3, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
+        row(3, .choose(ru ? "Обратная связь" : "Send feedback", "", "feedback"))
+        row(3, .footer(ru ? "Отправьте идею, сообщение об ошибке или жалобу в @pawlygrambot. Журнал останется на устройстве." : "Suggest an idea, report a problem or flag a clip in the bot chat. Your log is never sent automatically."))
         row(4, .action(ru ? "Сбросить настройки клипов" : "Reset Clips settings", key, "settings.reset"))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")
@@ -400,10 +409,14 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .action(ru ? "Сохранить интересы в файл" : "Export interests", key, "rank.export"))
         row(1, .footer(ru ? "Файл содержит только список тем и их приоритет. Переписка и история просмотров остаются на устройстве." : "Only topics and their priority are included. Chats and watch history stay on this device."))
     case .feed:
-        row(1, .header(ru ? "На экране" : "On screen"))
-        toggle(1, .likes, ru ? "Лайки" : "Likes")
-        toggle(1, .counts, ru ? "Счётчики" : "Counts")
-        row(1, .footer(ru ? "Лайк из чата сохраняет клип в «Нравится» и ставит ❤️ на сообщении. Если в канале есть этот клип, сердечко появится и под публикацией." : "A like saves the clip and reacts to the chat message. If the clip is in the channel, its post gets a heart too."))
+        row(0, .header(ru ? "На экране" : "On screen"))
+        toggle(0, .likes, ru ? "Лайки и вкладка «Нравится»" : "Like button and Likes tab")
+        toggle(0, .counts, ru ? "Счётчики" : "Counts")
+        row(1, .header(ru ? "Клипы из чатов" : "Clips from chats"))
+        toggle(1, .reactToShares, ru ? "Ставить реакции в Telegram" : "React in Telegram")
+        row(1, .footer(settings.reactToShares
+            ? (ru ? "Лайк сохранит клип в «Нравится» и поставит ❤️ на сообщении в чате. Если в канале есть этот клип, реакция появится и там." : "Liking a clip saves it to Likes and adds a heart to the chat message and any matching channel post.")
+            : (ru ? "Лайки из чатов и «Друзей» сохраняются только на этом устройстве. Уже отправленные реакции останутся в Telegram." : "Likes from chats and Friends stay on this device. Existing Telegram reactions are unchanged.")))
     case .discussion:
         toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
         toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")
@@ -443,12 +456,9 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         if settings.showFriends {
             toggle(1, .chatSequence, ru ? "Листать клипы этого чата" : "Browse clips in this chat")
         }
-        toggle(1, .prepareReply, ru ? "Начинать ответ" : "Start a reply")
-        if settings.showFriends && settings.chatSequence {
-            row(1, .footer(ru ? "Откройте клип из сообщения и листайте в обе стороны. Чтобы вернуться к подборке из всех чатов, нажмите «Друзья»." : "Open a clip in a message and swipe in either direction. Tap Friends to return to all chats."))
-        } else {
-            row(1, .footer(ru ? "Нажмите на имя рядом с клипом, чтобы перейти к сообщению. С включённым ответом сразу откроется поле ввода." : "Tap the name to jump to the message. Start a reply also opens the composer."))
-        }
+        toggle(1, .shareNotes, ru ? "Текст из чата поверх клипа" : "Message text on clips")
+        toggle(1, .prepareReply, ru ? "Сразу отвечать в чате" : "Start a reply in chat")
+        row(1, .footer(ru ? "Если скрыть текст из чата, над клипом останется только имя. Нажмите на него, чтобы открыть сообщение или сразу ответить." : "Hide the message text to show only a name. Tap it to open the message or start a reply."))
         row(2, .action(ru ? "Сбросить просмотры" : "Reset watched clips", key, "reset"))
         row(2, .footer(ru ? "Только для вкладки «Друзья»." : "Only affects the Friends tab."))
     case .sources:
@@ -503,12 +513,17 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let key = PawlyGramClipsSettings.storage(context)
     var push: ((ViewController) -> Void)?
     var confirmReset: (() -> Void)?
+    var openFeedback: (() -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
         if option == .recommendations && value { model.current.shuffle = false }
         if option == .shuffle && value { model.current.recommendations = false }
         model.commit()
     }, choose: { command in
+        if command == "feedback" {
+            openFeedback?()
+            return
+        }
         if command == "settings.reset" {
             confirmReset?()
             return
@@ -579,6 +594,13 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
         return (controller, (list, actions))
     }
     let controller = ItemListController(context: context, state: signal)
+    openFeedback = { [weak controller] in
+        guard let navigation = controller?.navigationController as? NavigationController else { return }
+        context.sharedContext.openExternalUrl(context: context, urlContext: .generic,
+            url: "https://t.me/pawlygrambot?start=feedback", forceExternal: false,
+            presentationData: context.sharedContext.currentPresentationData.with { $0 },
+            navigationController: navigation, dismissInput: {})
+    }
     confirmReset = { [weak controller, weak model] in
         guard let model, var presenter = controller?.view.window?.rootViewController else { return }
         while let next = presenter.presentedViewController { presenter = next }
@@ -605,13 +627,13 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
 func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
     let ru = language.lowercased().hasPrefix("ru")
     let sections: [(ClipsPage, [String])] = [
-        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "сбросить настройки", "reset settings"]),
+        (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "обратная связь", "пожаловаться", "feedback", "сбросить настройки", "reset settings"]),
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
-        (.feed, ["лайки", "реакции", "likes"]),
+        (.feed, ["лайки", "реакции", "likes", "reactions"]),
         (.discussion, ["комментарии", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
         (.playback, ["звук", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
-        (.friends, ["друзья", "просмотренные", "ответ", "friends", "watched", "reply"]),
+        (.friends, ["друзья", "просмотренные", "ответ", "текст сообщения", "friends", "watched", "reply", "message text"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
         (.period, ["период", "дни", "days", "time range"]),
         (.storage, ["кэш", "кеш", "очистить", "предзагрузка", "память", "cache", "preload"]),

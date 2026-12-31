@@ -1,12 +1,9 @@
 import UIKit
-import AsyncDisplayKit
 import Display
 import AppBundle
 import TelegramPresentationData
 import PresentationDataUtils
 import SolidRoundedButtonNode
-import AnimatedStickerNode
-import TelegramAnimatedStickerNode
 
 // Use the same navigation and sheet controls as the Clips discussion. Content
 // scrolls independently of the button and never scales with the sheet height.
@@ -14,9 +11,9 @@ final class PawlyGramSupportSheet: UIViewController {
     private let theme: PresentationTheme
     private let russian: Bool
     private let openLink: (String) -> Void
-    private let sticker = DefaultAnimatedStickerNodeImpl()
+    private var playbackGeneration = 0
     private let stickerHost = UIView()
-    private let poster = UIImageView(image: PawlyGramSupportBadge.poster)
+    private let poster = UIImageView(image: PawlyGramSupportBadge.heroPoster)
     private let button: SolidRoundedButtonView
     private var particles: CAEmitterLayer?
     private var buttonWidth: CGFloat = 0
@@ -30,7 +27,9 @@ final class PawlyGramSupportSheet: UIViewController {
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
             if #available(iOS 16.0, *) {
-                sheet.detents = [.custom { min(690, $0.maximumDetentValue * 0.86) }, .large()]
+                // Only the copy scrolls. A second detent would move the
+                // action when a pan transfers between the scroll view and sheet.
+                sheet.detents = [.custom { min(660, $0.maximumDetentValue) }]
             } else {
                 sheet.detents = [.large()]
             }
@@ -44,7 +43,7 @@ final class PawlyGramSupportSheet: UIViewController {
         self.theme = theme
         self.russian = russian
         self.openLink = openLink
-        self.button = SolidRoundedButtonView(title: russian ? "Поддержать" : "Support PawlyGram",
+        self.button = SolidRoundedButtonView(title: russian ? "Открыть канал PawlyGram" : "Open PawlyGram Channel",
             theme: SolidRoundedButtonTheme(theme: theme), height: 50, cornerRadius: 11)
         super.init(nibName: nil, bundle: nil)
     }
@@ -98,45 +97,53 @@ final class PawlyGramSupportSheet: UIViewController {
         hero.heightAnchor.constraint(equalToConstant: 108).isActive = true
         stickerHost.translatesAutoresizingMaskIntoConstraints = false
         hero.addSubview(stickerHost)
+        poster.translatesAutoresizingMaskIntoConstraints = false
         poster.contentMode = .scaleAspectFit
+        poster.isAccessibilityElement = false
         stickerHost.addSubview(poster)
-        stickerHost.addSubview(sticker.view)
-        sticker.started = { [weak self] in self?.poster.isHidden = true }
-        sticker.setup(source: AnimatedStickerNodeLocalFileSource(name: "PawlyGramSupporter"),
-                      width: 288, height: 288, playbackMode: UIAccessibility.isReduceMotionEnabled ? .still(.start) : .once,
-                      mode: .direct(cachePathPrefix: nil))
 
         let heading = label(tr("Поддержка PawlyGram", "Supporting PawlyGram"), size: 24, weight: .bold)
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
-        let intro = label(tr("Эта собачка рядом с именем — наша благодарность за помощь в развитии PawlyGram.",
-                             "The puppy next to this person’s name is our way of thanking them for supporting PawlyGram."), size: 16, weight: .regular)
+        let intro = label(tr("Собачка рядом с именем — знак благодарности за вклад в развитие PawlyGram.",
+                             "The puppy next to a name is our way of thanking someone who helped PawlyGram grow."), size: 16, weight: .regular)
         intro.textAlignment = .center
-        let contact = UIButton(type: .system)
-        contact.setTitle(tr("Написать @fucklarin", "Message @fucklarin"), for: .normal)
-        contact.setTitleColor(theme.list.itemAccentColor, for: .normal)
-        contact.titleLabel?.font = .preferredFont(forTextStyle: .body)
-        contact.titleLabel?.adjustsFontForContentSizeCategory = true
-        contact.titleLabel?.numberOfLines = 0
-        contact.titleLabel?.textAlignment = .center
-        contact.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        contact.addTarget(self, action: #selector(contactOwner), for: .touchUpInside)
+
+        let help = feature("Gift", tr("Как помочь", "How to help"),
+            tr("Расскажите друзьям о PawlyGram или предложите идею владельцу проекта. Платежи пока не принимаем.",
+               "Share PawlyGram with friends or suggest an idea to the owner. Payments aren’t open yet."))
+        let owner = UIButton(type: .system)
+        owner.setTitle("@fucklarin", for: .normal)
+        owner.setTitleColor(theme.list.itemAccentColor, for: .normal)
+        owner.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        owner.titleLabel?.adjustsFontForContentSizeCategory = true
+        owner.contentHorizontalAlignment = .leading
+        owner.accessibilityLabel = tr("Открыть чат с владельцем проекта, @fucklarin", "Chat with the owner, @fucklarin")
+        owner.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        owner.addTarget(self, action: #selector(contactOwner), for: .touchUpInside)
+        let contact = UIView()
+        owner.translatesAutoresizingMaskIntoConstraints = false
+        contact.addSubview(owner)
+        NSLayoutConstraint.activate([
+            owner.leadingAnchor.constraint(equalTo: contact.leadingAnchor, constant: 41),
+            owner.trailingAnchor.constraint(equalTo: contact.trailingAnchor),
+            owner.topAnchor.constraint(equalTo: contact.topAnchor),
+            owner.bottomAnchor.constraint(equalTo: contact.bottomAnchor)
+        ])
 
         let content = UIStackView(arrangedSubviews: [
             hero, heading, intro,
-            feature("Chats", tr("Рядом с вашим именем", "Beside your name"),
-                tr("В PawlyGram значок виден в профиле, чатах и комментариях к клипам. Ваш эмодзи-статус остаётся рядом.",
-                   "People using PawlyGram see the badge on your profile, in chats and in Clips comments, alongside your emoji status.")),
+            feature("Chats", tr("Где виден значок", "Where it appears"),
+                tr("В профиле, чатах и комментариях к клипам у пользователей PawlyGram. Эмодзи-статус остаётся рядом.",
+                   "People using PawlyGram see it on profiles, in chats and in Clips comments, next to any emoji status.")),
             feature("Privacy", tr("Как получить значок", "Getting a badge"),
-                tr("После подтверждения поддержки владелец проекта добавит ваш Telegram ID в открытый список участников. Подписка Premium не нужна.",
-                   "After confirming your support, the project owner adds your Telegram ID to the public list of supporters. Premium is optional.")),
-            feature("Gift", tr("Как поддержать проект", "How to help"),
-                tr("Платежи пока не принимаем. Кнопка ниже откроет канал PawlyGram, где мы расскажем о способах поддержки. По вопросам можно написать владельцу.",
-                   "Payments aren’t open yet. The button below opens the PawlyGram channel for updates on how to help. You can also contact the owner.")),
-            contact
+                tr("Владелец проекта подтверждает поддержку и добавляет ваш Telegram ID в открытый список. Premium для этого не нужен.",
+                   "The owner confirms your support and adds your Telegram ID to the public list of supporters. Premium is optional.")),
+            help, contact
         ])
         content.axis = .vertical
-        content.spacing = 19
+        content.spacing = 18
+        content.setCustomSpacing(0, after: help)
         content.setCustomSpacing(8, after: hero)
         content.setCustomSpacing(7, after: heading)
         content.setCustomSpacing(24, after: intro)
@@ -149,6 +156,10 @@ final class PawlyGramSupportSheet: UIViewController {
         let frame = scroll.frameLayoutGuide
         let guide = scroll.contentLayoutGuide
         NSLayoutConstraint.activate([
+            poster.leadingAnchor.constraint(equalTo: stickerHost.leadingAnchor),
+            poster.trailingAnchor.constraint(equalTo: stickerHost.trailingAnchor),
+            poster.topAnchor.constraint(equalTo: stickerHost.topAnchor),
+            poster.bottomAnchor.constraint(equalTo: stickerHost.bottomAnchor),
             stickerHost.widthAnchor.constraint(equalToConstant: 96),
             stickerHost.heightAnchor.constraint(equalToConstant: 96),
             stickerHost.centerXAnchor.constraint(equalTo: hero.centerXAnchor),
@@ -172,12 +183,6 @@ final class PawlyGramSupportSheet: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let size = stickerHost.bounds.size
-        if size.width > 0 && sticker.view.frame != stickerHost.bounds {
-            poster.frame = stickerHost.bounds
-            sticker.frame = stickerHost.bounds
-            sticker.updateLayout(size: size)
-        }
         if let particles { PawlyGramSupportBadge.layoutParticles(particles, in: stickerHost.bounds) }
         if button.bounds.width > 0 && buttonWidth != button.bounds.width {
             buttonWidth = button.bounds.width
@@ -192,26 +197,43 @@ final class PawlyGramSupportSheet: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        sticker.visibility = false
+        stopMotion()
+    }
+
+    private func stopMotion() {
+        playbackGeneration &+= 1
+        poster.layer.removeAnimation(forKey: "dog")
         particles?.removeFromSuperlayer()
         particles = nil
     }
 
     @objc private func updateMotion() {
-        guard view.window != nil else { return }
-        if UIAccessibility.isReduceMotionEnabled {
-            sticker.visibility = false
-            sticker.pause()
-            particles?.removeFromSuperlayer()
-            particles = nil
-        } else {
-            if particles == nil {
-                let stars = PawlyGramSupportBadge.makeParticles(large: true)
-                PawlyGramSupportBadge.layoutParticles(stars, in: stickerHost.bounds)
-                stickerHost.layer.insertSublayer(stars, at: 0)
-                particles = stars
+        guard view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            stopMotion()
+            return
+        }
+        guard particles == nil else { return }
+        let stars = PawlyGramSupportBadge.makeParticles(large: true)
+        PawlyGramSupportBadge.layoutParticles(stars, in: stickerHost.bounds)
+        stickerHost.layer.insertSublayer(stars, at: 0)
+        particles = stars
+
+        // Never hide the poster, even for one run-loop tick. Core Animation
+        // temporarily replaces the image contents only once every frame exists.
+        playbackGeneration &+= 1
+        let token = playbackGeneration
+        DispatchQueue.global(qos: .userInitiated).async {
+            let frames = PawlyGramBadgeArt.makeHeroFrames()
+            guard frames.count == 60 else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.playbackGeneration == token, self.view.window != nil,
+                      !UIAccessibility.isReduceMotionEnabled else { return }
+                let animation = CAKeyframeAnimation(keyPath: "contents")
+                animation.values = frames
+                animation.calculationMode = .discrete
+                animation.duration = 3
+                self.poster.layer.add(animation, forKey: "dog")
             }
-            sticker.visibility = true
         }
     }
 

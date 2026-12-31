@@ -46,7 +46,7 @@ public enum PawlyGramSupporters {
 
 // PawlyGramSupporter.tgs is sampled offline by build-system/Make/PawlyGramBadge/render.py.
 // Scrolling only uses the poster. Decode the 3s animation once, off the UI thread.
-private enum PawlyGramBadgeArt {
+public enum PawlyGramBadgeArt {
     static func image(_ name: String) -> CGImage? {
         #if canImport(AppBundle)
         let bundle = getAppBundle()
@@ -56,6 +56,14 @@ private enum PawlyGramBadgeArt {
         guard let url = bundle.url(forResource: name, withExtension: "png"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    public static func makeHeroFrames() -> [CGImage] {
+        guard let atlas = image("PawlyGramSupportHeroFrames"),
+              atlas.width == 1920, atlas.height == 1152 else { return [] }
+        return (0 ..< 60).compactMap { index in
+            atlas.cropping(to: CGRect(x: index % 10 * 192, y: index / 10 * 192, width: 192, height: 192))
+        }
     }
 
     static let frames: [CGImage] = {
@@ -80,6 +88,13 @@ public final class PawlyGramSupportBadge: UIControl {
         return UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in
             ("🐶" as NSString).draw(at: .zero, withAttributes: [.font: UIFont.systemFont(ofSize: 20)])
         }
+    }()
+
+    // A separate poster avoids displaying the 24 pt inline badge while a
+    // sticker decoder starts. Only the visible sheet owns its larger frames.
+    public static let heroPoster: UIImage = {
+        guard let image = PawlyGramBadgeArt.image("PawlyGramSupportHero") else { return PawlyGramSupportBadge.poster }
+        return UIImage(cgImage: image, scale: 2, orientation: .up)
     }()
 
     private static let sparkle = UIGraphicsImageRenderer(size: CGSize(width: 14, height: 14)).image { _ in

@@ -15,6 +15,8 @@ art=submodules/TelegramUI/Resources/Animations
 test -s "$art/PawlyGramSupporter.tgs"
 test -s "$art/PawlyGramSupporter.png"
 test -s "$art/PawlyGramSupporterFrames.png"
+test -s "$art/PawlyGramSupportHero.png"
+test -s "$art/PawlyGramSupportHeroFrames.png"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$badge" "$src/PawlyGramClipsHidden.swift"
 xcrun swiftc -frontend -parse \
@@ -79,6 +81,9 @@ do {
     precondition(!pgInitial.fitVideo && pgInitial.preferHD && pgInitial.recommendations && !pgInitial.shuffle)
     var pgChanged = pgInitial
     precondition(pgInitial.showRelationships && pgInitial.showVoiceComments && pgInitial.showStickerComments)
+    precondition(pgInitial.reactToShares && pgInitial.showShareNotes)
+    pgChanged.reactToShares = false
+    pgChanged.showShareNotes = false
     pgChanged.ignoredCommenters = ["441": "Test"]
     pgChanged.showRelationships = false
     pgChanged.showStickerComments = false
