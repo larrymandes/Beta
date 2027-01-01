@@ -41,6 +41,10 @@ private let alwaysRedactFunctionParameters: [String: Set<String>] = [
     "payments.withdrawStarsRevenueToWallet": Set(["tmpPassword"])
 ]
 
+// These fields occur in auth requests and in nested session descriptions.
+// Never expose them, even if verbose, unredacted diagnostics are enabled.
+private let privateApplicationFields: Set<String> = ["apiId", "apiHash", "api_id", "api_hash"]
+
 func apiFunctionDescription(of desc: FunctionDescription) -> String {
     var result = desc.name
     if !desc.parameters.isEmpty {
@@ -60,7 +64,7 @@ func apiFunctionDescription(of desc: FunctionDescription) -> String {
                 redactParam = redactParams.contains(param.0)
             }
             
-            if alwaysRedactFunctionParameters[desc.name]?.contains(param.0) == true || (redactParam && Logger.shared.redactSensitiveData) {
+            if privateApplicationFields.contains(param.0) || alwaysRedactFunctionParameters[desc.name]?.contains(param.0) == true || (redactParam && Logger.shared.redactSensitiveData) {
                 result.append("[[redacted]]")
             } else {
                 result.append(recursiveDescription(redact: Logger.shared.redactSensitiveData, of: param.1))
@@ -107,7 +111,7 @@ private func recursiveDescription(redact: Bool, of value: Any) -> String {
                             } else {
                                 result.append(", ")
                             }
-                            var redactValue: Bool = false
+                            var redactValue = privateApplicationFields.contains(fieldName)
                             if let redactChildren = redactChildren, redactChildren.contains("*") {
                                 redactValue = true
                             }
@@ -157,7 +161,7 @@ private func recursiveDescription(redact: Bool, of value: Any) -> String {
                                     if let label = child.label {
                                         result.append(label)
                                         result.append(": ")
-                                        if let redactChildren = redactChildren, redactChildren.contains(label) {
+                                        if privateApplicationFields.contains(label) || redactChildren?.contains(label) == true {
                                             redactValue = true
                                         }
                                     }
@@ -222,7 +226,7 @@ private func recursiveDescription(redact: Bool, of value: Any) -> String {
                             } else {
                                 result.append(", ")
                             }
-                            var redactValue: Bool = false
+                            var redactValue = privateApplicationFields.contains(fieldName)
                             if let redactChildren = redactChildren, redactChildren.contains("*") {
                                 redactValue = true
                             }

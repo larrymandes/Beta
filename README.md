@@ -142,9 +142,21 @@ git clone --recurse-submodules https://github.com/larrymandes/PawlyGram-iOS.git
 cd PawlyGram-iOS
 ```
 
-Для локальной сборки нужны macOS, Xcode и [собственный Telegram API ID](https://core.telegram.org/api/obtaining_api_id). Версии инструментов указаны в [versions.json](versions.json). Подготовьте конфигурацию и проект Xcode по [руководству Telegram iOS](README.upstream.md), начиная с раздела **Setup Xcode**. Храните ключи и профили подписи вне Git.
+Для локальной сборки нужны macOS, Xcode и [собственные параметры Telegram API](https://core.telegram.org/api/obtaining_api_id). Версии инструментов указаны в [versions.json](versions.json). Скопируйте `build-system/appstore-configuration.json` за пределы репозитория и укажите в копии свои `api_id` и `api_hash`. Передайте путь к копии в `--configurationPath` по [руководству Telegram iOS](README.upstream.md). Нулевой ID в шаблоне предназначен для отдельного шага упаковки в GitHub Actions.
 
-[GitHub Actions](.github/workflows/build.yml) проверяет код клипов, собирает IPA для arm64 через Bazel и публикует файл, SHA-256 и подтверждение происхождения. На Mac с выбранным Xcode можно отдельно запустить проверки каталога, ранжирования и медиаконтента.
+<details>
+<summary><strong>Как настроить выпуск IPA в GitHub Actions</strong></summary>
+
+1. Зарегистрируйте приложение в [API development tools](https://my.telegram.org/apps).
+2. Откройте **Settings → Environments**. Для окружения `pawlygram-ios` разрешите только ветку `main`. В **Environment secrets** добавьте два отдельных значения без кавычек и пробелов. `TELEGRAM_API_ID` — положительное целое, `TELEGRAM_API_HASH` — 32 шестнадцатеричных символа.
+3. Выберите **Actions → Build PawlyGram IPA → Run workflow → main**. После настройки выпуск также запускается при отправке изменений в `main`. Проверка формата выполняется до запуска Mac. Подлинность пары можно проверить при авторизации в Telegram.
+4. Скачивайте **PawlyGram.ipa**. Промежуточный файл с расширением `.ipa.in` служит только для упаковки. В исходном репозитории после успешной проверки готового файла автоматически публикуются IPA, SHA-256 и подтверждение происхождения.
+
+Секреты доступны только этапам проверки параметров и упаковки. Компиляция и кэш Bazel обходятся без этих значений. Доступ к изменению процесса выпуска доверяйте только проверенным участникам. **Получатель готовой IPA может извлечь параметры Telegram API из приложения.** Не используйте здесь токены бота, пароль или код входа.
+
+</details>
+
+На Mac с выбранным Xcode можно отдельно запустить проверки каталога, ранжирования и медиаконтента.
 
 ```sh
 bash build-system/Make/CheckPawlyGramClips.sh

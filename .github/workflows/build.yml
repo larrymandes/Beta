@@ -13,13 +13,32 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  preflight:
+    name: Check release configuration
     if: github.ref == 'refs/heads/main'
+    environment: pawlygram-ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out only the packaging script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /build-system/Make/PawlyGramIPA.py
+      - name: Check credentials before starting the Mac
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: python3 -I -B build-system/Make/PawlyGramIPA.py --check
+
+  build:
+    needs: preflight
     runs-on: macos-26-intel
     timeout-minutes: 360
     outputs:
-      ipa_id: ${{ steps.upload.outputs.artifact-id }}
-      ipa_sha256: ${{ steps.package.outputs.sha256 }}
+      template_id: ${{ steps.upload.outputs.artifact-id }}
+      template_sha256: ${{ steps.package.outputs.sha256 }}
       app_version: ${{ steps.package.outputs.version }}
       build_number: ${{ steps.package.outputs.number }}
 
@@ -29,10 +48,13 @@ jobs:
         run: echo "BAZEL_BUILD_DEADLINE=$(($(date +%s) + 315 * 60))" >> "$GITHUB_ENV"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           fetch-depth: 1
+
+      - name: Test release packaging with synthetic inputs
+        run: python3 -B build-system/Make/tests/test_pawlygram_ipa.py
 
       - name: Fetch public dependencies
         run: |
@@ -389,7 +411,7 @@ jobs:
       # run 52 even after a newer IPA snapshot was available.
       - name: Restore Bazel caches
         id: bazel_restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/telegram-bazel-cache
           key: ${{ steps.toolchain.outputs.cache_prefix }}-snapshot-${{ steps.toolchain.outputs.cache_config }}-ipa-${{ github.run_id }}-${{ github.run_attempt }}
@@ -454,7 +476,7 @@ jobs:
           unzip -t "$IPA"
 
           mkdir -p build/artifacts
-          cp "$IPA" "build/artifacts/PawlyGram.ipa"
+          cp "$IPA" "build/artifacts/PawlyGram.ipa.in"
           BUILD_SCRIPT
 
           # A job-wide timeout kills the runner before cache/save can run.
@@ -501,27 +523,26 @@ jobs:
               sys.exit(124)
           PY
 
-      - name: Record the IPA digest on the build runner
+      - name: Record template digest on the build runner
         id: package
         shell: bash
         run: |
           set -euo pipefail
           cd /Users/Shared/telegram-ios/build/artifacts
-          digest="$(shasum -a 256 PawlyGram.ipa | awk '{print $1}')"
+          digest="$(shasum -a 256 PawlyGram.ipa.in | awk '{print $1}')"
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
           echo "number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
-          echo "PawlyGram.ipa SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload unsigned IPA
+      - name: Upload unconfigured build for the isolated packaging job
         id: upload
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: PawlyGram-IPA-${{ env.BUILD_NUMBER }}-${{ github.run_attempt }}
-          path: /Users/Shared/telegram-ios/build/artifacts/PawlyGram.ipa
+          name: Unconfigured-build-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /Users/Shared/telegram-ios/build/artifacts/PawlyGram.ipa.in
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
       - name: Prepare bounded Bazel snapshot
         id: bazel_snapshot
@@ -549,14 +570,62 @@ jobs:
           !cancelled() && steps.bazel_snapshot.outcome == 'success' &&
           steps.bazel_snapshot.outputs.key != ''
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/telegram-bazel-cache
           key: ${{ steps.bazel_snapshot.outputs.key }}
 
+  # Build scripts and cached Bazel actions never run with the API credentials.
+  # Only the finished IPA leaves this job. Publishing retains separate permissions.
+  configure:
+    name: Configure the unsigned IPA
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    environment: pawlygram-ios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      ipa_id: ${{ steps.upload.outputs.artifact-id }}
+      ipa_sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - name: Check out only the packaging script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /build-system/Make/PawlyGramIPA.py
+      - name: Fetch the unconfigured build by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.template_id }}
+          path: input
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify and configure the app
+        env:
+          TEMPLATE_SHA256: ${{ needs.build.outputs.template_sha256 }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: python3 -I -B build-system/Make/PawlyGramIPA.py --package
+      - name: Record final IPA digest
+        id: digest
+        run: |
+          set -euo pipefail
+          digest="$(sha256sum PawlyGram.ipa | cut -d ' ' -f1)"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "PawlyGram.ipa SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload unsigned IPA
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: PawlyGram-IPA-${{ needs.build.outputs.build_number }}-${{ github.run_attempt }}
+          path: PawlyGram.ipa
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Verify and publish PawlyGram
-    needs: build
+    needs: [build, configure]
     if: >-
       success() && github.repository == 'larrymandes/PawlyGram-iOS' &&
       github.ref == 'refs/heads/main'
@@ -571,13 +640,13 @@ jobs:
       - name: Download only the IPA from this build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.ipa_id }}
+          artifact-ids: ${{ needs.configure.outputs.ipa_id }}
           merge-multiple: true
           digest-mismatch: error
 
-      - name: Check the IPA against the macOS build
+      - name: Check the IPA against the final packaging digest
         env:
-          EXPECTED_SHA256: ${{ needs.build.outputs.ipa_sha256 }}
+          EXPECTED_SHA256: ${{ needs.configure.outputs.ipa_sha256 }}
         run: |
           set -euo pipefail
           test -s PawlyGram.ipa

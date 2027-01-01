@@ -1,4 +1,5 @@
 #import <BuildConfig/BuildConfig.h>
+#import "PGClientConfig.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -131,8 +132,24 @@ API_AVAILABLE(ios(10))
 - (instancetype _Nonnull)initWithBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
     self = [super init];
     if (self != nil) {
+#if APP_CONFIG_API_ID == 0
+        // Release CI supplies this resource after the unsigned build, before signing.
+        NSBundle *bundle = [NSBundle mainBundle];
+        if ([bundle.bundlePath.pathExtension isEqualToString:@"appex"]) {
+            bundle = [NSBundle bundleWithURL:bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
+        }
+        NSURL *url = [bundle URLForResource:@"PGClient-v1" withExtension:@"dat"];
+        NSData *config = url == nil ? nil : [NSData dataWithContentsOfURL:url];
+        char hash[33];
+        if (!PGReadClientConfig(config.bytes, config.length, &_apiId, hash)) {
+            [NSException raise:NSInternalInconsistencyException format:@"Missing or invalid PawlyGram release configuration"];
+        }
+        _apiHash = [NSString stringWithUTF8String:hash];
+#else
+        // Standalone builds use their own configuration file outside the repository.
         _apiId = APP_CONFIG_API_ID;
         _apiHash = @(APP_CONFIG_API_HASH);
+#endif
         
         _dataDict = [[NSMutableDictionary alloc] init];
         

@@ -447,9 +447,6 @@
     
     if (initializeApi && _apiEnvironment != nil)
     {
-        if (MTLogEnabled()) {
-            MTLog(@"apiEnvironment: %@", [_apiEnvironment apiInitializationHash]);
-        }
         MTBuffer *buffer = [[MTBuffer alloc] init];
         
         // invokeWithLayer

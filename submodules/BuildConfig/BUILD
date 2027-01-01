@@ -18,6 +18,7 @@ objc_library(
     enable_modules = True,
     srcs = glob([
         "Sources/*.m",
+        "Sources/PGClientConfig.h",
     ]),
     copts = [
         "-Werror",
