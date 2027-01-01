@@ -10,6 +10,7 @@ private final class ClipPlayback {
     // Attach the video output before buffering. Move this same layer into view.
     let surface = AVPlayerLayer()
     var videoSize: CGSize = .zero
+    var inspectedAudio = false
 
     init(clip: PawlyGramClip, session: URLSession, preload: Bool) {
         self.clip = clip
@@ -94,6 +95,59 @@ final class PawlyGramClipsPlayer: UIView {
     private var finishScrub: DispatchWorkItem?
     var onPhotoScrub: (() -> Void)?
     var log: ((String) -> Void)?
+    var audioStreamFound: ((PawlyGramClip, URL) -> Void)?
+    private var audioProbe: Task<Void, Never>?
+    private var audioCandidate: PawlyGramClipResource?
+    private func cancelAudioProbe() {
+        audioProbe?.cancel()
+        audioProbe = nil
+        audioCandidate?.cancel()
+        audioCandidate = nil
+    }
+
+    // Only switch if another rendition of the same post has a playable audio
+    // and video track. A separate song preview may be a different mix or cut.
+    private func inspectAudio(_ slot: ClipPlayback) {
+        guard isCurrentRole, active === slot, let item = slot.av.currentItem,
+              item.status == .readyToPlay, !failed, let session else { return }
+        let audio = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        if let track = audio.first, !audio.contains(where: { $0.isEnabled }) {
+            track.isEnabled = true
+            log?("Видео · включена звуковая дорожка")
+        }
+        guard !slot.inspectedAudio else { return }
+        if !audio.isEmpty { slot.inspectedAudio = true; return }
+        guard audioProbe == nil else { return }
+        audioProbe = Task { @MainActor [weak self, weak slot] in
+            guard let slot else { return }
+            defer {
+                if !Task.isCancelled {
+                    self?.audioCandidate = nil
+                    self?.audioProbe = nil
+                }
+            }
+            guard let tracks = try? await item.asset.loadTracks(withMediaType: .audio),
+                  !Task.isCancelled, self?.active === slot, self?.isCurrentRole == true else { return }
+            slot.inspectedAudio = true
+            guard tracks.isEmpty else { return }
+            self?.log?("Видео · в потоке нет аудиодорожки")
+            for url in slot.clip.audioAlternatives {
+                guard !Task.isCancelled, self?.active === slot, self?.isCurrentRole == true else { return }
+                let resource = PawlyGramClipResource(session: session, source: url)
+                self?.audioCandidate = resource
+                let candidate = resource.makeItem()
+                defer { resource.cancel() }
+                guard let audio = try? await candidate.asset.loadTracks(withMediaType: .audio), !audio.isEmpty,
+                      let video = try? await candidate.asset.loadTracks(withMediaType: .video), !video.isEmpty,
+                      !Task.isCancelled, self?.active === slot, self?.isCurrentRole == true,
+                      self?.paused == false, self?.failed == false else { continue }
+                self?.log?("Видео · найден вариант со звуком")
+                self?.audioStreamFound?(slot.clip, url)
+                return
+            }
+            if !Task.isCancelled { self?.log?("Видео · подходящего варианта со звуком нет") }
+        }
+    }
     var dotCenterY: CGFloat? {
         didSet { if dotCenterY != oldValue { setNeedsLayout() } }
     }
@@ -190,6 +244,14 @@ final class PawlyGramClipsPlayer: UIView {
     private var stall: DispatchWorkItem?
     private var paused = false
     var visibleSlide: Int { slide }
+    var commentViewport: CGRect? {
+        didSet {
+            if oldValue != commentViewport {
+                dots.alpha = commentViewport == nil ? 1 : 0
+                setNeedsLayout()
+            }
+        }
+    }
     var fillPortrait = false { didSet { if oldValue != fillPortrait { setNeedsLayout() } } }
     var fitInsets: UIEdgeInsets? {
         didSet { if oldValue != fitInsets { setNeedsLayout() } }
@@ -198,6 +260,11 @@ final class PawlyGramClipsPlayer: UIView {
         guard let layer, let active, active.surface === layer else { return }
         if let size = active.av.currentItem?.presentationSize, size.width.isFinite, size.height.isFinite,
            size.width > 0, size.height > 0 { active.videoSize = size }
+        if let rect = commentViewport {
+            layer.videoGravity = .resizeAspect
+            layer.frame = rect
+            return
+        }
         let fill = fillPortrait && PGVideoLayout.canFill(active.videoSize, in: bounds)
         layer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
         guard !fill, let fitInsets, active.videoSize.width > 0 else {
@@ -243,6 +310,7 @@ final class PawlyGramClipsPlayer: UIView {
             DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
         }
         slot.activate(audible: audible)
+        inspectAudio(slot)
         observeBuffering(slot)
     }
 
@@ -372,7 +440,7 @@ final class PawlyGramClipsPlayer: UIView {
         CATransaction.setDisableActions(true)
         positionVideo(surface)
         CATransaction.commit()
-        galleryView.frame = bounds
+        galleryView.frame = commentViewport ?? bounds
         layoutStrip()
         // Keep a 44pt touch target around the indicators, leaving both edges
         // free for swiping and the right action rail.
@@ -392,8 +460,8 @@ final class PawlyGramClipsPlayer: UIView {
 
     private func layoutStrip() {
         guard let gallery else { return }
-        let w = bounds.width
-        let h = bounds.height
+        let w = galleryView.bounds.width
+        let h = galleryView.bounds.height
         guard w > 0, h > 0 else { return }
         var used = Set<Int>()
         for delta in -1...1 {
@@ -422,6 +490,7 @@ final class PawlyGramClipsPlayer: UIView {
     func setCurrent(_ current: Bool) {
         guard isCurrentRole != current else { return }
         isCurrentRole = current
+        if !current { cancelAudioProbe() }
         if current {
             for (slot, url) in slotURLs { album[url] = photoViews[slot].image }
             ensurePhotoSlots()
@@ -457,6 +526,7 @@ final class PawlyGramClipsPlayer: UIView {
     }
 
     func clear(loading: Bool = false, reuse: Bool = false) {
+        cancelAudioProbe()
         resumeAfterVoice = false
         finishScrub?.cancel()
         finishScrub = nil
@@ -772,10 +842,10 @@ final class PawlyGramClipsPlayer: UIView {
             }
         }
         itemStatus = slot.av.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self, weak slot] item, _ in
-            guard item.status == .failed else { return }
             DispatchQueue.main.async {
                 guard let self, let slot, self.active === slot, slot.av.currentItem === item else { return }
-                self.fail()
+                if item.status == .readyToPlay { self.inspectAudio(slot) }
+                if item.status == .failed { self.fail() }
             }
         }
     }

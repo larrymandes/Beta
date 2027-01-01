@@ -53,7 +53,13 @@ struct PawlyGramClipOrder {
 struct PawlyGramClip {
     var media: URL
     private(set) var sourceSize: CGSize = .zero
+    private var original: URL?
     private var streams: [URL] = []
+    var audioAlternatives: [URL] {
+        let options = [original, standard.first].compactMap { $0 } + streams
+        var seen: Set<URL> = [media]
+        return Array(options.filter { seen.insert($0).inserted }.prefix(3))
+    }
     private var standard: [URL] = []
     var friendKey: String?
     var playbackRevision = 0
@@ -187,6 +193,9 @@ struct PawlyGramClip {
     let author: String
     let verified: Bool
     let musicId: String?
+    let musicTitle: String?
+    let musicArtist: String?
+    let musicCover: URL?
     let caption: String
     let cover: URL?
     let avatar: URL?
@@ -300,6 +309,7 @@ struct PawlyGramClip {
             let choices = Self.playableStreams(video, original: primary)
             guard let media = primary ?? choices.all.first else { return nil }
             self.photos = []
+            self.original = primary
             self.standard = choices.standard
             self.streams = choices.all
             self.media = media
@@ -313,6 +323,14 @@ struct PawlyGramClip {
         let music = post["music"] as? [String: Any]
         let sound = music?["id"] as? String ?? (music?["id"] as? NSNumber)?.stringValue
         self.musicId = sound.flatMap { $0.isEmpty || $0 == "0" ? nil : $0 }
+        func label(_ key: String) -> String? {
+            guard let raw = music?[key] as? String else { return nil }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : String(value.prefix(120))
+        }
+        self.musicTitle = label("title")
+        self.musicArtist = label("authorName") ?? label("author")
+        self.musicCover = Self.progressive(music?["coverThumb"]) ?? Self.progressive(music?["coverMedium"])
         self.author = account["nickname"] as? String ?? handle
         self.caption = post["desc"] as? String ?? ""
         if let string = account["avatarThumb"] as? String, let url = URL(string: string),

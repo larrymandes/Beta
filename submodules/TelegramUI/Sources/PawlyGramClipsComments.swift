@@ -112,6 +112,8 @@ private final class ClipCommentTextContent {
 
 private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
+    private let moderationAvatar = UIImageView(image: PawlyGramSupportBadge.heroPoster)
+    private let moderationCheck = UIImageView(image: PawlyGramClipsController.blueCheck)
     private let authorButton = UIButton(type: .custom)
     private let supporter = PawlyGramSupportBadge(frame: .zero)
     private var profileStatus: ComponentHostView<Empty>?
@@ -248,6 +250,13 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.view.isUserInteractionEnabled = true
         avatar.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(avatarTapped)))
         contentView.addSubview(avatar.view)
+        moderationAvatar.contentMode = .scaleAspectFit
+        moderationAvatar.backgroundColor = UIColor(white: 0.18, alpha: 1)
+        moderationAvatar.clipsToBounds = true
+        moderationAvatar.isUserInteractionEnabled = true
+        moderationAvatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(profileTapped)))
+        contentView.addSubview(moderationAvatar)
+        contentView.addSubview(moderationCheck)
 
         authorButton.contentHorizontalAlignment = .left
         authorButton.titleLabel?.lineBreakMode = .byTruncatingTail
@@ -338,7 +347,7 @@ private final class ClipCommentCell: UITableViewCell {
         heartButton.accessibilityTraits = value.liked ? [.button, .selected] : .button
     }
 
-    func display(context: AccountContext, peer: EnginePeer?, name: String, depth: Int, russian: Bool, textContent: ClipCommentTextContent?, stickerFile: TelegramMediaFile?, heart: ClipHeart?, actionable: Bool) {
+    func display(context: AccountContext, peer: EnginePeer?, name: String, depth: Int, russian: Bool, textContent: ClipCommentTextContent?, stickerFile: TelegramMediaFile?, heart: ClipHeart?, actionable: Bool, moderation: Bool = false) {
         onSticker = nil
         onProfile = nil
         onReply = nil
@@ -351,11 +360,14 @@ private final class ClipCommentCell: UITableViewCell {
         let theme = defaultDarkColorPresentationTheme
         let avatarSize = ClipCommentStyle.avatarSize(depth: depth)
         avatar.frame = CGRect(x: ClipCommentStyle.avatarX(depth: depth), y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
-        avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
+        avatar.view.isHidden = moderation
+        moderationAvatar.isHidden = !moderation
+        moderationCheck.isHidden = !moderation
+        avatar.setPeer(context: context, theme: theme, peer: moderation ? nil : peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
         storyLabel = (russian ? "Истории, " : "Stories, ") + name
 
-        if supporter.configure(peer?.id, russian: russian, style: .comment), let peer {
+        if supporter.configure(moderation ? nil : peer?.id, russian: russian, style: .comment), let peer {
             renderStatus(context: context, peer: peer)
         }
         explainBadge = nil
@@ -435,12 +447,15 @@ private final class ClipCommentCell: UITableViewCell {
         let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: showHeart)
 
         avatar.frame = CGRect(x: avatarX, y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
+        moderationAvatar.frame = avatar.frame
+        moderationAvatar.layer.cornerRadius = avatarSize / 2
         let badgeSize = relation.sizeThatFits(CGSize(width: 120, height: 24))
         let badgeWidth: CGFloat = relation.isHidden ? 0 : max(40, ceil(badgeSize.width) + 12)
         let statusWidth: CGFloat = profileStatus == nil ? 0 : 20
-        let supportWidth: CGFloat = supporter.isHidden ? 0 : 23 + statusWidth
+        let supportWidth: CGFloat = moderationCheck.isHidden ? (supporter.isHidden ? 0 : 23 + statusWidth) : 20
         let authorWidth = max(0, min(ceil(authorButton.intrinsicContentSize.width), textWidth - badgeWidth - 5 - supportWidth))
         authorButton.frame = CGRect(x: textX, y: ClipCommentStyle.topInset, width: authorWidth, height: 18.0)
+        moderationCheck.frame = CGRect(x: authorButton.frame.maxX + 3, y: authorButton.frame.minY + 1, width: 16, height: 16)
         profileStatus?.frame = CGRect(x: authorButton.frame.maxX + 3, y: authorButton.frame.minY, width: 18, height: 18)
         supporter.frame = CGRect(x: authorButton.frame.maxX + 4 + statusWidth, y: authorButton.frame.minY - 1, width: 20, height: 20)
         relation.frame = CGRect(x: authorButton.frame.maxX + supportWidth + 5, y: authorButton.frame.minY, width: badgeWidth, height: 18)
@@ -464,7 +479,7 @@ private final class ClipCommentCell: UITableViewCell {
         }
 
         replyButton.isHidden = !actionable
-        let ageWidth = min(90, ceil(ageLabel.sizeThatFits(bounds.size).width))
+        let ageWidth = min(moderationAvatar.isHidden ? 90 : textWidth, ceil(ageLabel.sizeThatFits(bounds.size).width))
         ageLabel.frame = CGRect(x: textX, y: bodyBottom + 1, width: ageWidth, height: ClipCommentStyle.replyButtonHeight)
         replyButton.frame = CGRect(x: textX + ageWidth + 12, y: bodyBottom + 1, width: min(96, max(0, textWidth - ageWidth - 68)), height: ClipCommentStyle.replyButtonHeight)
         heartButton.isHidden = !showHeart
@@ -492,6 +507,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return label
     }()
     var openProfile: ((EnginePeer) -> Void)?
+    var openModerationBot: (() -> Void)?
     var openStories: ((EnginePeer.Id) -> Void)?
     // Only visible supporter rows retain a list. Repeated comments from one
     // person share Telegram's visibility-filtered list and read state.
@@ -699,6 +715,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     deinit {
+        liveRequest.dispose()
+        liveArrivals.dispose()
+        liveRemovals.dispose()
+        liveTick?.cancel()
         relationshipReads.dispose()
         resolve.dispose()
         slowmodeData.dispose()
@@ -713,6 +733,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return russian ? ru : en
     }
 
+    var glass: Bool { filters.glassComments && !UIAccessibility.isReduceTransparencyEnabled }
     static let canvas = UIColor(white: 0.108, alpha: 1)
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -722,18 +743,23 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         // The small sheet inherits the window's material on recent iOS. Keep
         // foreground and backdrop in the same fixed palette at every detent.
         view.overrideUserInterfaceStyle = .dark
-        view.isOpaque = true
-        view.backgroundColor = Self.canvas
-        let backdrop = UIView(frame: view.bounds)
-        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdrop.backgroundColor = Self.canvas
-        backdrop.isUserInteractionEnabled = false
-        view.insertSubview(backdrop, at: 0)
+        view.isOpaque = !glass
+        view.backgroundColor = glass ? .clear : Self.canvas
+        if glass {
+            let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+            backdrop.overrideUserInterfaceStyle = .dark
+            backdrop.frame = view.bounds
+            backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            backdrop.contentView.backgroundColor = UIColor.black.withAlphaComponent(0.56)
+            backdrop.isUserInteractionEnabled = false
+            view.insertSubview(backdrop, at: 0)
+        }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
         NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        table.backgroundColor = Self.canvas
+        table.isOpaque = !glass
+        table.backgroundColor = glass ? .clear : Self.canvas
         table.separatorStyle = .none
         table.dataSource = self
         table.delegate = self
@@ -830,8 +856,53 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         dismiss(animated: true)
     }
 
+    var sheetPosition: ((CGFloat?) -> Void)?
+    private final class SheetTracker: NSObject {
+        weak var owner: PawlyGramClipComments?
+        private var lastTop: CGFloat?
+        private var lastSize: CGSize?
+        @objc func tick(_ link: CADisplayLink) {
+            guard let owner else { link.invalidate(); return }
+            guard let panel = owner.navigationController?.presentationController?.presentedView,
+                  let parent = panel.superview, let window = panel.window else { return }
+            let frame = panel.layer.presentation()?.frame ?? panel.frame
+            let top = parent.convert(frame, to: window).minY
+            if top != lastTop || window.bounds.size != lastSize {
+                lastTop = top
+                lastSize = window.bounds.size
+                owner.sheetPosition?(top)
+            }
+        }
+    }
+    private var tracker: CADisplayLink?
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if sheetPosition != nil && tracker == nil {
+            let target = SheetTracker()
+            target.owner = self
+            let link = CADisplayLink(target: target, selector: #selector(SheetTracker.tick(_:)))
+            link.preferredFramesPerSecond = 30
+            link.add(to: .main, forMode: .common)
+            tracker = link
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        liveActive = false
+        liveTick?.cancel()
+        liveRequest.set(nil)
+        liveBusy = false
+        liveArrivals.set(nil)
+        liveRemovals.set(nil)
+        tracker?.invalidate()
+        tracker = nil
+        sheetPosition?(nil)
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        startLive()
         composer.prepareKeyboard()
     }
 
@@ -932,8 +1003,196 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }
     }
 
+    private let liveRequest = MetaDisposable()
+    private let liveArrivals = MetaDisposable()
+    private let liveRemovals = MetaDisposable()
+    private var liveTick: DispatchWorkItem?
+    private var liveActive = false
+    private var liveBusy = false
+    private var liveAgain = false
+    private var liveMisses = 0
+    private var liveRound = 0
+    private var removedRemotely = Set<EngineMessage.Id>()
+
+    private func startLive() {
+        guard !liveActive else { return }
+        liveActive = true
+        liveArrivals.set((context.account.stateManager.notificationMessages |> deliverOnMainQueue).start(next: { [weak self] groups in
+            guard let self, let peer = self.root?.peerId,
+                  groups.contains(where: { $0.0.contains(where: { $0.id.peerId == peer }) }) else { return }
+            self.scheduleLive(0.18)
+        }))
+        liveRemovals.set((context.account.stateManager.deletedMessages |> deliverOnMainQueue).start(next: { [weak self] updates in
+            guard let self, let peer = self.root?.peerId else { return }
+            for update in updates {
+                guard case let .messageId(id) = update, id.peerId == peer, id != self.root,
+                      !self.deleted.contains(id), self.comments.contains(where: { $0.id == id }) else { continue }
+                self.removedRemotely.insert(id)
+            }
+            if !self.removedRemotely.isEmpty {
+                self.liveRequest.set(nil)
+                self.liveBusy = false
+                self.scheduleLive(0.01)
+            }
+        }))
+        scheduleLive(1.0)
+    }
+
+    private func scheduleLive(_ delay: Double) {
+        guard liveActive else { return }
+        if liveBusy { liveAgain = true; return }
+        liveTick?.cancel()
+        let tick = DispatchWorkItem { [weak self] in self?.fetchLive() }
+        liveTick = tick
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: tick)
+    }
+
+    private var canMergeLive: Bool {
+        liveActive && !loading && !posting && pendingText == nil && !menuVisible &&
+            !table.hasUncommittedUpdates && !table.isTracking && !table.isDecelerating &&
+            view.window != nil && UIApplication.shared.applicationState == .active
+    }
+
+    private func fetchLive() {
+        guard canMergeLive, let root else { scheduleLive(0.6); return }
+        if !removedRemotely.isEmpty {
+            let removed = removedRemotely
+            removedRemotely.removeAll()
+            let next = comments.filter { !removed.contains($0.id) }
+            mergeLive(next, count: max(0, total - (comments.count - next.count)))
+            scheduleLive(0.35)
+            return
+        }
+        // Public discussion threads may not be joined or generate any push updates.
+        // Reconcile the head and occasionally the older window on screen.
+        liveRound += 1
+        var before: Int32 = 0
+        if liveRound % 4 == 0, comments.count > 40 {
+            let visible = (table.indexPathsForVisibleRows ?? []).compactMap { path -> Int32? in
+                guard displayRows.indices.contains(path.row), case let .comment(m, _) = displayRows[path.row] else { return nil }
+                return m.id.id
+            }
+            if let id = visible.min(), id < comments[39].id.id { before = id &+ 1 }
+        }
+        liveBusy = true
+        let query = context.engine.messages.channelPostComments(postId: postId, before: before)
+        liveRequest.set((query |> take(1) |> deliverOnMainQueue
+            |> timeout(9, queue: .mainQueue(), alternate: .single(nil))).start(next: { [weak self] result in
+            guard let self else { return }
+            self.liveBusy = false
+            defer {
+                let delay = self.liveAgain ? 0.18 : [3.0, 6, 12, 24, 45][self.liveMisses]
+                self.liveAgain = false
+                self.scheduleLive(delay)
+            }
+            guard self.canMergeLive, self.root == root else { return }
+            guard let (messages, count) = result else { self.liveMisses = min(4, self.liveMisses + 1); return }
+            self.liveMisses = 0
+            let batch = messages.filter { $0.id.peerId == root.peerId && $0.id != root }
+            guard !batch.isEmpty || count == 0 || before != 0 else { return }
+            if before != 0 && batch.isEmpty && count != 0 { return }
+            let floor = batch.map { $0.id.id }.min() ?? 0
+            let complete = count == 0 || (before == 0 && batch.count >= Int(count))
+            var next = self.comments.filter { message in
+                if before != 0 && message.id.id >= before { return true }
+                return !complete && message.id.id < floor
+            }
+            let known = Set(self.comments.map { $0.id })
+            var unique = Set(next.map { $0.id })
+            for message in batch where !self.deleted.contains(message.id) && !self.removedRemotely.contains(message.id) {
+                guard before == 0 || known.contains(message.id), unique.insert(message.id).inserted else { continue }
+                next.append(message)
+            }
+            next.sort { $0.id.id > $1.id.id }
+            self.mergeLive(next, count: Int(count))
+        }))
+    }
+
+    private func rowKeys() -> [String] {
+        displayRows.map { row in
+            switch row {
+            case let .comment(item, depth): return "c\(item.id.id):\(depth)"
+            case let .pending(depth): return "p\(depth)"
+            case let .moreReplies(id): return "r\(id.id):\(threadCounts[id] ?? 0)"
+            }
+        }
+    }
+
+    private func mergeLive(_ next: [EngineMessage], count: Int) {
+        if total != count {
+            total = count
+            updateNavigation()
+            updatedCount?(count)
+        }
+        let oldIds = Set(comments.map { $0.id })
+        let removed = oldIds.subtracting(next.map { $0.id })
+        var edited = Set<EngineMessage.Id>()
+        let oldText = Dictionary(uniqueKeysWithValues: comments.map { ($0.id, $0.text) })
+        for item in next {
+            if let old = oldText[item.id], old != item.text { edited.insert(item.id) }
+            guard !hearts.busy(item.id) else { continue }
+            let heart = ClipHeart(item)
+            reactions[item.id] = heart
+            if popularFirst && !oldIds.contains(item.id) { ranking[item.id] = heart.count }
+        }
+        for path in table.indexPathsForVisibleRows ?? [] where displayRows.indices.contains(path.row) {
+            if case let .comment(item, _) = displayRows[path.row], let heart = reactions[item.id], !moderationNotice(item) {
+                (table.cellForRow(at: path) as? ClipCommentCell)?.showHeart(heart)
+            }
+        }
+        if removed.isEmpty && next.count == comments.count && edited.isEmpty {
+            if next.count >= count { more = false }
+            comments = next
+            return
+        }
+        let old = rowKeys()
+        let anchor = table.indexPathsForVisibleRows?.sorted().first.flatMap { path -> (String, CGFloat)? in
+            guard table.contentOffset.y > 4, old.indices.contains(path.row) else { return nil }
+            return (old[path.row], table.rectForRow(at: path).minY - table.contentOffset.y)
+        }
+        for id in removed {
+            if !deleted.contains(id) { dissolve(id) }
+            if replyTarget == id { cancelReply() }
+            reactions[id] = nil
+            ranking[id] = nil
+            expandedParents.remove(id)
+        }
+        if !edited.isEmpty || !removed.isEmpty { textCache.removeAll() }
+        comments = next
+        more = next.count < count
+        rebuildRows()
+        let updated = rowKeys()
+        var removals = [IndexPath]()
+        var insertions = [IndexPath]()
+        for change in updated.difference(from: old) {
+            switch change {
+            case let .remove(i, _, _): removals.append(IndexPath(row: i, section: 0))
+            case let .insert(i, _, _): insertions.append(IndexPath(row: i, section: 0))
+            }
+        }
+        if !edited.isEmpty || removals.count + insertions.count > 60 || table.numberOfRows(inSection: 0) != old.count {
+            table.reloadData()
+        } else if !removals.isEmpty || !insertions.isEmpty {
+            table.performBatchUpdates({
+                self.table.deleteRows(at: removals, with: .none)
+                self.table.insertRows(at: insertions, with: UIAccessibility.isReduceMotionEnabled ? .none : .fade)
+            })
+        }
+        if let (key, offset) = anchor, let index = updated.firstIndex(of: key) {
+            table.layoutIfNeeded()
+            let target = table.rectForRow(at: IndexPath(row: index, section: 0)).minY - offset
+            table.contentOffset.y = min(max(0, target), max(0, table.contentSize.height + table.contentInset.bottom - table.bounds.height))
+        }
+        resolveEmoji(next.filter { !filteredOut($0) })
+    }
+
     private func load(before: Int32) {
         guard let root else { return }
+        if liveBusy {
+            liveRequest.set(nil)
+            liveBusy = false
+            scheduleLive(2)
+        }
         if before == 0 { automaticPagesLeft = popularFirst ? 2 : 0 }
         loading = true
         retryPage = false
@@ -1045,7 +1304,17 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         }))
     }
 
+    private static let groupHelp = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(162726413))
+    private func moderationNotice(_ message: EngineMessage) -> Bool {
+        message.author?.id == Self.groupHelp && message.forwardInfo == nil
+    }
     private func filteredOut(_ message: EngineMessage) -> Bool {
+        // Match Telegram's authenticated sender and the subject of the warning.
+        // Never infer its recipient from a bare username or a number in the reason.
+        if message.author?.id == Self.groupHelp {
+            guard moderationNotice(message) else { return true }
+            return !PGModerationTarget.matches(message.text, account: context.account.peerId.id._internalGetInt64Value())
+        }
         if let author = message.author, filters.ignoredCommenters[String(author.id.toInt64())] != nil { return true }
         if !filters.showVoiceComments || !filters.showStickerComments {
             for case let file as TelegramMediaFile in message.media {
@@ -1640,7 +1909,8 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 stamp.setLocalizedDateFormatFromTemplate(seconds < 31536000 ? "dMMM" : "dMMMyy")
                 age = stamp.string(from: Date(timeIntervalSince1970: Double(message.timestamp)))
             }
-            let name = peer?.compactDisplayTitle ?? tr("Пользователь", "User")
+            let notice = moderationNotice(message)
+            let name = notice ? "PawlyGram" : (peer?.compactDisplayTitle ?? tr("Пользователь", "User"))
             let width = tableView.bounds.width > 0.0 ? tableView.bounds.width : view.bounds.width
             let textWidth = ClipCommentStyle.textWidth(totalWidth: width, depth: depth, showHeart: true)
             var content: ClipCommentTextContent?
@@ -1652,7 +1922,15 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 sticker = file
             }
             let heart = reactions[message.id] ?? ClipHeart(message)
-            cell.display(context: context, peer: peer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: true)
+            cell.display(context: context, peer: peer, name: name, depth: depth, russian: russian, textContent: content, stickerFile: sticker, heart: heart, actionable: !notice, moderation: notice)
+            if notice {
+                cell.ageLabel.text = "Group Help · " + age
+                cell.onProfile = { [weak self] in
+                    guard let self, let open = self.openModerationBot else { return }
+                    self.dismiss(animated: true) { open() }
+                }
+                return cell
+            }
             if let peer { showRelationship(peer, in: cell) }
             cell.ageLabel.text = age
             if let sticker, !sticker.isVoice {
@@ -1728,7 +2006,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                 self.dismiss(animated: true) { open(peer) }
             }
         }
-        guard more, !loading, !posting, !retryPage else { return }
+        guard more, !loading, !posting, !retryPage, !tableView.hasUncommittedUpdates else { return }
         if indexPath.row >= displayRows.count - 5, let last = comments.last {
             load(before: last.id.id)
         }
@@ -1759,6 +2037,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
         guard displayRows.indices.contains(indexPath.row), case let .comment(message, _) = displayRows[indexPath.row] else { return nil }
+        guard !moderationNotice(message) else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             var actions: [UIMenuElement] = [
@@ -1957,9 +2236,10 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
                     if list.contains(where: { $0.id == message.id }) {
                         self.show(self.tr("Удаление не подтверждено", "Deletion not confirmed"))
                     } else {
+                        let existed = self.comments.contains { $0.id == message.id }
                         self.comments.removeAll { $0.id == message.id }
                         self.reactions[message.id] = nil
-                        self.total = max(0, self.total - 1)
+                        if existed { self.total = max(0, self.total - 1) }
                         self.updateNavigation()
                         self.updatedCount?(self.total)
                     }

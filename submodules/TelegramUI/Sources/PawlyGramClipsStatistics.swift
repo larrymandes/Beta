@@ -95,6 +95,7 @@ struct PGStatistics {
 final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
     private let model: PGStatisticsModel
     private let ru: Bool
+    var browse: ((UInt16, String) -> Void)?
     var drawChart: ((UIView, [(String, Double, UIColor)]) -> Void)?
     private let chart = UIView()
     private let chartTitle = UILabel()
@@ -265,12 +266,14 @@ final class PGStatsScreen: UITableViewController, UISearchResultsUpdating {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard indexPath.section == 1 else { return }
         let detail = PGTopicScreen(model: model, topic: topics[indexPath.row], russian: ru)
+        detail.browse = browse
         navigationController?.pushViewController(detail, animated: true)
     }
 }
 
 private final class PGTopicScreen: UITableViewController {
     private let model: PGStatisticsModel
+    var browse: ((UInt16, String) -> Void)?
     private var topic: PGStatistics.Topic
     private let ru: Bool
     private let stepper = UIStepper()
@@ -299,7 +302,7 @@ private final class PGTopicScreen: UITableViewController {
     }
     override func numberOfSections(in tableView: UITableView) -> Int { 3 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        if section == 0 { return 3 }
+        if section == 0 { return 4 }
         return section == 1 ? 4 : topic.count.lines(ru).count
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -315,7 +318,13 @@ private final class PGTopicScreen: UITableViewController {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.selectionStyle = .none
         if indexPath.section == 0 {
-            if indexPath.row == 0 {
+            if indexPath.row == 3 {
+                cell.textLabel?.text = ru ? "Смотреть клипы по теме" : "Browse clips in this topic"
+                cell.textLabel?.textColor = .systemBlue
+                cell.imageView?.image = UIImage(systemName: "play.rectangle.fill")
+                cell.accessoryType = .disclosureIndicator
+                cell.selectionStyle = .default
+            } else if indexPath.row == 0 {
                 cell.textLabel?.text = manualTitle()
                 cell.accessoryView = stepper
             } else {
@@ -340,6 +349,18 @@ private final class PGTopicScreen: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         guard indexPath.section == 0 else { return }
         tableView.deselectRow(at: indexPath, animated: true)
+        if indexPath.row == 3 {
+            if topic.hidden {
+                let alert = UIAlertController(title: ru ? "Эта тема скрыта" : "Topic hidden",
+                    message: ru ? "Нажмите «Вернуть тему», чтобы смотреть клипы." : "Choose Unhide topic first.", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                present(alert, animated: true)
+            } else {
+                let open = browse, chosen = topic
+                dismiss(animated: true) { open?(chosen.id, chosen.name) }
+            }
+            return
+        }
         if indexPath.row == 1 { stepper.value = 0; change() }
         if indexPath.row == 2 {
             model.toggle(topic: topic.id)

@@ -3,18 +3,6 @@ import TelegramCore
 import SwiftSignalKit
 import AccountContext
 
-extension PGNotePreview {
-    // Only the original incoming reply in the owner's own editor chat can
-    // enter preview mode. No lookup, polling or automatic navigation.
-    static func privateCard(_ message: EngineMessage, account: EnginePeer.Id, link: URL) -> PGNotePreview? {
-        guard message.id.peerId.namespace == Namespaces.Peer.CloudUser,
-              message.id.peerId.id._internalGetInt64Value() == 9011045578,
-              message.author?.id == message.id.peerId, message.forwardInfo == nil,
-              message.id.namespace == Namespaces.Message.Cloud else { return nil }
-        return parse(message.text, account: account.id._internalGetInt64Value(), link: link)
-    }
-}
-
 struct PGReviewCard {
     let source: EngineMessage
     let number: Int

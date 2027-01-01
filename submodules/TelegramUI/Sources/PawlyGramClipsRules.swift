@@ -171,3 +171,14 @@ struct PGRepostSummary {
         return result
     }
 }
+
+enum PGModerationTarget {
+    static func matches(_ text: String, account: Int64) -> Bool {
+        guard account > 0, let line = text.split(whereSeparator: { $0.isNewline }).first,
+              let bracket = line.firstIndex(of: "["), line.distance(from: line.startIndex, to: bracket) <= 128 else { return false }
+        let suffix = line[bracket...]
+        guard let end = suffix.firstIndex(of: "]") else { return false }
+        let value = suffix[suffix.index(after: bracket)..<end].trimmingCharacters(in: CharacterSet(charactersIn: " \u{60}"))
+        return value == String(account)
+    }
+}

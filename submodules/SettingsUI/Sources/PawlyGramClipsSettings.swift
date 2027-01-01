@@ -43,6 +43,14 @@ public struct PawlyGramClipsSettings: Equatable {
     public var recommendations = true
     public var shuffle = false
     public var showLikes = true
+    public var glassComments = true
+    public var glassActions = true
+    public var glassTabs = true
+    public var liftVideo = false
+    public var showMusic = false
+    public var clipsTab = true
+    public var contactsTab = true
+    public var callsTab = false
     public var showComments = true
     public var showCounts = true
     public var preload = true
@@ -89,12 +97,21 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
+    case glassComments, glassActions, glassTabs, liftVideo, showMusic, clipsTab, contactsTab, callsTab
     case relationships, voiceComments, stickerComments, shareNotes, reactToShares, chatCovers
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
     case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
     var path: WritableKeyPath<PawlyGramClipsSettings, Bool> {
         switch self {
+        case .glassComments: return \.glassComments
+        case .glassActions: return \.glassActions
+        case .glassTabs: return \.glassTabs
+        case .liftVideo: return \.liftVideo
+        case .showMusic: return \.showMusic
+        case .clipsTab: return \.clipsTab
+        case .contactsTab: return \.contactsTab
+        case .callsTab: return \.callsTab
         case .relationships: return \.showRelationships
         case .voiceComments: return \.showVoiceComments
         case .stickerComments: return \.showStickerComments
@@ -193,6 +210,15 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "recommendations": return PresentationResourcesSettings.effects
         case "feed": return PresentationResourcesSettings.reactions
         case "playback": return PresentationResourcesSettings.videos
+        case "appearance": return tile("paintpalette.fill", .systemIndigo)
+        case "glassComments": return tile("bubble.left.and.bubble.right.fill", .systemBlue)
+        case "glassActions": return tile("heart.fill", .systemPink)
+        case "glassTabs": return tile("rectangle.topthird.inset.filled", .systemTeal)
+        case "liftVideo": return tile("arrow.up.to.line.compact", .systemIndigo)
+        case "showMusic": return tile("music.note", .systemPink)
+        case "contactsTab": return tile("person.crop.circle.fill", .systemBlue)
+        case "callsTab": return tile("phone.fill", .systemGreen)
+        case "clipsTab": return tile("play.rectangle.fill", .systemIndigo)
         case "hd": return tile("video.fill", .systemBlue)
         case "popular": return tile("flame.fill", .systemOrange)
         case "startup": return tile("bolt.fill", .systemOrange)
@@ -308,13 +334,14 @@ public extension PawlyGramClipsSettings {
 }
 
 private enum ClipsPage: String {
-    case main, recommendations, transfer, feed, discussion, playback, friends, sources, storage, period, limit
+    case main, appearance, recommendations, transfer, feed, discussion, playback, friends, sources, storage, period, limit
 
     func title(_ ru: Bool) -> String {
         switch self {
         case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
         case .transfer: return ru ? "Перенос интересов" : "Transfer interests"
         case .recommendations: return ru ? "Рекомендации" : "Recommendations"
+        case .appearance: return ru ? "Оформление и вкладки" : "Appearance and tabs"
         case .discussion: return ru ? "Комментарии" : "Comments"
         case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
         case .playback: return ru ? "Воспроизведение" : "Playback"
@@ -373,6 +400,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         let quality = settings.preferHD ? "HD" : (ru ? "Обычное" : "Standard")
         let mode = settings.fitVideo ? (ru ? "Вписать" : "Fit") : (ru ? "Весь экран" : "Fill")
         link(0, .playback, mode + " · " + quality)
+        link(0, .appearance)
         link(0, .feed)
         link(0, .discussion, settings.showComments ? "" : off)
         link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
@@ -428,6 +456,19 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(2, .footer(ru
             ? "Если обложка не загружается из Telegram, PawlyGram запросит её у TikTok. Это касается и двух ближайших ссылок над экраном. Сервис увидит ваш IP и ссылку на клип ещё до нажатия. Текст сообщения и данные собеседника не передаются. При выключенной настройке используются только Telegram и кэш."
             : "If Telegram is slow or a preview is missing, PawlyGram asks TikTok. This includes up to two nearby links above the screen. TikTok can see your IP and the clip link before you tap. The message text and chat details stay private. Turn this off to use only Telegram and cached previews."))
+    case .appearance:
+        row(0, .header(ru ? "Нижняя панель" : "Tab bar"))
+        toggle(0, .contactsTab, ru ? "Контакты" : "Contacts")
+        toggle(0, .callsTab, ru ? "Звонки" : "Calls")
+        toggle(0, .clipsTab, ru ? "Клипы" : "Clips")
+        row(0, .footer(ru ? "Чаты и настройки всегда рядом. Даже если скрыть «Клипы», ролики из чатов можно открыть." : "Chats and Settings always stay visible. You can still open clips from chats."))
+        row(1, .header(ru ? "Прозрачный фон" : "Translucent backgrounds"))
+        toggle(1, .glassTabs, ru ? "Вкладки «Для вас» и «Друзья»" : "Feed tabs")
+        toggle(1, .glassActions, ru ? "Панель реакций" : "Reaction controls")
+        toggle(1, .glassComments, ru ? "Комментарии" : "Comments")
+        row(1, .footer(ru ? "Выключите прозрачность для сплошного тёмного фона. Системное снижение прозрачности действует на все панели." : "Turn off for a solid dark background. Reduce Transparency in iOS applies to all panels."))
+        toggle(2, .liftVideo, ru ? "Видео над комментариями" : "Video above comments")
+        row(2, .footer(ru ? "Пока комментарии открыты частично, ролик целиком поместится над ними." : "Keep the whole clip visible above the partially open comments."))
     case .discussion:
         toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
         toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")
@@ -441,6 +482,7 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(2, .footer(ru ? "Чтобы скрыть автора, удерживайте его комментарий. Фильтры действуют только для вас в «Клипах» и не блокируют личные сообщения." : "Hold a comment to hide its author. These filters only apply to your Clips and do not block private messages."))
     case .playback:
         row(0, .header(ru ? "Звук и качество" : "Sound and quality"))
+        toggle(0, .showMusic, ru ? "Музыка в меню клипа" : "Sound in the clip menu")
         toggle(0, .mute, ru ? "Начинать без звука" : "Start muted")
         toggle(0, .hd, ru ? "Лучшее качество (HD)" : "Best quality (HD)")
         if settings.preferHD {
@@ -642,8 +684,9 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
         (.feed, ["лайки", "реакции", "обложки", "предпросмотр", "likes", "reactions", "previews", "covers"]),
+        (.appearance, ["оформление", "вкладки", "панель", "звонки", "контакты", "прозрачность", "видео над комментариями", "appearance", "tabs", "calls", "contacts", "glass", "translucent"]),
         (.discussion, ["комментарии", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
-        (.playback, ["звук", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
+        (.playback, ["звук", "музыка", "трек", "music", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "текст сообщения", "friends", "watched", "reply", "message text"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
         (.period, ["период", "дни", "days", "time range"]),

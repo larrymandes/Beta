@@ -531,7 +531,10 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         }
     }
 
-    func reset() {
+    private(set) var scope: PGRanker.Scope?
+
+    func reset(scope: PGRanker.Scope? = nil) {
+        self.scope = scope
         cancel()
         preparingSharedCatalog = false
         reasons.removeAll()
@@ -819,13 +822,26 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
 
     private func select(_ peer: EnginePeer.Id, _ done: @escaping ([PGTelegramWindow.Bound]) -> Void) {
         guard !exhausted else { done([]); return }
-        guard let model = ranker else { fallback = true; done([]); return }
-        let token = generation, history = self.history, recent = previous, blocked = reserved.union(savedLikes), language = self.language
+        guard let model = ranker else {
+            if scope == nil { fallback = true } else { catalogFailed = true; exhausted = true }
+            done([])
+            return
+        }
+        let scope = self.scope
+        let token = generation, history = self.history, recent = previous, language = self.language
+        let blocked = scope == nil ? reserved.union(savedLikes) : reserved
         let minDay = activeDirectory?.header.minimumDay(now: Date().timeIntervalSince1970) ?? 0
         worker.async { [weak self] in
             let now = Date().timeIntervalSince1970
-            let picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, minDay: minDay)
-            let ids = picks.map { $0.id }
+            let picks: [PGRanker.Pick]
+            let ids: [UInt64]
+            if let scope {
+                picks = []
+                ids = model.matching(scope, history: history, reserved: blocked, minDay: minDay)
+            } else {
+                picks = model.page(history: history, reserved: blocked, previous: recent, language: language, now: now, minDay: minDay)
+                ids = picks.map { $0.id }
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
                 self.monitor.log.add("Подборка · \(ids.count) кандидатов · пропущено ранее \(blocked.count) · просмотрено \(history.events.values.filter { $0.excludedAsSeen }.count)")
@@ -834,7 +850,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                         self.loadPart { [weak self] in self?.select(peer, done) }
                         return
                     }
-                    if self.activeDirectory == nil && self.order.isEmpty && self.misses > 0 { self.fallback = true }
+                    if scope == nil && self.activeDirectory == nil && self.order.isEmpty && self.misses > 0 { self.fallback = true }
                     else { self.exhausted = true }
                     done([])
                     return
@@ -844,7 +860,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                     self.cancel()
                     guard case let .ready(rows, missing) = result else {
                         self.monitor.log.add("Посты · ошибка запроса или тайм-аут")
-                        if self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
+                        if scope != nil || self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
                         else { self.fallback = true }
                         done([])
                         return
@@ -860,7 +876,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                     self.order.append(contentsOf: rows.map { $0.row.mid })
                     self.misses = rows.isEmpty ? self.misses + 1 : 0
                     if self.misses >= 3 {
-                        if self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
+                        if scope != nil || self.activeDirectory != nil { self.catalogFailed = true; self.exhausted = true }
                         else { self.fallback = true }
                     }
                     done(rows)

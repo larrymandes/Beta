@@ -6,7 +6,20 @@ This page covers the iOS public beta, [pawlygram.lol](https://pawlygram.lol/) an
 
 **Other people can read comments you post under a clip.** Recommendations are calculated on your device. Comments and reactions go through Telegram. The project also stores feedback in the bot’s working database.
 
+## How does Clips access work?
+
+Clips is optional. Telegram chats and calls work without accepting the Clips rules. The app does not preload the feed or request chat covers directly from TikTok before access is confirmed.
+
+Open [@pawlygrambot](https://t.me/pawlygrambot?start=rules) in a private chat to review the rules and privacy notice. Only pressing the acceptance button records your Telegram ID, acceptance time and rules version. The project uses this record to check access and count participants. The bot shows the owner aggregate totals and the number of current participants who accepted in the past seven days. The catalog does not list participants.
+
+The app looks for the receipt in the latest 12 messages of your private chat with this bot and checks the status through its button. It stores the receipt message ID and time of the last successful check locally per account and rules version. Checks are valid for up to 24 hours. If you delete the receipt, open /rules again.
+
+The bot keeps the record until you withdraw or the service closes. Send /withdraw and confirm to remove your record. A cached confirmation lasts until the next check. This leaves Telegram messages, published comments and separate backups intact.
+
 ## Who can see my comments and likes?
+
+Links, spam, harassment, threats and sharing other people’s private data are prohibited. Moderators may remove messages and restrict posting. Clips shows Group Help notices only to the account addressed in the notice. Telegram group members may still see the original messages. The PawlyGram name and badge on these notices are local. Group Help is credited below the notice. Tapping the name opens the project bot.
+
 
 A comment on a channel clip is a message in a Telegram discussion group. In a public discussion, anyone with access to the post can see the text, voice message or sticker, time, replies and the sender’s visible profile information. This includes replies within a thread. Other people may save a copy. Hiding a comment or its author in your settings only changes your own view.
 

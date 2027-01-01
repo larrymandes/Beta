@@ -90,10 +90,8 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
     static let clipRoots = NSMapTable<AnyObject, TelegramRootController>.weakToWeakObjects()
 
     func showTikTokPost(_ url: URL, message: EngineMessage? = nil, key: String? = nil) -> Bool {
-        guard let clipsController = self.clipsController, let tabs = self.rootTabController,
-              let index = tabs.controllers.firstIndex(where: { $0 === clipsController }) else { return false }
-        self.popToRoot(animated: false)
-        tabs.selectedIndex = index
+        guard let clipsController = self.clipsController else { return false }
+        self.selectClips(clipsController)
         clipsController.openPost(url, message: message, key: key)
         return true
     }
@@ -242,7 +240,9 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         contactsController.switchToChatsController = {  [weak self] in
             self?.openChatsController(activateSearch: false)
         }
-        controllers.append(contactsController)
+        let layout = PawlyGramClipsSettings(context: self.context)
+        if layout.contactsTab { controllers.append(contactsController) }
+        if layout.callsTab { controllers.append(callListController) }
         let clipsController = PawlyGramClipsController(context: self.context, language: self.presentationData.strings.primaryComponent.languageCode)
         PawlyGramSupportBadge.presentSupport = { [weak self] presenter, russian in
             guard let self else { return }
@@ -306,15 +306,22 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         clipsController.openChats = { [weak self] in
             self?.openChatsController(activateSearch: false)
         }
-        clipsController.returnToClips = { [weak self, weak tabBarController, weak clipsController] in
-            guard let self, let tabBarController, let clipsController,
-                  let index = tabBarController.controllers.firstIndex(where: { $0 === clipsController }) else { return }
-            self.popToRoot(animated: false)
-            tabBarController.selectedIndex = index
+        clipsController.openBotLink = { [weak self] url in
+            guard let self else { return }
+            self.context.sharedContext.openExternalUrl(context: self.context, urlContext: .generic,
+                url: url, forceExternal: false, presentationData: self.presentationData,
+                navigationController: self, dismissInput: {})
+        }
+        clipsController.updateTabs = { [weak self] in
+            self?.updateRootControllers(showCallsTab: false, showNewsTab: false)
+        }
+        clipsController.returnToClips = { [weak self, weak clipsController] in
+            guard let clipsController else { return }
+            self?.selectClips(clipsController)
         }
         Self.clipRoots.setObject(self, forKey: self.context.account)
         self.clipsController = clipsController
-        controllers.append(clipsController)
+        if layout.clipsTab { controllers.append(clipsController) }
         controllers.append(chatListController)
         
         var restoreSettignsController: (ViewController & SettingsController)?
@@ -358,18 +365,35 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
         self.pushViewController(tabBarController, animated: false)
     }
         
+    // A clip deep link can temporarily restore a hidden tab. Remove it again on tab change.
+    private func selectClips(_ clips: PawlyGramClipsController) {
+        guard let tabs = self.rootTabController as? TabBarControllerImpl else { return }
+        self.popToRoot(animated: false)
+        if let index = tabs.controllers.firstIndex(where: { $0 === clips }) {
+            tabs.selectedIndex = index
+        } else {
+            var list = tabs.controllers
+            let index = list.firstIndex(where: { $0 === self.chatListController }) ?? 0
+            list.insert(clips, at: index)
+            tabs.setControllers(list, selectedIndex: index)
+        }
+    }
+
     public func updateRootControllers(showCallsTab: Bool, showNewsTab: Bool) {
         guard let rootTabController = self.rootTabController as? TabBarControllerImpl else {
             return
         }
         var controllers: [ViewController] = []
-        controllers.append(self.contactsController!)
-        if let clipsController = self.clipsController {
-            controllers.append(clipsController)
+        let layout = PawlyGramClipsSettings(context: self.context)
+        if layout.contactsTab, let contacts = self.contactsController { controllers.append(contacts) }
+        if layout.callsTab, let calls = self.callListController { controllers.append(calls) }
+        if let clips = self.clipsController, layout.clipsTab || (rootTabController.currentController === clips && self.viewControllers.last === rootTabController) {
+            controllers.append(clips)
         }
         controllers.append(self.chatListController!)
         controllers.append(self.accountSettingsController!)
 
+        if rootTabController.controllers.elementsEqual(controllers, by: { $0 === $1 }) { return }
         // A removed selected tab would otherwise fall back to index 0 (Contacts): select Chats instead.
         var selectedIndex: Int?
         if let currentController = rootTabController.currentController, !controllers.contains(where: { $0 === currentController }) {

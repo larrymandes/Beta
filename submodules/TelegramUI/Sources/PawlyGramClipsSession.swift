@@ -217,10 +217,91 @@ final class PawlyGramClipsFeed {
     private let previewSession = PGClipPreview.makeSession()
     private var knownRevision: UInt64?
     var disabledReason: String? { recommendations.monitor.reason }
-    var permitted: Bool { recommendations.monitor.allowed && !waitingForControl }
+    var permitted: Bool { hasAccess && recommendations.monitor.allowed && !waitingForControl }
+    private var accessKey: String {
+        PawlyGramClipsSettings.storage(context) + ".consent.v1." + String(context.account.peerId.id._internalGetInt64Value())
+    }
+    var hasAccess: Bool {
+        let age = Date().timeIntervalSince1970 - UserDefaults.standard.double(forKey: accessKey)
+        return age >= 0 && age < 86400
+    }
+    private let accessProbe = MetaDisposable()
+    private var accessExpiry: DispatchWorkItem?
+    private(set) var checkingAccess = false
+    private func setExpiry() {
+        accessExpiry?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, !self.hasAccess else { return }
+            self.configureChatCovers(false)
+            self.controlChanged()
+        }
+        accessExpiry = task
+        let ttl = UserDefaults.standard.double(forKey: accessKey) + 86400 - Date().timeIntervalSince1970
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, ttl + 1), execute: task)
+    }
+
+    // Only the private bot can confirm consent. There is deliberately no path
+    // from the client to the "agree" callback, including on first launch.
+    func checkAccess(_ completion: @escaping (Bool) -> Void) {
+        guard !checkingAccess else { return }
+        if hasAccess { completion(true); return }
+        checkingAccess = true
+        let bot = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(9011045578))
+        let engine = context.engine
+        let id = UserDefaults.standard.integer(forKey: accessKey + ".message")
+        let receipt: Signal<Int32?, NoError>
+        if id > 0, let stored = Int32(exactly: id) {
+            receipt = .single(stored)
+        } else {
+            receipt = engine.data.get(TelegramEngine.EngineData.Item.Messages.ChatListIndex(id: bot))
+            |> take(1)
+            |> mapToSignal { index -> Signal<Int32?, NoError> in
+                guard index != nil else { return .single(nil) }
+                return engine.messages.clipHistory(peer: bot)
+                |> take(1)
+                |> map { messages -> Int32? in
+                    messages.first(where: { message in
+                        message.id.peerId == bot && message.id.namespace == Namespaces.Message.Cloud &&
+                        message.author?.id == bot && message.forwardInfo == nil &&
+                        message.text.hasPrefix("Доступ к клипам открыт · v1\n")
+                    })?.id.id
+                }
+            }
+        }
+        let query = receipt |> mapToSignal { mid -> Signal<Int32?, NoError> in
+            guard let mid else { return .single(nil) }
+            let message = EngineMessage.Id(peerId: bot, namespace: Namespaces.Message.Cloud, id: mid)
+            return engine.messages.requestMessageActionCallback(messageId: message, isGame: false, password: nil,
+                data: EngineMemoryBuffer(data: Data("fb:access:1".utf8)))
+            |> map { answer -> Int32? in
+                switch answer {
+                case let .toast(text), let .alert(text):
+                    return text == "Доступ к клипам открыт · v1" ? mid : nil
+                default: return nil
+                }
+            }
+            |> `catch` { _ -> Signal<Int32?, NoError> in .single(nil) }
+        }
+        accessProbe.set((query |> take(1) |> deliverOnMainQueue
+            |> timeout(12, queue: .mainQueue(), alternate: .single(nil))).start(next: { [weak self] mid in
+            guard let self else { return }
+            self.checkingAccess = false
+            guard let mid else {
+                UserDefaults.standard.removeObject(forKey: self.accessKey + ".message")
+                completion(false)
+                return
+            }
+            UserDefaults.standard.set(Int(mid), forKey: self.accessKey + ".message")
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: self.accessKey)
+            self.setExpiry()
+            self.configureChatCovers(PawlyGramClipsSettings(context: self.context).chatCovers)
+            completion(true)
+        }))
+    }
     var stopped: (() -> Void)?
 
     func checkControl(force: Bool = false) {
+        guard hasAccess else { return }
         recommendations.monitor.check(force: force)
     }
 
@@ -313,13 +394,14 @@ final class PawlyGramClipsFeed {
     private var order = PawlyGramClipOrder()
     let recommendations: PGRecommendations
     private(set) var personalize = true
-    private var ranked: Bool { personalize && !shuffle && !friends && !likedOnly }
+    var scope: PGRanker.Scope? { recommendations.scope }
+    private var ranked: Bool { scope != nil || (personalize && !shuffle && !friends && !likedOnly) }
     var finishedCatalog: Bool {
-        if shuffle && !friends && !likedOnly { return exhausted && !failed }
+        if scope == nil && shuffle && !friends && !likedOnly { return exhausted && !failed }
         return ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed
     }
     var canReplay: Bool {
-        permitted && finishedCatalog && !loading &&
+        scope == nil && permitted && finishedCatalog && !loading &&
             recommendations.history.events.contains(where: { entry in
                 let event = entry.value
                 return event.excludedAsSeen && event.mark >= 0 && !event.liked && !self.recommendations.savedLikes.contains(entry.key)
@@ -393,6 +475,7 @@ final class PawlyGramClipsFeed {
     }
 
     func warmStartup(_ preferences: PawlyGramClipsSettings) {
+        guard hasAccess else { return }
         videoCache.configure(megabytes: preferences.videoCacheMB)
         // The small verified directory also carries the public supporter list.
         checkControl()
@@ -439,6 +522,24 @@ final class PawlyGramClipsFeed {
     private var pageBudget = 4
     private var hd = true
     private var rejected = [String: Set<URL>]()
+    private var audioSelections = [String: URL]()
+
+    func useAudioStream(_ clip: PawlyGramClip, url: URL) {
+        guard permitted, clip.audioAlternatives.contains(url), rejected[clip.id]?.contains(url) != true,
+              items.contains(where: { $0.id == clip.id && $0.media == clip.media }) else { return }
+        if audioSelections.count >= 40 { audioSelections.removeAll() }
+        audioSelections[clip.id] = url
+        pump()
+    }
+
+    private func playbackQuality(_ item: PawlyGramClip) -> PawlyGramClip {
+        let denied = rejected[item.id] ?? []
+        var clip = item.quality(hd, excluding: denied)
+        if let source = audioSelections[clip.id], !denied.contains(source), clip.audioAlternatives.contains(source) {
+            clip.media = source
+        }
+        return clip
+    }
     private var refreshed = Set<String>()
     private(set) var friends = false
     private var libraryKey: String { PawlyGramClipsSettings.storage(context) }
@@ -574,7 +675,7 @@ final class PawlyGramClipsFeed {
         }
         func makeClip(_ row: PGChatWindow.Row) -> PawlyGramClip? {
             guard var clip = resolved[row.url]?.1 else { return nil }
-            clip = clip.quality(hd, excluding: rejected[clip.id] ?? [])
+            clip = playbackQuality(clip)
             clip.source = row.url
             clip.friendKey = row.key
             clip.channelId = cachedPost(clip, link: row.url)
@@ -712,12 +813,13 @@ final class PawlyGramClipsFeed {
         }
         aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
         recommendations.monitor.changed = { [weak self] in self?.controlChanged() }
+        if hasAccess { setExpiry() }
         configureChatCovers(PawlyGramClipsSettings(context: context).chatCovers)
     }
 
     func configureChatCovers(_ enabled: Bool) {
         let account = context.account.peerId.toInt64()
-        if enabled {
+        if enabled && hasAccess {
             PawlyGramClipCovers.requests[account] = { [weak self] key, completion in
                 guard let self else { completion(nil); return {} }
                 return self.requestPreview(key, completion: completion)
@@ -790,6 +892,8 @@ final class PawlyGramClipsFeed {
     }
 
     deinit {
+        accessProbe.dispose()
+        accessExpiry?.cancel()
         page.dispose()
         latest.dispose()
         lookup?.dispose()
@@ -837,10 +941,11 @@ final class PawlyGramClipsFeed {
         limit = max(0, index - beforeCount) + lookAhead
     }
 
-    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false) {
+    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, scope: PGRanker.Scope? = nil) {
+        guard hasAccess else { return }
         warmingStartup = false
         self.friends = friends
-        recommendations.reset()
+        recommendations.reset(scope: scope)
         if !liked && !friends { recommendations.reloadNeeded = false }
         friendRows.removeAll()
         friendMessages.removeAll()
@@ -923,6 +1028,7 @@ final class PawlyGramClipsFeed {
 
     private func readPage() {
         if ranked && !reading { recommendations.useLatestForNextPage() }
+        if scope != nil && recommendations.fallback { failed = true; return }
         let useIndex = ranked && !recommendations.fallback
         guard !reading, useIndex ? !recommendations.exhausted : !exhausted else { return }
         reading = true
@@ -1128,6 +1234,7 @@ final class PawlyGramClipsFeed {
     // Only ranked suggestions can pass a slow URL. Never reorder cards the
     // user already sees or change the chronology of a chat or likes.
     private var orderedIds: [Int32] {
+        if scope != nil { return recommendations.order }
         let usual = order.ids(shuffle: shuffle, likedOnly: likedOnly)
         guard ranked else { return usual }
         if !recommendations.fallback {
@@ -1143,6 +1250,7 @@ final class PawlyGramClipsFeed {
     }
 
     private func pump() {
+        guard hasAccess else { return }
         wantsFeed = true
         if !permitted {
             checkControl()
@@ -1191,7 +1299,7 @@ final class PawlyGramClipsFeed {
             if friends || queue.count >= limit + 1 { break }
             guard !withdrawn.contains(id), let post = posts[id] else { continue }
             if !likedOnly, removed?.contains(id) == true { continue }
-            if !likedOnly && !onScreen.contains(id) && (ranked || shuffle) {
+            if scope == nil && !likedOnly && !onScreen.contains(id) && (ranked || shuffle) {
                 if post.liked { continue }
                 if let key = post.linkedId ?? resolved[post.url]?.1.id ?? aliases[post.url.absoluteString],
                    let tid = UInt64(key) {
@@ -1205,6 +1313,10 @@ final class PawlyGramClipsFeed {
                 guard displayedLikes.contains(id) else { continue }
                 if let key = post.linkedId ?? resolved[post.url]?.1.id ?? aliases[post.url.absoluteString],
                    !seenIds.insert(key).inserted { continue }
+            }
+            if let scope, let clip = resolved[post.url]?.1 {
+                guard let tid = UInt64(clip.id), recommendations.row(tid)?.mid == id else { continue }
+                if case let .sound(key) = scope.match, let actual = clip.musicId, UInt64(actual) != key { continue }
             }
             if !skipped.contains(post.url) {
                 if match == id || standalone == post.url { continue }
@@ -1221,12 +1333,12 @@ final class PawlyGramClipsFeed {
             else if !likedOnly || pageBudget > 0 { readPage() }
         }
         var result: [PawlyGramClip] = []
-        let canPassSlow = ranked && !recommendations.fallback && standalone == nil
+        let canPassSlow = scope == nil && ranked && !recommendations.fallback && standalone == nil
         var blocked = false
         for (id, url, friend) in queue.prefix(limit) {
             if var clip = resolved[url]?.1 {
                 if !blocked {
-                    clip = clip.quality(hd, excluding: rejected[clip.id] ?? [])
+                    clip = playbackQuality(clip)
                     clip.friendKey = friend
                     clip.channelId = id
                     if friend != nil && id == nil {

@@ -6,7 +6,7 @@ src=submodules/TelegramUI/Sources
 work=$(mktemp -d "${TMPDIR:-/tmp}/pawly-check.XXXXXXXX")
 trap 'rm -f "$work/main.swift"; rmdir "$work"' EXIT
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift" "$src/PawlyGramClipsNoteCard.swift"
+    "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPreview.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
 badge=submodules/Display/Source/PawlyGramSupportBadge.swift
@@ -18,7 +18,7 @@ test -s "$art/PawlyGramSupporterFrames.png"
 test -s "$art/PawlyGramSupportHero.png"
 test -s "$art/PawlyGramSupportHeroFrames.png"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    "$badge" "$src/PawlyGramClipsHidden.swift"
+    "$badge" "$src/PawlyGramClipsHidden.swift" "$src/PawlyGramClipsStatus.swift"
 xcrun swiftc -frontend -parse \
     "$src/PawlyGramSupportSheet.swift" \
     submodules/ChatListUI/Sources/Node/ChatListItem.swift \
@@ -54,16 +54,6 @@ sed -n '/^public enum ClipReactionStatus: String {/,/^}/p' \
 sed -n '/^struct ClipHeart {/,/^}/p' "$src/PawlyGramClipsSession.swift" >> "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 do {
-    let clipLink = URL(string: "https://www.tiktok.com/@demo/video/7300000000000000099")!
-    let sample = "PawlyGram · личный пример №7 · 12345\n\(clipLink.absoluteString)\nЗаголовок\nПример\nhttps://t.me/pawlygram"
-    precondition(PGNotePreview.parse(sample, account: 12345, link: clipLink)?.number == 7)
-    precondition(PGNotePreview.parse(sample, account: 67890, link: clipLink) == nil)
-    precondition(PGNotePreview.parse(sample + "\n", account: 12345, link: clipLink) == nil)
-    precondition(PGNotePreview.parse(sample, account: 12345, link: clipLink.appendingPathComponent("wrong")) == nil)
-    for blocked in ["http://example.org", "https://test.org@x.org/a", "https://a.org:777", "https://a.org/%0a", "https://127.0.0.1", "tg://open"] {
-        let changed = sample.replacingOccurrences(of: "https://t.me/pawlygram", with: blocked)
-        precondition(PGNotePreview.parse(changed, account: 12345, link: clipLink) == nil)
-    }
     precondition(PawlyGramCoverQueue.earlier(count: 0, oldest: 0).isEmpty)
     precondition(PawlyGramCoverQueue.earlier(count: 90, oldest: 92).isEmpty)
     precondition(PawlyGramCoverQueue.earlier(count: 90, oldest: 2) == [1, 0])
@@ -163,6 +153,17 @@ do {
     precondition(pgInitial.showRelationships && pgInitial.showVoiceComments && pgInitial.showStickerComments)
     precondition(pgInitial.reactToShares && pgInitial.showShareNotes)
     precondition(pgInitial.chatCovers)
+    precondition(pgInitial.glassTabs && pgInitial.glassActions && pgInitial.glassComments)
+    precondition(pgInitial.clipsTab && pgInitial.contactsTab && !pgInitial.callsTab)
+    precondition(!pgInitial.showMusic && !pgInitial.liftVideo)
+    pgChanged.glassComments = false
+    pgChanged.glassTabs = false
+    pgChanged.glassActions = false
+    pgChanged.showMusic = true
+    pgChanged.liftVideo = true
+    pgChanged.callsTab = true
+    pgChanged.clipsTab = false
+    pgChanged.contactsTab = false
     pgChanged.chatCovers = false
     pgChanged.reactToShares = false
     pgChanged.showShareNotes = false
@@ -361,6 +362,28 @@ let soundCatalog = PGSnapshot(revision: pgSnapshot.revision, source: pgSnapshot.
     fileDigest: pgSnapshot.fileDigest, latestDay: pgSnapshot.latestDay)
 let soundsRanker = PGRanker(soundCatalog)
 do {
+    let scope = PGRanker.Scope(match: .sound(1), title: "Test")
+    let matches = soundsRanker.matching(scope, history: PGHistory(), reserved: [], minDay: 0)
+    precondition(matches.count == 8)
+    precondition(matches.allSatisfy { soundRows[soundCatalog.byTikTokId[$0]!].sound == 1 })
+    precondition(soundsRanker.matching(scope, history: PGHistory(), reserved: Set(matches), minDay: 0).isEmpty)
+    var state = PGHistory()
+    state.record(matches[0], at: 100) { $0.liked = true; $0.seen = true }
+    precondition(soundsRanker.matching(scope, history: state, reserved: [], minDay: 0).contains(matches[0]))
+    state.hiddenAuthors = [1]
+    precondition(soundsRanker.matching(scope, history: state, reserved: [], minDay: 0).isEmpty)
+    let byTopic = PGRanker.Scope(match: .topic(2), title: "Topic")
+    let topic = soundsRanker.matching(byTopic, history: PGHistory(), reserved: [], minDay: 0)
+    precondition(!topic.isEmpty && topic.count <= 10)
+    precondition(topic.allSatisfy { soundRows[soundCatalog.byTikTokId[$0]!].tags.contains(2) || soundsRanker.weights($0)?[2] != nil })
+    precondition(soundsRanker.matching(byTopic, history: PGHistory(), reserved: [], minDay: 65536).isEmpty)
+    precondition(PGModerationTarget.matches("@name [123456] отправил(а) ссылку.\nДо 01.01.2027", account: 123456))
+    precondition(PGModerationTarget.matches("@name [\u{60}123456\u{60}] link", account: 123456))
+    precondition(!PGModerationTarget.matches("@name [123456] ссылка [23456]", account: 23456))
+    precondition(!PGModerationTarget.matches("@name отправил ссылку\n[123456]", account: 123456))
+    precondition(!PGModerationTarget.matches("@test [1234567]", account: 123456))
+}
+do {
     var listening = PGHistory()
     listening.record(soundRows[0].tiktokId, at: 100) { $0.liked = true }
     listening.record(soundRows[1].tiktokId, at: 100) { $0.mark = -1 }
@@ -454,6 +477,11 @@ precondition(pgSD.media.lastPathComponent == "576.mp4" && pgBackup.media.host ==
 precondition(pgSD.quality(true).media.lastPathComponent == "1080.mp4")
 precondition(pgSD.quality(false, excluding: [pgSD.media, pgBackup.media]).media.lastPathComponent == "1080.mp4")
 let pgOnly = #"{"id":"7300000000000000002","author":{"uniqueId":"sample"},"video":{"PlayAddr":{"URLList":["https://v16-webapp-prime.tiktok.com/one.mp4"]}}}"#
+let pgSoundMeta = pgOnly.replacingOccurrences(of: #""video":{"#, with: #""music":{"id":"888","title":"Test","authorName":"Demo","coverThumb":"https://v1.tiktokcdn.com/cover.jpg"},"video":{"#)
+let pgWithMusic = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgSoundMeta)}").first!
+precondition(pgWithMusic.musicId == "888" && pgWithMusic.musicArtist == "Demo" && pgWithMusic.musicTitle == "Test")
+precondition(pgWithMusic.musicCover?.lastPathComponent == "cover.jpg" && pgWithMusic.audioAlternatives.isEmpty)
+precondition(!pgSD.audioAlternatives.contains(pgSD.media) && pgSD.audioAlternatives.first?.lastPathComponent == "1080.mp4")
 let pgOne = parseFixture("webapp.video-detail", "{\"itemStruct\":\(pgOnly)}").first!
 precondition(pgOne.quality(false).quality(true).media == pgOne.media)
 let pgNoPrimary = hevcFormats.replacingOccurrences(of: #""playAddr":"https://v16-webapp-prime.tiktok.com/576.mp4","#, with: "")

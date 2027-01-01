@@ -211,51 +211,6 @@ struct PGTopicEntry: Codable {
     let custom: Bool
 }
 
-struct PGNotePreview: Equatable {
-    static func parse(_ message: String, account: Int64, link: URL) -> PGNotePreview? {
-        let lines = message.components(separatedBy: "\n")
-        let prefix = "PawlyGram · личный пример №"
-        guard lines.count == 5, lines[0].hasPrefix(prefix), lines[1] == link.absoluteString else { return nil }
-        let header = String(lines[0].dropFirst(prefix.count)).components(separatedBy: " · ")
-        guard header.count == 2, let number = Int64(header[0]), header[1] == String(account) else { return nil }
-        let item = PGNotePreview(number: number, title: lines[2], text: lines[3], url: lines[4])
-        return item.valid ? item : nil
-    }
-
-    let number: Int64
-    let title: String
-    let text: String
-    let url: String
-
-    var destination: URL? {
-        guard url.utf8.count <= 512,
-              url.range(of: #"^https://[a-zA-Z0-9._~:/?#@!$&'()*+,;=%-]+\z"#, options: .regularExpression) != nil,
-              url.range(of: #"%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|7f|5c)"#, options: [.regularExpression, .caseInsensitive]) == nil,
-              let domain = url.dropFirst(8).split(omittingEmptySubsequences: false, whereSeparator: { "/?#".contains($0) }).first,
-              domain.utf8.count <= 253,
-              String(domain).range(of: #"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}\z"#, options: .regularExpression) != nil,
-              !domain.lowercased().split(separator: ".").contains(where: { $0.hasPrefix("xn--") }),
-              ![".local", ".internal", ".localhost", ".onion", ".lan"].contains(where: { domain.lowercased().hasSuffix($0) }),
-              let link = URL(string: url), link.host?.lowercased() == domain.lowercased(),
-              link.port == nil, link.user == nil, link.password == nil else { return nil }
-        return link
-    }
-
-    var valid: Bool {
-        for (value, limit) in [(title, 32), (text, 96)] {
-            if value.utf16.count > limit || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                value.unicodeScalars.contains(where: {
-                    switch $0.properties.generalCategory {
-                    case .control, .surrogate, .lineSeparator, .paragraphSeparator: return true
-                    case .format: return $0.value != 0x200d
-                    default: return false
-                    }
-                }) { return false }
-        }
-        return number > 0 && destination != nil
-    }
-}
-
 struct PGDirectory: Decodable {
     let subjects: [PGTopicEntry]?
     let sponsors: [Int64]?
@@ -606,6 +561,30 @@ final class PGRanker {
             long[tag, default: 0] += min(12, max(-12, adjustment))
         }
         return (long, recent, authors, sounds)
+    }
+
+    struct Scope {
+        enum Match { case topic(UInt16), sound(UInt64) }
+        let match: Match
+        let title: String
+    }
+
+    // Intentional browsing includes seen/liked clips, while respecting exclusions.
+    func matching(_ scope: Scope, history: PGHistory, reserved: Set<UInt64>, minDay: Int) -> [UInt64] {
+        var ids: [UInt64] = []
+        for (index, row) in snapshot.rows.enumerated() {
+            if Int(row.day) < minDay || reserved.contains(row.tiktokId) { continue }
+            switch scope.match {
+            case let .topic(key):
+                guard row.tags.contains(key) || features[index][key] != nil else { continue }
+            case let .sound(key):
+                guard key != 0 && row.sound == key else { continue }
+            }
+            if hidden(row.tiktokId, history: history) { continue }
+            ids.append(row.tiktokId)
+            if ids.count == 10 { break }
+        }
+        return ids
     }
 
     struct Pick {
