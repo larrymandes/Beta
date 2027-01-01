@@ -11,7 +11,9 @@
   <a href="README.md">Русский</a>
 </p>
 
-**PawlyGram** is an independent [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS) client with a **Clips** tab. Open a TikTok link, swipe through other clips from the same chat and tap the sender’s name to reply to the original message.
+**PawlyGram** is an independent [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS) client with a **Clips** tab. It uses the [Telegram API](https://core.telegram.org/api) and is part of the Telegram ecosystem.
+
+Open a TikTok link, swipe through other clips from the same chat and tap the sender’s name to reply to the original message.
 
 https://github.com/user-attachments/assets/ac42f597-3f08-474a-ac10-b0ae58797220
 

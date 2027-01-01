@@ -147,7 +147,7 @@ typedef enum {
     TGSuggestedLocalization *_alternativeLocalizationInfo;
     
     SVariable *_alternativeLocalization;
-    NSDictionary<NSString *, NSString *> *_englishStrings;
+    NSDictionary<NSString *, NSString *> *_tourStrings;
     
     UIView *_wrapperView;
     UIView *_startButton;
@@ -192,24 +192,37 @@ typedef enum {
             @"Tour.StartButton"
         ];
         
-        NSMutableDictionary *englishStrings = [[NSMutableDictionary alloc] init];
+        NSMutableDictionary *tourStrings = [[NSMutableDictionary alloc] init];
         NSBundle *bundle = [NSBundle bundleWithPath:[[NSBundle mainBundle] pathForResource:@"en" ofType:@"lproj"]];
         for (NSString *key in stringKeys) {
             if (bundle != nil) {
                 NSString *value = [bundle localizedStringForKey:key value:key table:nil];
                 if (value != nil) {
-                    englishStrings[key] = value;
+                    tourStrings[key] = value;
                 } else {
-                    englishStrings[key] = key;
+                    tourStrings[key] = key;
                 }
             } else {
-                englishStrings[key] = key;
+                tourStrings[key] = key;
             }
         }
-        _englishStrings = englishStrings;
+        if ([[[NSLocale.preferredLanguages firstObject] lowercaseString] hasPrefix:@"ru"]) {
+            tourStrings[@"Tour.Text1"] = @"Неофициальный клиент\nв экосистеме Telegram.\nИспользует **Telegram API**.";
+            tourStrings[@"Tour.Title2"] = @"Чаты";
+            tourStrings[@"Tour.Text2"] = @"Ваши **чаты Telegram** и каналы\nуже здесь. Просто войдите.";
+            tourStrings[@"Tour.Title3"] = @"Общение";
+            tourStrings[@"Tour.Text3"] = @"Делитесь **фото и видео**\nс друзьями и в группах.";
+            tourStrings[@"Tour.Title4"] = @"Приватность";
+            tourStrings[@"Tour.Text4"] = @"Выберите, кто может **звонить**\nи видеть ваш номер.";
+            tourStrings[@"Tour.Title5"] = @"Облачные чаты";
+            tourStrings[@"Tour.Text5"] = @"Начните чат **на телефоне**\nи продолжите на компьютере.";
+            tourStrings[@"Tour.Title6"] = @"Клипы";
+            tourStrings[@"Tour.Text6"] = @"Смотрите ролики **TikTok**\nиз ваших чатов в одной ленте.";
+        }
+        _tourStrings = tourStrings;
         
-        _headlines = @[ _englishStrings[@"Tour.Title1"], _englishStrings[@"Tour.Title2"],  _englishStrings[@"Tour.Title6"], _englishStrings[@"Tour.Title3"], _englishStrings[@"Tour.Title4"], _englishStrings[@"Tour.Title5"]];
-        _descriptions = @[_englishStrings[@"Tour.Text1"], _englishStrings[@"Tour.Text2"],  _englishStrings[@"Tour.Text6"], _englishStrings[@"Tour.Text3"], _englishStrings[@"Tour.Text4"], _englishStrings[@"Tour.Text5"]];
+        _headlines = @[ _tourStrings[@"Tour.Title1"], _tourStrings[@"Tour.Title2"],  _tourStrings[@"Tour.Title6"], _tourStrings[@"Tour.Title3"], _tourStrings[@"Tour.Title4"], _tourStrings[@"Tour.Title5"]];
+        _descriptions = @[_tourStrings[@"Tour.Text1"], _tourStrings[@"Tour.Text2"],  _tourStrings[@"Tour.Text6"], _tourStrings[@"Tour.Text3"], _tourStrings[@"Tour.Text4"], _tourStrings[@"Tour.Text5"]];
         
         __weak RMIntroViewController *weakSelf = self;
         _didEnterBackgroundObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(__unused NSNotification *notification)
@@ -261,7 +274,7 @@ typedef enum {
 
 - (void)startTimer
 {
-#if TARGET_OS_MACCATALYST
+#if RMINTRO_STATIC_MARK
     // Catalyst: the intro logo is static (no GL animation), so there is no render loop to drive.
     return;
 #endif
@@ -324,10 +337,8 @@ typedef enum {
 
 - (void)loadGL
 {
-#if TARGET_OS_MACCATALYST
-    // Catalyst: OpenGL ES / GLKit do not exist on Mac Catalyst. Instead of the animated GL intro, show the static
-    // fallback: the sphere and paper-plane textures of the animation as plain image views, laid out exactly where the
-    // GLKView would be, so the rest of the intro (pages, page control, start button, snapshots) works unchanged.
+#if RMINTRO_STATIC_MARK
+    // Keep the same mark and frame on platforms without the intro renderer.
     if (!_isOpenGLLoaded)
     {
         bool isIpad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
@@ -345,28 +356,16 @@ typedef enum {
         _glkView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
         _glkView.userInteractionEnabled = false;
 
-        UIImageView *sphereView = [[UIImageView alloc] initWithFrame:_glkView.bounds];
-        sphereView.image = [UIImage imageNamed:@"telegram_sphere.png"];
-        sphereView.contentMode = UIViewContentModeScaleAspectFit;
-        sphereView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [_glkView addSubview:sphereView];
-
-        CGFloat planeWidth = floor(size * 0.41);
-        CGFloat planeHeight = floor(planeWidth * 74.0 / 82.0);
-        UIImageView *planeView = [[UIImageView alloc] initWithFrame:CGRectMake(floor((size - planeWidth) / 2.0), floor((size - planeHeight) / 2.0), planeWidth, planeHeight)];
-        planeView.image = [UIImage imageNamed:@"telegram_plane1.png"];
-        planeView.contentMode = UIViewContentModeScaleAspectFit;
-        planeView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
-        [_glkView addSubview:planeView];
+        UIImageView *mark = [[UIImageView alloc] initWithFrame:_glkView.bounds];
+        mark.image = [UIImage imageNamed:@"PawlyWelcome.png"];
+        mark.contentMode = UIViewContentModeScaleAspectFit;
+        mark.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [_glkView addSubview:mark];
 
         [self.view addSubview:_glkView];
         _isOpenGLLoaded = true;
     }
 #else
-#if TARGET_OS_SIMULATOR && defined(__aarch64__)
-    return;
-#endif
-    
     if (/*[[UIApplication sharedApplication] applicationState] != UIApplicationStateBackground*/true && !_isOpenGLLoaded)
     {
         _context = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
@@ -408,7 +407,7 @@ typedef enum {
 
     [self stopTimer];
     
-#if !TARGET_OS_MACCATALYST // Catalyst: no EAGLContext; _glkView is a plain UIView
+#if !RMINTRO_STATIC_MARK // Catalyst: no EAGLContext; _glkView is a plain UIView
     if ([EAGLContext currentContext] == _glkView.context)
         [EAGLContext setCurrentContext:nil];
 
@@ -492,7 +491,7 @@ typedef enum {
 }
 
 - (UIView *)createAnimationSnapshot {
-#if TARGET_OS_MACCATALYST
+#if RMINTRO_STATIC_MARK
     // Catalyst: no GLKView snapshot; snapshot the static logo view instead.
     UIView *snapshotView = [_glkView snapshotViewAfterScreenUpdates:false];
     snapshotView.frame = _glkView.frame;
@@ -704,7 +703,7 @@ typedef enum {
 
 - (void)updateAndRender
 {
-#if TARGET_OS_MACCATALYST
+#if RMINTRO_STATIC_MARK
     // Catalyst: the logo is static; nothing to render.
 #else
     [_glkView display];
@@ -723,7 +722,7 @@ typedef enum {
 
 - (void)setupGL
 {
-#if TARGET_OS_MACCATALYST
+#if RMINTRO_STATIC_MARK
     // Catalyst: OpenGL ES is unavailable on Mac Catalyst; the GL intro renderer is compiled out (see loadGL).
 #else
     [EAGLContext setCurrentContext:_glkView.context];
@@ -740,7 +739,7 @@ typedef enum {
     }
     set_intro_background_color(red, green, blue);
     
-    set_telegram_textures(setup_texture(@"telegram_sphere.png", color), setup_texture(@"telegram_plane1.png", color));
+    set_pawly_texture(setup_texture(@"PawlyWelcome.png", color));
     
     set_ic_textures(setup_texture(@"ic_bubble_dot.png", color), setup_texture(@"ic_bubble.png", color), setup_texture(@"ic_cam_lens.png", color), setup_texture(@"ic_cam.png", color), setup_texture(@"ic_pencil.png", color), setup_texture(@"ic_pin.png", color), setup_texture(@"ic_smile_eye.png", color), setup_texture(@"ic_smile.png", color), setup_texture(@"ic_videocam.png", color));
     
@@ -759,7 +758,7 @@ typedef enum {
 
 #pragma mark - GLKView delegate methods
 
-#if !TARGET_OS_MACCATALYST // Catalyst: no GLKView / GLKViewDelegate on Mac Catalyst
+#if !RMINTRO_STATIC_MARK // Catalyst: no GLKView / GLKViewDelegate on Mac Catalyst
 - (void)glkView:(GLKView *)__unused view drawInRect:(CGRect)__unused rect
 {
     double time = CFAbsoluteTimeGetCurrent();
@@ -784,7 +783,7 @@ NSInteger _current_page_end;
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView
 {
-#if !TARGET_OS_MACCATALYST // Catalyst: no GL animation to drive with the scroll offset
+#if !RMINTRO_STATIC_MARK // Catalyst: no GL animation to drive with the scroll offset
     CGFloat offset = (scrollView.contentOffset.x - _currentPage * scrollView.frame.size.width) / self.view.frame.size.width;
     
     set_scroll_offset((float)offset);

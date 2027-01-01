@@ -34,7 +34,11 @@ extension ApplicationShortcutItem {
             case .account:
                 icon = UIApplicationShortcutIcon(templateImageName: "Shortcuts/Account")
             case .appIcon:
-                icon = UIApplicationShortcutIcon(templateImageName: "Shortcuts/AppIcon")
+                if #available(iOS 13.0, *) {
+                    icon = UIApplicationShortcutIcon(systemImageName: "pawprint.fill")
+                } else {
+                    icon = UIApplicationShortcutIcon(type: .favorite)
+                }
         }
         return UIApplicationShortcutItem(type: self.type.rawValue, localizedTitle: self.title, localizedSubtitle: self.subtitle, icon: icon, userInfo: nil)
     }

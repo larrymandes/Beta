@@ -270,7 +270,11 @@ filegroup(
     name = "AppResources",
     srcs = glob([
         "Telegram-iOS/Resources/**/*",
-    ], exclude = ["Telegram-iOS/Resources/**/.*"]),
+    ], exclude = [
+        "Telegram-iOS/Resources/**/.*",
+        "Telegram-iOS/Resources/intro/telegram_plane1@2x.png",
+        "Telegram-iOS/Resources/intro/telegram_sphere@2x.png",
+    ]),
 )
 
 filegroup(
@@ -304,7 +308,10 @@ filegroup(
     name = "Icons",
     srcs = glob([
         "Telegram-iOS/Icons.xcassets/**/*",
-    ], exclude = ["Telegram-iOS/Icons.xcassets/**/.*"]),
+    ], exclude = [
+        "Telegram-iOS/Icons.xcassets/**/.*",
+        "Telegram-iOS/Icons.xcassets/Shortcuts/AppIcon.imageset/**",
+    ]),
 )
 
 filegroup(
@@ -329,18 +336,10 @@ filegroup(
 )
 
 alternate_icon_folders = [
-    "BlackIcon",
-    "BlackClassicIcon",
-    "BlackFilledIcon",
-    "BlueIcon",
-    "BlueClassicIcon",
-    "BlueFilledIcon",
-    "WhiteFilledIcon",
-    "New1",
-    "New2",
-    "Premium",
-    "PremiumBlack",
-    "PremiumTurbo",
+    "PawlyLilac",
+    "PawlyMint",
+    "PawlyCoral",
+    "PawlyAmber",
 ]
 
 composer_icon_folders = ["Telegram"]

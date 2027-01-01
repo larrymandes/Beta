@@ -259,15 +259,11 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
             let insets: UIEdgeInsets
             let separatorHeight = UIScreenPixel
             
-            let nodeSize = CGSize(width: 74.0, height: 102.0)
-            let sideInset: CGFloat = 8.0
+            let sideInset: CGFloat = 6.0
             let availableWidth = params.width - sideInset * 2.0 - params.leftInset - params.rightInset
-            let columnCount: Int
-            if UIDevice.current.userInterfaceIdiom == .pad && availableWidth >= nodeSize.width * 5.0 + 4.0 * 8.0 {
-                columnCount = 5
-            } else {
-                columnCount = 4
-            }
+            let columnCount = availableWidth >= 345.0 ? 5 : 3
+            let nodeWidth = min(74.0, floorToScreenPixels(availableWidth / CGFloat(columnCount)))
+            let nodeSize = CGSize(width: nodeWidth, height: 102.0)
             let height: CGFloat = nodeSize.height * ceil(CGFloat(item.icons.count) / CGFloat(columnCount)) + 12.0
             
             contentSize = CGSize(width: params.width, height: height)
@@ -356,21 +352,16 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
                     
                     strongSelf.containerNode.frame = CGRect(origin: CGPoint(x: params.leftInset, y: 2.0), size: CGSize(width: layoutSize.width - params.leftInset - params.rightInset, height: layoutSize.height))
                     
-                    let spacing: CGFloat = floorToScreenPixels((availableWidth - nodeSize.width * CGFloat(columnCount)) / CGFloat(columnCount - 1))
-                    let verticalSpacing: CGFloat = 0.0
-                    
-                    var x: CGFloat = sideInset
-                    var y: CGFloat = 0.0
-                    
-                    var i = 0
-                    for icon in item.icons {
-                        if i > 0 && i % columnCount == 0 {
-                            x = sideInset
-                            y += nodeSize.height + verticalSpacing
-                        }
-                        let nodeFrame = CGRect(x: x, y: y, width: nodeSize.width, height: nodeSize.height)
-                        x += nodeSize.width + spacing
-                        
+                    let spacing = min(24.0, max(0.0, floorToScreenPixels((availableWidth - nodeSize.width * CGFloat(columnCount)) / CGFloat(columnCount - 1))))
+                    let isRussian = item.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru")
+                    for (i, icon) in item.icons.enumerated() {
+                        let column = i % columnCount
+                        let rowItems = min(columnCount, item.icons.count - i + column)
+                        let rowWidth = CGFloat(rowItems) * nodeSize.width + CGFloat(rowItems - 1) * spacing
+                        let rowInset = sideInset + floorToScreenPixels((availableWidth - rowWidth) / 2.0)
+                        let x = rowInset + CGFloat(column) * (nodeSize.width + spacing)
+                        let nodeFrame = CGRect(x: x, y: CGFloat(i / columnCount) * nodeSize.height, width: nodeSize.width, height: nodeSize.height)
+
                         let imageNode: ThemeSettingsAppIconNode
                         if strongSelf.nodes.count > i {
                             imageNode = strongSelf.nodes[i]
@@ -384,47 +375,28 @@ class ThemeSettingsAppIconItemNode: ListViewItemNode, ItemListItemNode {
                         if let image = UIImage(named: icon.imageName, in: getAppBundle(), compatibleWith: nil) {
                             let selected = icon.name == item.currentIconName
 
-                            var name = "Icon"
-                            var bordered = true
+                            let name: String
                             switch icon.name {
-                                case "BlueIcon":
-                                    name = item.strings.Appearance_AppIconDefault
-                                case "BlackIcon":
-                                    name = item.strings.Appearance_AppIconDefaultX
-                                case "BlueClassicIcon":
-                                    name = item.strings.Appearance_AppIconClassic
-                                case "BlackClassicIcon":
-                                    name = item.strings.Appearance_AppIconClassicX
-                                case "BlueFilledIcon":
-                                    name = item.strings.Appearance_AppIconFilled
-                                    bordered = false
-                                case "BlackFilledIcon":
-                                    name = item.strings.Appearance_AppIconFilledX
-                                    bordered = false
-                                case "WhiteFilled":
-                                    name = "⍺ White"
-                                case "New1":
-                                    name = item.strings.Appearance_AppIconNew1
-                                case "New2":
-                                    name = item.strings.Appearance_AppIconNew2
-                                case "Premium":
-                                    name = item.strings.Appearance_AppIconPremium
-                                case "PremiumBlack":
-                                    name = item.strings.Appearance_AppIconBlack
-                                case "PremiumTurbo":
-                                    name = item.strings.Appearance_AppIconTurbo
-                                default:
-                                    name = icon.name
+                            case "BlueIcon":
+                                name = isRussian ? "Океан" : "Ocean"
+                            case "PawlyLilac":
+                                name = isRussian ? "Сирень" : "Lilac"
+                            case "PawlyMint":
+                                name = isRussian ? "Мята" : "Mint"
+                            case "PawlyCoral":
+                                name = isRussian ? "Коралл" : "Coral"
+                            case "PawlyAmber":
+                                name = isRussian ? "Янтарь" : "Amber"
+                            default:
+                                name = icon.name
                             }
-                        
-                            imageNode.setup(theme: item.theme, icon: image, title: NSAttributedString(string: name, font: selected ? selectedTextFont : textFont, textColor: selected  ? item.theme.list.itemAccentColor : item.theme.list.itemPrimaryTextColor, paragraphAlignment: .center), locked: !item.isPremium && icon.isPremium, color: item.theme.list.itemPrimaryTextColor, bordered: bordered, selected: selected, action: {
+
+                            imageNode.setup(theme: item.theme, icon: image, title: NSAttributedString(string: name, font: selected ? selectedTextFont : textFont, textColor: selected  ? item.theme.list.itemAccentColor : item.theme.list.itemPrimaryTextColor, paragraphAlignment: .center), locked: !item.isPremium && icon.isPremium, color: item.theme.list.itemPrimaryTextColor, bordered: false, selected: selected, action: {
                                 item.updated(icon)
                             })
                         }
                         
                         imageNode.frame = nodeFrame
-                        
-                        i += 1
                     }
                 }
             })

@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
-      - name: Test release packaging with synthetic inputs
+      - name: Check app icons and test release packaging with synthetic inputs
         run: python3 -B build-system/Make/tests/test_pawlygram_ipa.py
 
       - name: Fetch public dependencies
@@ -159,6 +159,11 @@ jobs:
           set -euo pipefail
           src=submodules/TelegramUI/Sources
           python3 build-system/Make/PostboxImportCheck.py
+          plutil -lint Telegram/Telegram-iOS/en.lproj/Localizable.strings
+          xcrun swiftc -frontend -parse "$src/AppDelegate.swift" "$src/ApplicationShortcutItem.swift" \
+            submodules/SettingsUI/Sources/Themes/{ThemeSettingsAppIconItem,ThemeSettingsController}.swift \
+            submodules/AuthorizationUI/Sources/AuthorizationSequenceSplashController.swift \
+            submodules/PremiumUI/Sources/PremiumIntroScreen.swift
           bash build-system/Make/CheckPawlyGramClips.sh
           xcrun swiftc -frontend -parse "$src/OpenUrl.swift" "submodules/AttachmentTextInputPanelNode/Sources/AttachmentTextInputPanelNode.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift" "submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift" "submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift" "submodules/TelegramUI/Components/Chat/ChatMessageWebpageBubbleContentNode/Sources/ChatMessageWebpageBubbleContentNode.swift" "$src"/PawlyGramClip*.swift "$src/TelegramRootController.swift" "submodules/Display/Source/PawlyGramClipCovers.swift" "submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift"
           xcrun swiftc -frontend -parse submodules/MediaPlayer/Sources/MediaPlayer.swift \
@@ -676,6 +681,8 @@ jobs:
           digest="$(cut -d ' ' -f1 PawlyGram.ipa.sha256)"
           cat > notes.md <<EOF
           **PawlyGram для iOS** · публичная бета · iOS 15+ · arm64
+
+          PawlyGram — неофициальный клиент Telegram. Он использует [Telegram API](https://core.telegram.org/api) и входит в экосистему Telegram.
 
           В бета-версии возможны ошибки. [Сообщите о проблеме или предложите улучшение](https://t.me/pawlygrambot?start=feedback). Если что-то пошло не так, укажите сборку **$NUMBER**, версию iOS и шаги для повтора.
 

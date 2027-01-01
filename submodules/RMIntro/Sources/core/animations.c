@@ -61,7 +61,7 @@ static TexturedShape powerful_mask, powerful_infinity, powerful_infinity_white;
 
 static Shape private_bg;
 
-static TexturedShape telegram_sphere, telegram_plane;
+static TexturedShape pawly_mark;
 
 static Shape cloud_bg;
 
@@ -87,7 +87,7 @@ static int test_texture[6];
 static TexturedShape ic_bubble_dot, ic_bubble, ic_cam_lens, ic_cam, ic_pencil, ic_pin, ic_smile_eye, ic_smile, ic_videocam;
 static int ic_bubble_dot_texture, ic_bubble_texture, ic_cam_lens_texture, ic_cam_texture, ic_pencil_texture, ic_pin_texture, ic_smile_eye_texture, ic_smile_texture, ic_videocam_texture;
 
-static int telegram_sphere_texture, telegram_plane_texture;
+static int pawly_mark_texture;
 
 static int fast_spiral_texture, fast_body_texture, fast_arrow_texture, fast_arrow_shadow_texture;
 
@@ -213,10 +213,9 @@ void set_ic_textures(int a_ic_bubble_dot, int a_ic_bubble, int a_ic_cam_lens, in
     ic_videocam_texture = a_ic_videocam;
 }
 
-void set_telegram_textures(int a_telegram_sphere, int a_telegram_plane)
+void set_pawly_texture(int texture)
 {
-    telegram_sphere_texture = a_telegram_sphere;
-    telegram_plane_texture = a_telegram_plane;
+    pawly_mark_texture = texture;
 }
 
 void set_fast_textures(int a_fast_body, int a_fast_spiral, int a_fast_arrow, int a_fast_arrow_shadow)
@@ -429,9 +428,7 @@ void on_surface_created() {
 
 
     // Telegram
-    telegram_sphere = create_textured_rectangle(CSizeMake(148, 148), telegram_sphere_texture);
-    telegram_plane = create_textured_rectangle(CSizeMake(82, 74), telegram_plane_texture);
-    telegram_plane.params.anchor=xyzMake(6, -5, 0);
+    pawly_mark = create_textured_rectangle(CSizeMake(200, 200), pawly_mark_texture);
 
 
 
@@ -1517,59 +1514,16 @@ void on_draw_frame() {
     glClearColor(backgroundColor[0], backgroundColor[1], backgroundColor[2], 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    /*
-    rglNormalDraw();
-    telegram_sphere.params.alpha = 1;
-    //telegram_sphere.params.position.y = -offset_y;
-    draw_textured_shape(&telegram_sphere, main_matrix, NORMAL);
-
-    draw_stars();
-    */
-    //return;
-
-
-    // LAYER0 - PREPARATION ///// ///// ///// ///// ///// ///// ///// /////
+    // LAYER0 - PREPARATION
     if (current_page == 0)
     {
         rglNormalDraw();
-
-        telegram_sphere.params.alpha = 1;
-
-        scale = 1;
-
-        float alpha = 1;
-        if (direct == 0) {
-            alpha = t(0, 1, 0, duration_const, Linear);
-
-            scale = 1;
-
+        if (direct == 0 && time < duration_const) {
             fast_body.params.alpha = 1;
-            fast_body.params.scale = xyzMake(scale, scale, 1);
+            fast_body.params.scale = xyzMake(1, 1, 1);
             draw_textured_shape(&fast_body, main_matrix, NORMAL);
         }
-
-        telegram_sphere.params.alpha = alpha;
-        telegram_sphere.params.scale = xyzMake(scale, scale, 1);
-
-        telegram_plane.params.alpha=1;
-
-        float tt = MINf(0, -M_PI*125./180. + time * M_PI * 2 * 1.5);
-
-        float dx = sin(tt)*75;
-        float dy = -sin(tt)*60;
-
-        telegram_plane.params.position = xyzMake(dx, dy, 0);
-
-        float scale = (cos(tt)+1)*.5;
-
-        telegram_plane.params.scale = xyzMake(cos(tt)*scale, scale, 1);
-
-        if (tt < D2R(125)) {
-            glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        }
     }
-
-
     else if (current_page == 1)
     {
         rglNormalDraw();
@@ -2007,60 +1961,14 @@ void on_draw_frame() {
 
 
     // LAYER4 - DETAILS ///// ///// ///// ///// ///// ///// ///// /////
-    if (current_page == 0)
+    if (current_page == 0 || (current_page == 1 && direct == 1))
     {
         rglNormalDraw();
-
-        if (direct == 0) {
-
-            telegram_sphere.params.alpha = t(0, 1, 0, duration_const*.8, Linear);
-
-            scale = 1.005;
-
-            telegram_sphere.params.scale = xyzMake(scale, scale, 1);
-            draw_textured_shape(&telegram_sphere, main_matrix, NORMAL);
-
-            float tt = MINf(0, -M_PI*125./180. + time * M_PI * 2 * 1.5);
-
-            float dx = sin(tt)*75;
-            float dy = -sin(tt)*60;
-
-            telegram_plane.params.position = xyzMake(dx, dy, 0);
-
-            float scale = (cos(tt)+1)*.5;
-
-            telegram_plane.params.scale = xyzMake(cos(tt)*scale, scale, 1);
-
-            if (tt < D2R(125)) {
-                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-                draw_textured_shape(&telegram_plane, main_matrix, NORMAL_ONE);
-            }
-        }
-    }
-    else if (current_page==1)
-    {
-        rglNormalDraw();
-
-        if (direct == 1) {
-
-            telegram_sphere.params.alpha = t(1, 0, 0, duration_const, Linear);
-            draw_textured_shape(&telegram_sphere, main_matrix, NORMAL);
-
-            float tt = time * M_PI*2*1.5;
-
-            float dx = sin(tt)*75;
-            float dy = -sin(tt)*60;
-
-            telegram_plane.params.position = xyzMake(dx, dy, 0);// CGPointMake(planeCenter.x + dx, planeCenter.y + dy);
-
-            float scale = (cos(tt)+1)*.5;
-
-            telegram_plane.params.scale = xyzMake(cos(tt)*scale, scale, 1);
-
-            if (tt < D2R(125)) {
-                glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-                draw_textured_shape(&telegram_plane, main_matrix, NORMAL_ONE);
-            }
+        pawly_mark.params.alpha = current_page == 0
+            ? t(0, 1, 0, duration_const * .8, Linear)
+            : t(1, 0, 0, duration_const, Linear);
+        if (pawly_mark.params.alpha > 0) {
+            draw_textured_shape(&pawly_mark, main_matrix, NORMAL);
         }
     }
     else if (current_page == 2)

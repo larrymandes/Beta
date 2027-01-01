@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,50 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "build-system/Make"))
 import PawlyGramIPA as ipa
+
+
+class BrandingTests(unittest.TestCase):
+    resources = ROOT / "Telegram/Telegram-iOS"
+
+    def check_png(self, path, size, color_type=2):
+        data = path.read_bytes()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", path)
+        self.assertEqual(struct.unpack_from(">IIBB", data, 16), (size, size, 8, color_type), path)
+
+    def test_icon_picker_and_ios_agree(self):
+        manifest = (ROOT / "Telegram/BUILD").read_text(encoding="utf-8")
+        names = re.search(r"alternate_icon_folders = \[([^\]]*)\]", manifest).group(1)
+        alternates = re.findall(r'"([^"]+)"', names)
+        self.assertEqual(alternates, ["PawlyLilac", "PawlyMint", "PawlyCoral", "PawlyAmber"])
+        delegate = (ROOT / "submodules/TelegramUI/Sources/AppDelegate.swift").read_text(encoding="utf-8")
+        picker = delegate.split("getAvailableAlternateIcons: {", 1)[1].split("getAlternateIconName:", 1)[0]
+        self.assertEqual(re.findall(r'PresentationAppIcon\(name: "([^"]+)", imageName: "([^"]+)"', picker),
+                         [(name, name) for name in ["BlueIcon", *alternates]])
+        self.assertIn('imageName: "BlueIcon", isDefault: true', picker)
+        self.assertNotIn("isPremium: true", picker)
+        for suffix, size in (("@2x", 120), ("@3x", 180)):
+            self.check_png(self.resources / f"Resources/Pawly/BlueIcon{suffix}.png", size)
+        sizes = {"@2x": 120, "@3x": 180, "Ipad": 76, "Ipad@2x": 152, "LargeIpad@2x": 167}
+        for purpose, points in (("Notification", 20), ("Small", 29), ("Spotlight", 40)):
+            for scale, suffix in enumerate(("", "@2x", "@3x"), 1):
+                sizes[purpose + suffix] = points * scale
+        for name in alternates:
+            for suffix, size in sizes.items():
+                self.check_png(self.resources / f"{name}.alticon/{name}{suffix}.png", size)
+
+    def test_welcome_and_primary_use_pawlygram(self):
+        composer = json.loads((self.resources / "Telegram.icon/icon.json").read_text(encoding="utf-8"))
+        self.assertEqual([layer["image-name"] for group in composer["groups"] for layer in group["layers"]],
+                         ["Pawly.png"])
+        self.assertTrue((self.resources / "Telegram.icon/Assets/Pawly.png").is_file())
+        self.check_png(self.resources / "Resources/intro/PawlyWelcome.png", 720, color_type=6)
+        tour = (self.resources / "en.lproj/Localizable.strings").read_text(encoding="utf-8")
+        self.assertIn('"Tour.Title1" = "PawlyGram";', tour)
+        self.assertRegex(tour, r'"Tour\.Text1" = ".*Telegram API.*";')
+        intro = (ROOT / "submodules/RMIntro/Sources/platform/ios/RMIntroViewController.m").read_text(encoding="utf-8")
+        self.assertIn('set_pawly_texture(setup_texture(@"PawlyWelcome.png", color))', intro)
+        self.assertIn('imageNamed:@"PawlyWelcome.png"', intro)
+        self.assertNotIn("telegram_plane", intro)
 
 
 class ReleaseTests(unittest.TestCase):

@@ -10,7 +10,13 @@
 
 #define GLES_SILENCE_DEPRECATION
 
-#if !TARGET_OS_MACCATALYST // Catalyst: GLKit/OpenGL ES are unavailable on Mac Catalyst; the intro shows a static logo instead of the GL animation
+#if TARGET_OS_MACCATALYST || (TARGET_OS_SIMULATOR && defined(__aarch64__))
+#define RMINTRO_STATIC_MARK 1
+#else
+#define RMINTRO_STATIC_MARK 0
+#endif
+
+#if !RMINTRO_STATIC_MARK
 #import <GLKit/GLKit.h>
 #endif
 
@@ -41,7 +47,7 @@
 
 @end
 
-#if TARGET_OS_MACCATALYST
+#if RMINTRO_STATIC_MARK
 // Catalyst: no GLKView/GLKViewDelegate on Mac Catalyst; _glkView is a plain UIView that holds the static logo.
 @interface RMIntroViewController : UIViewController<UIScrollViewDelegate>
 {

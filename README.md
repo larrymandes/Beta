@@ -11,7 +11,9 @@
   <a href="README.en.md">English</a>
 </p>
 
-**PawlyGram** — неофициальный клиент [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS) с отдельной вкладкой **Клипы**. Откройте TikTok из переписки, посмотрите другие ролики из того же чата и нажмите на имя отправителя, чтобы ответить на исходное сообщение.
+**PawlyGram** — неофициальный клиент [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS) с отдельной вкладкой **Клипы**. Приложение использует [Telegram API](https://core.telegram.org/api) и входит в экосистему Telegram.
+
+Откройте TikTok из переписки, посмотрите другие ролики из того же чата и нажмите на имя отправителя, чтобы ответить на исходное сообщение.
 
 https://github.com/user-attachments/assets/ac42f597-3f08-474a-ac10-b0ae58797220
 

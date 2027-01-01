@@ -402,23 +402,23 @@
 "Date.ChatDateHeaderYear" = "%1$@ %2$@, %3$@";
 
 // Tour
-"Tour.Title1" = "Telegram";
-"Tour.Text1" = "The world's **fastest** messaging app.\nIt is **free** and **secure**.";
+"Tour.Title1" = "PawlyGram";
+"Tour.Text1" = "An unofficial client in the\nTelegram ecosystem, built\nwith the **Telegram API**.";
 
-"Tour.Title2" = "Fast";
-"Tour.Text2" = "**Telegram** delivers messages\nfaster than any other application.";
+"Tour.Title2" = "Chats";
+"Tour.Text2" = "Open your **Telegram chats**\nand pick up where you left off.";
 
-"Tour.Title3" = "Powerful";
-"Tour.Text3" = "**Telegram** has no limits on\nthe size of your media and chats.";
+"Tour.Title3" = "Share";
+"Tour.Text3" = "Send **photos, videos and files**\nto friends and groups.";
 
-"Tour.Title4" = "Secure";
-"Tour.Text4" = "**Telegram** keeps your messages\nsafe from hacker attacks.";
+"Tour.Title4" = "Privacy";
+"Tour.Text4" = "Choose who can **call you**\nand see your phone number.";
 
-"Tour.Title5" = "Cloud-Based";
-"Tour.Text5" = "**Telegram** lets you access your\nmessages from multiple devices.";
+"Tour.Title5" = "Cloud chats";
+"Tour.Text5" = "Continue conversations across\nyour **phone and computer**.";
 
-"Tour.Title6" = "Free";
-"Tour.Text6" = "**Telegram** provides free unlimited\ncloud storage for chats and media.";
+"Tour.Title6" = "Clips";
+"Tour.Text6" = "Watch **TikTok** clips from your\nchats in a single feed.";
 
 "Tour.StartButton" = "Start Messaging";
 
