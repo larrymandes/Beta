@@ -13,6 +13,8 @@ import SettingsUI
 import TextFormat
 import TextNodeWithEntities
 import EmojiTextAttachmentView
+import EmojiStatusComponent
+import ComponentFlow
 import ChatPresentationInterfaceState
 
 private enum ClipCommentBody {
@@ -112,7 +114,7 @@ private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
     private let authorButton = UIButton(type: .custom)
     private let supporter = PawlyGramSupportBadge(frame: .zero)
-    private var profileStatus: EmojiTextAttachmentView?
+    private var profileStatus: ComponentHostView<Empty>?
     private let relation = UILabel()
     var relationPeer: EnginePeer.Id?
     var explainBadge: ((String) -> Void)?
@@ -143,6 +145,83 @@ private final class ClipCommentCell: UITableViewCell {
     var onReply: (() -> Void)?
     var onLike: (() -> Void)?
 
+    var sponsorPeer: EnginePeer.Id? {
+        return supporter.isHidden ? nil : relationPeer
+    }
+
+    private func renderStatus(context: AccountContext, peer: EnginePeer) {
+        let symbol: EmojiStatusComponent.Content
+        var particles: UIColor?
+        let blue = UIColor(red: 0.35, green: 0.72, blue: 1.0, alpha: 1)
+        if let status = peer.emojiStatus, status.expirationDate.map({ TimeInterval($0) > Date().timeIntervalSince1970 }) ?? true {
+            symbol = .animation(content: .customEmoji(fileId: status.fileId), size: CGSize(width: 28, height: 28),
+                                placeholderColor: UIColor(white: 1.0, alpha: 0.1), themeColor: blue, loopMode: .count(2))
+            if let color = status.color, !UIAccessibility.isReduceMotionEnabled {
+                particles = UIColor(rgb: UInt32(bitPattern: color))
+            }
+        } else if peer.isPremium {
+            symbol = .premium(color: blue)
+        } else {
+            return
+        }
+        let statusView = ComponentHostView<Empty>()
+        statusView.isUserInteractionEnabled = false
+        let component = EmojiStatusComponent(
+            context: context, animationCache: context.animationCache, animationRenderer: context.animationRenderer,
+            content: symbol, particleColor: particles,
+            isVisibleForAnimations: context.sharedContext.energyUsageSettings.loopEmoji && !UIAccessibility.isReduceMotionEnabled,
+            action: nil
+        )
+        _ = statusView.update(transition: .immediate, component: AnyComponent(component), environment: {},
+                              containerSize: CGSize(width: 18, height: 18))
+        contentView.addSubview(statusView)
+        profileStatus = statusView
+    }
+
+    private var storyLabel = ""
+    private var storyList: PeerExpiringStoryListContext?
+    private let storyUpdates = MetaDisposable()
+    var openStories: (() -> Void)?
+
+    deinit { storyUpdates.dispose() }
+
+    func stopStories() {
+        storyUpdates.set(nil)
+        storyList = nil
+        openStories = nil
+        if avatar.storyStats != nil { setRing(nil) }
+    }
+
+    private func setRing(_ stats: AvatarNode.StoryStats?) {
+        avatar.view.isAccessibilityElement = stats != nil
+        avatar.view.accessibilityTraits = .button
+        avatar.view.accessibilityLabel = stats == nil ? nil : storyLabel
+        avatar.setStoryStats(storyStats: stats, presentationParams: AvatarNode.StoryPresentationParams(
+            colors: AvatarNode.Colors(theme: defaultDarkColorPresentationTheme),
+            lineWidth: depth == 0 ? 1.8 : 1.5, inactiveLineWidth: 1.0
+        ), transition: .immediate)
+    }
+
+    func observeStories(_ list: PeerExpiringStoryListContext, peer: EnginePeer.Id, open: @escaping () -> Void) {
+        guard sponsorPeer == peer else { return }
+        openStories = open
+        storyList = list
+        storyUpdates.set((list.state |> deliverOnMainQueue).start(next: { [weak self, weak list] state in
+            guard let self, let list, self.storyList === list, self.sponsorPeer == peer else { return }
+            self.setRing(state.items.isEmpty ? nil : AvatarNode.StoryStats(
+                totalCount: state.items.count, unseenCount: state.unseenCount,
+                hasUnseenCloseFriendsItems: state.hasUnseenCloseFriends, hasLiveItems: state.hasLiveItems))
+        }))
+    }
+
+    @objc private func avatarTapped() {
+        if sponsorPeer != nil, let openStories, let stats = avatar.storyStats, stats.totalCount > 0 {
+            openStories()
+        } else {
+            profileTapped()
+        }
+    }
+
     @objc private func profileTapped() {
         onProfile?()
     }
@@ -167,7 +246,7 @@ private final class ClipCommentCell: UITableViewCell {
         contentView.addSubview(ageLabel)
 
         avatar.view.isUserInteractionEnabled = true
-        avatar.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(profileTapped)))
+        avatar.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(avatarTapped)))
         contentView.addSubview(avatar.view)
 
         authorButton.contentHorizontalAlignment = .left
@@ -212,6 +291,7 @@ private final class ClipCommentCell: UITableViewCell {
     }
 
     private func clearContent() {
+        stopStories()
         layer.removeAnimation(forKey: "clipDeletion")
         heartButton.imageView?.layer.removeAnimation(forKey: "reaction")
         ageLabel.text = nil
@@ -273,15 +353,10 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.frame = CGRect(x: ClipCommentStyle.avatarX(depth: depth), y: ClipCommentStyle.topInset, width: avatarSize, height: avatarSize)
         avatar.setPeer(context: context, theme: theme, peer: peer, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
         avatar.view.isUserInteractionEnabled = peer != nil
+        storyLabel = (russian ? "Истории, " : "Stories, ") + name
 
-        if supporter.configure(peer?.id, russian: russian, style: .comment), let status = peer?.emojiStatus {
-            let emoji = ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: status.fileId, file: nil)
-            let icon = EmojiTextAttachmentView(context: context, userLocation: .other, emoji: emoji, file: nil,
-                cache: context.animationCache, renderer: context.animationRenderer,
-                placeholderColor: UIColor(white: 1.0, alpha: 0.1), pointSize: CGSize(width: 18, height: 18))
-            icon.isUserInteractionEnabled = false
-            contentView.addSubview(icon)
-            profileStatus = icon
+        if supporter.configure(peer?.id, russian: russian, style: .comment), let peer {
+            renderStatus(context: context, peer: peer)
         }
         explainBadge = nil
         relationPeer = peer?.id
@@ -417,6 +492,14 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return label
     }()
     var openProfile: ((EnginePeer) -> Void)?
+    var openStories: ((EnginePeer.Id) -> Void)?
+    // Only visible supporter rows retain a list. Repeated comments from one
+    // person share Telegram's visibility-filtered list and read state.
+    private final class StorySource {
+        weak var list: PeerExpiringStoryListContext?
+        init(_ value: PeerExpiringStoryListContext) { list = value }
+    }
+    private var storySources: [EnginePeer.Id: StorySource] = [:]
     private let postId: EngineMessage.Id
     private let russian: Bool
     private let table = UITableView(frame: .zero, style: .plain)
@@ -630,15 +713,27 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         return russian ? ru : en
     }
 
+    static let canvas = UIColor(white: 0.108, alpha: 1)
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
-        view.backgroundColor = .secondarySystemBackground
+        // The small sheet inherits the window's material on recent iOS. Keep
+        // foreground and backdrop in the same fixed palette at every detent.
+        view.overrideUserInterfaceStyle = .dark
+        view.isOpaque = true
+        view.backgroundColor = Self.canvas
+        let backdrop = UIView(frame: view.bounds)
+        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        backdrop.backgroundColor = Self.canvas
+        backdrop.isUserInteractionEnabled = false
+        view.insertSubview(backdrop, at: 0)
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
         NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        table.backgroundColor = .clear
+        table.backgroundColor = Self.canvas
         table.separatorStyle = .none
         table.dataSource = self
         table.delegate = self
@@ -1615,7 +1710,24 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         })
     }
 
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        (cell as? ClipCommentCell)?.stopStories()
+    }
+
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        if let comment = cell as? ClipCommentCell, let peer = comment.sponsorPeer,
+           peer.namespace == Namespaces.Peer.CloudUser {
+            storySources = storySources.filter { $0.value.list != nil }
+            let source = storySources[peer]?.list ?? PeerExpiringStoryListContext(account: context.account, peerId: peer)
+            storySources[peer] = StorySource(source)
+            comment.observeStories(source, peer: peer) { [weak self] in
+                guard let self, let open = self.openStories, self.presentedViewController == nil,
+                      PawlyGramSupporters.contains(peer.id._internalGetInt64Value()) else { return }
+                self.composer.cancelVoice()
+                self.composer.dismissInput()
+                self.dismiss(animated: true) { open(peer) }
+            }
+        }
         guard more, !loading, !posting, !retryPage else { return }
         if indexPath.row >= displayRows.count - 5, let last = comments.last {
             load(before: last.id.id)

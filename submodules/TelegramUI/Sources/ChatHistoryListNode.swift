@@ -22,6 +22,7 @@ import ReactionSelectionNode
 import ChatPresentationInterfaceState
 import TelegramNotices
 import ChatControllerInteraction
+import ChatMessageTextBubbleContentNode
 import TranslateUI
 import ChatHistoryEntry
 import ChatOverscrollControl
@@ -3384,8 +3385,33 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
         }
     }
     
+    private var hasEarlierClips = false
+
     private func processDisplayedItemRangeChanged(displayedRange: ListViewDisplayedItemRange, transactionState: ChatHistoryTransactionOpaqueState) {
         let historyView = transactionState.historyView
+        if self.rotated {
+            var ahead: [(String, EngineRawMessage)] = []
+            if let visible = displayedRange.visibleRange, !historyView.associatedData.isSuspiciousPeer,
+               !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                let count = historyView.filteredEntries.count
+                let oldest = count - 1 - visible.lastIndex
+                for i in PawlyGramCoverQueue.earlier(count: count, oldest: oldest) {
+                    guard case let .MessageEntry(message, _, _, _, _, _) = historyView.filteredEntries[i],
+                          message.id.namespace == Namespaces.Message.Cloud, message.adAttribute == nil,
+                          message.text.contains("tiktok.com/"),
+                          let link = pawlyClipPreview(EngineMessage(message)) else { continue }
+                    ahead.append((link, message))
+                    if ahead.count == 2 { break }
+                }
+            }
+            if !ahead.isEmpty || self.hasEarlierClips {
+                self.hasEarlierClips = !ahead.isEmpty
+                self.controllerInteraction.pawlyGramCovers.prepareEarlier(ahead, context: self.context) { [weak self] in
+                    guard let self, self.isNodeLoaded else { return false }
+                    return self.view.window != nil
+                }
+            }
+        }
         var isTopReplyThreadMessageShownValue = false
         var topVisibleMessageRange: ChatTopVisibleMessageRange?
         let isLoading = historyView.originalView.isLoading

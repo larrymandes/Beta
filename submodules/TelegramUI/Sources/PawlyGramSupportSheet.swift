@@ -42,7 +42,7 @@ final class PawlyGramSupportSheet: UIViewController {
         let violet = UIColor(red: 0.615, green: 0.275, blue: 0.793, alpha: 1)
         let action = SolidRoundedButtonTheme(backgroundColor: indigo,
             backgroundColors: [indigo, violet], foregroundColor: .white)
-        self.button = SolidRoundedButtonView(title: russian ? "Открыть канал PawlyGram" : "Open PawlyGram Channel",
+        self.button = SolidRoundedButtonView(title: russian ? "Написать владельцу" : "Contact the owner",
             theme: action, height: 52, cornerRadius: 26)
         super.init(nibName: nil, bundle: nil)
     }
@@ -125,7 +125,8 @@ final class PawlyGramSupportSheet: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let background = theme.list.blocksBackgroundColor
+        let background = theme.overallDarkAppearance ? UIColor(white: 0.105, alpha: 1) : theme.list.blocksBackgroundColor
+        navigationController?.view.backgroundColor = background
         view.backgroundColor = background
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
@@ -147,8 +148,8 @@ final class PawlyGramSupportSheet: UIViewController {
         let heading = label(tr("Этот пользователь поддержал PawlyGram", "This user supports PawlyGram"), size: 21, weight: .bold)
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
-        let intro = label(tr("Собачка рядом с именем — наша благодарность за помощь проекту. Она видна в профиле, чатах и комментариях к клипам.",
-                             "The puppy next to a name is our way of saying thanks. It appears on profiles, in chats and in Clips comments."), size: 16, weight: .regular)
+        let intro = label(tr("Собачка рядом с именем — наша благодарность за помощь проекту. В комментариях рядом с ней виден ваш статус Telegram или закреплённый подарок. С аватарки можно открыть истории, которые вы разрешили смотреть.",
+                             "The puppy next to a name is our way of saying thanks. Your Telegram status or displayed gift appears next to it in comments. People who can already see your stories can open them from your picture."), size: 16, weight: .regular)
         intro.textAlignment = .center
         let section = label(tr("КАК ПОМОЧЬ ПРОЕКТУ", "HOW TO HELP"), size: 13, weight: .regular, secondary: true)
         section.textColor = theme.list.sectionHeaderTextColor
@@ -164,17 +165,17 @@ final class PawlyGramSupportSheet: UIViewController {
                            "Explore features and installation for iOS at pawlygram.lol."),
                 action: #selector(website), separator: true),
             row(PresentationResourcesSettings.support, title: tr("Связаться с владельцем", "Contact the owner"),
-                detail: tr("Способы поддержки можно обсудить с @fucklarin. Платежи в приложении пока недоступны.",
-                           "Ask @fucklarin how to help. In-app payments are not available yet."),
+                detail: tr("Напишите @fucklarin. Поддержать проект можно криптовалютой, звёздами Telegram или подарками на сумму от 5 долларов.",
+                           "Contact @fucklarin to contribute the equivalent of $5 or more in crypto, Telegram Stars or gifts."),
                 action: #selector(contactOwner), separator: false)
         ])
         card.axis = .vertical
-        card.backgroundColor = theme.list.itemBlocksBackgroundColor
+        card.backgroundColor = theme.overallDarkAppearance ? UIColor(white: 0.165, alpha: 1) : theme.list.itemBlocksBackgroundColor
         card.layer.cornerRadius = 24
         card.layer.cornerCurve = .continuous
         card.clipsToBounds = true
-        let note = label(tr("Владелец выдаёт значок после подтверждения поддержки. Ваш Telegram ID попадает в открытый список. Значок работает без Premium и сохраняет ваш эмодзи-статус.",
-                            "The owner grants the badge after confirming your support. Your Telegram ID is added to a public list. The badge works alongside your emoji status and does not require Premium."),
+        let note = label(tr("Владелец сам решает, кому выдать значок. Перевод его не гарантирует. Получить значок можно и за помощь проекту, например за подробный разбор ошибки. При выдаче ваш Telegram ID появится в открытом списке.",
+                            "The owner decides who receives a badge. A contribution does not guarantee one. Helpful work such as detailed bug reports also counts. When a badge is awarded, your Telegram ID appears on a public list."),
                          size: 13, weight: .regular, secondary: true)
         func inset(_ label: UILabel) -> UIView {
             let wrapper = UIStackView(arrangedSubviews: [label])
@@ -197,7 +198,7 @@ final class PawlyGramSupportSheet: UIViewController {
         fade.colors = [background.withAlphaComponent(0).cgColor, background.withAlphaComponent(0.97).cgColor, background.cgColor]
         fade.locations = [0, 0.35, 1]
         footer.layer.addSublayer(fade)
-        button.pressed = { [weak self] in self?.open("https://t.me/pawlygram") }
+        button.pressed = { [weak self] in self?.contactOwner() }
         button.layer.cornerRadius = 26
         button.clipsToBounds = true
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -235,7 +236,10 @@ final class PawlyGramSupportSheet: UIViewController {
         super.viewDidLayoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        dog.frame = stickerHost.bounds
+        // Poster and atlas share a 176px canvas. The resting face is centred
+        // at y=102.5, not y=88. Keep that optical centre on the particle orbit.
+        let bounds = stickerHost.bounds
+        dog.frame = bounds.offsetBy(dx: 0, dy: -bounds.height * 14.5 / 176)
         fade.frame = footer.bounds
         CATransaction.commit()
         if let particles { PawlyGramSupportBadge.layoutParticles(particles, in: stickerHost.bounds) }
@@ -288,7 +292,13 @@ final class PawlyGramSupportSheet: UIViewController {
                 guard let self, self.playbackGeneration == token, self.view.window != nil,
                       !UIAccessibility.isReduceMotionEnabled else { return }
                 let animation = CAKeyframeAnimation(keyPath: "contentsRect")
-                animation.values = frames
+                animation.values = frames + [frames[0]]
+                let settle = CAKeyframeAnimation(keyPath: "position.x")
+                settle.isAdditive = true
+                let offset = -self.stickerHost.bounds.width * 9.5 / 176
+                settle.values = [0.0, 0.0, Double(offset), 0.0]
+                settle.keyTimes = [0, 0.93, NSNumber(value: 179.0 / 181.0), 1]
+                settle.duration = 3
                 animation.calculationMode = .discrete
                 animation.duration = 3
                 CATransaction.begin()
@@ -299,6 +309,7 @@ final class PawlyGramSupportSheet: UIViewController {
                 }
                 self.dog.contents = atlas
                 self.dog.contentsRect = frames[0].cgRectValue
+                self.dog.add(settle, forKey: "settle")
                 self.dog.add(animation, forKey: "dog")
                 CATransaction.commit()
             }
@@ -308,6 +319,7 @@ final class PawlyGramSupportSheet: UIViewController {
     private func restorePoster() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        dog.removeAnimation(forKey: "settle")
         dog.removeAnimation(forKey: "dog")
         dog.contents = PawlyGramSupportBadge.heroPoster.cgImage
         dog.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)

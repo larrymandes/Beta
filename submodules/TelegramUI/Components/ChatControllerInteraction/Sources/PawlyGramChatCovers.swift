@@ -88,6 +88,10 @@ public final class PawlyGramChatCovers: NSObject {
     private var failed: [String: (resourceId: EngineMediaResource.Id?, deadline: Date, offscreen: Bool)] = [:]
     private weak var context: AccountContext?
     private var pumping = false
+    private var earlierCards: [Card] = []
+    private var pendingWindow: DispatchWorkItem?
+    private var windowKeys: [String] = []
+    private var windowVisible: (() -> Bool)?
 
     public override init() {
         super.init()
@@ -96,7 +100,47 @@ public final class PawlyGramChatCovers: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(available(_:)), name: PawlyGramClipCovers.changed, object: nil)
     }
 
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        pendingWindow?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    /// The history can see links before ListView creates their bubble nodes.
+    /// Keep a bounded, debounced window. Never walk further after a cache hit.
+    public func prepareEarlier(_ items: [(String, EngineRawMessage)], context: AccountContext, isVisible: @escaping () -> Bool) {
+        var unique = Set<String>()
+        var next: [Card] = []
+        for (link, message) in items where message.id.peerId.namespace != Namespaces.Peer.SecretChat {
+            let key = PawlyGramCoverQueue.key(link)
+            guard unique.insert(key).inserted else { continue }
+            let resource = message.media.compactMap { $0 as? TelegramMediaWebpage }.compactMap { Self.resource($0) }.first
+            next.append(Card(key: key, resource: resource, allowLookup: true, visible: false, receive: { _ in }))
+            if next.count == 2 { break }
+        }
+        let keys = next.map { $0.key }
+        guard keys != windowKeys else { return }
+        self.context = context
+        windowKeys = keys
+        windowVisible = keys.isEmpty ? nil : isVisible
+        pendingWindow?.cancel()
+        pendingWindow = nil
+        earlierCards.removeAll()
+        if keys.isEmpty { pump(); return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.windowKeys == keys else { return }
+            self.pendingWindow = nil
+            guard isVisible(), UIApplication.shared.applicationState == .active,
+                  !ProcessInfo.processInfo.isLowPowerModeEnabled else {
+                self.windowKeys.removeAll()
+                self.pump()
+                return
+            }
+            self.earlierCards = next
+            self.pump()
+        }
+        pendingWindow = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+    }
 
     @objc private func preferencesChanged(_ event: Notification) {
         guard let context, let account = event.object as? Int64,
@@ -114,6 +158,11 @@ public final class PawlyGramChatCovers: NSObject {
     }
 
     @objc private func clear(_ event: Notification) {
+        pendingWindow?.cancel()
+        pendingWindow = nil
+        earlierCards.removeAll()
+        windowKeys.removeAll()
+        windowVisible = nil
         active.removeAll()
         thumbnails.removeAll()
         failed.removeAll()
@@ -167,23 +216,24 @@ public final class PawlyGramChatCovers: NSObject {
         defer { pumping = false }
         observers.removeAll { $0.card == nil || $0.card?.delivered == true }
         let cards = observers.compactMap { $0.card }
-        // Free up Telegram downloads from old, already recycled cells after
-        // a long jump. Never discard an image while it is being compressed.
-        if active.count >= 4 && cards.contains(where: { $0.visible && active[$0.key] == nil && thumbnails[$0.key] == nil }) {
-            let live = Set(cards.filter { $0.visible }.map { $0.key })
-            for key in Array(active.keys) where !live.contains(key) && active[key]?.canPreempt == true {
-                active[key]?.stopFallback()
-                active[key]?.advance()
-                active[key] = nil
-            }
+        let visibleKeys = Set(cards.filter { $0.visible }.map { $0.key })
+        let nearbyKeys = Set(earlierCards.map { $0.key })
+        let congested = active.count >= 4 && visibleKeys.contains { active[$0] == nil && thumbnails[$0] == nil }
+        for key in Array(active.keys) where !visibleKeys.contains(key) && (congested || !nearbyKeys.contains(key)) {
+            guard let job = active[key], job.canPreempt else { continue }
+            active[key] = nil
+            job.stopFallback()
+            job.advance()
         }
         var visible: [String] = []
         var nearby: [String] = []
         var sources: [String: Card] = [:]
-        for card in cards {
+        for card in cards + earlierCards {
             let key = card.key
+            let isEarlier = earlierCards.contains { $0 === card }
+            if isEarlier && thumbnails[key] != nil { continue }
             if let current = active[key] {
-                if card.visible && card.allowLookup && current.canPreempt {
+                if (card.visible || isEarlier) && card.allowLookup && current.canPreempt {
                     scheduleFallback(current, context: context)
                 }
                 continue
@@ -202,7 +252,7 @@ public final class PawlyGramChatCovers: NSObject {
             }
             if card.visible && (card.resource != nil || card.allowLookup) {
                 visible.append(key)
-            } else if card.resource != nil {
+            } else if isEarlier {
                 nearby.append(key)
             } else {
                 continue
@@ -228,6 +278,11 @@ public final class PawlyGramChatCovers: NSObject {
         }
     }
 
+    private func earlierSource(_ job: Job) -> Bool {
+        return windowVisible?() == true && !ProcessInfo.processInfo.isLowPowerModeEnabled && UIApplication.shared.applicationState == .active &&
+            earlierCards.contains(where: { $0.key == job.key && $0.allowLookup })
+    }
+
     private func visibleSource(_ job: Job) -> Bool {
         return observers.contains { observer in
             guard let card = observer.card else { return false }
@@ -236,9 +291,9 @@ public final class PawlyGramChatCovers: NSObject {
     }
 
     // Give Telegram the first chance. If it is slow, keep the request alive
-    // and accept whichever image arrives first. Never fetch offscreen links.
+    // and accept whichever image arrives first. Only the explicit preview window may start early.
     private func scheduleFallback(_ job: Job, context: AccountContext) {
-        guard !job.directStarted, job.fallbackTimer == nil, visibleSource(job),
+        guard !job.directStarted, job.fallbackTimer == nil, visibleSource(job) || earlierSource(job),
               PawlyGramClipCovers.requests[context.account.peerId.toInt64()] != nil else { return }
         let delay = DispatchWorkItem { [weak self, weak job] in
             guard let self, let job else { return }
@@ -258,7 +313,7 @@ public final class PawlyGramChatCovers: NSObject {
             guard let card = observer.card, card.key == job.key, !card.delivered else { return false }
             return PawlyGramCoverQueue.canLoadFromTikTok(visible: card.visible, allowed: card.allowLookup, hasLoader: request != nil)
         }
-        guard eligible, let request else {
+        guard eligible || earlierSource(job), let request else {
             if job.telegramEnded { finish(job, nil) }
             return
         }
@@ -293,7 +348,7 @@ public final class PawlyGramChatCovers: NSObject {
     // only, without the message body, tracking parameters or the chat identity.
     private func telegramPreview(_ job: Job, context: AccountContext) {
         job.advance()
-        guard visibleSource(job) else { telegramFailed(job, context: context); return }
+        guard visibleSource(job) || earlierSource(job) else { telegramFailed(job, context: context); return }
         let step = job.step
         let timer = DispatchWorkItem { [weak self, weak job] in
             guard let self, let job, job.step == step else { return }

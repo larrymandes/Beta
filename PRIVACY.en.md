@@ -12,7 +12,7 @@ A comment on a channel clip is a message in a Telegram discussion group. In a pu
 
 A heart saves a clip to Liked. When reactions to shared messages are enabled, a like may also add a reaction to the original message and the matching channel post. Who can see the reaction and your identity depends on the chat type and Telegram’s rules. You can turn off reactions to shared messages in Clips Settings. Existing reactions remain.
 
-Friend and Contact labels are specific to your account. Other viewers may see different labels. **Supporter badges work differently.** The badge uses a numeric Telegram ID listed in a public catalog. Devices may keep copies. Contact the owner to have your ID removed from future releases of the catalog.
+Friend and Contact labels are specific to your account. Other viewers may see different labels. **Supporter badges work differently.** The badge uses a numeric Telegram ID listed in a public catalog. Devices may keep copies. Contact the owner to have your ID removed from future releases of the catalog. In comments, a supporter’s name may be followed by their Telegram Premium icon, emoji status or displayed gift. Their avatar opens only stories Telegram makes available to you. Viewing a story follows Telegram’s normal rules.
 
 ## What stays on my device?
 
@@ -27,7 +27,7 @@ The client uses Telegram to sign in, access chats, find clips, read the catalog 
 
 PawlyGram first checks memory and asks Telegram for a thumbnail. It keeps compressed copies in memory while the chat is open. Telegram also has its own media cache.
 
-By default, if the thumbnail is missing or slow to load, PawlyGram may contact TikTok directly for a visible link in a regular chat. This includes incoming messages. TikTok can see your IP address and the clip link before you tap. The request excludes the message text and chat ID. This feature skips secret chats and messages with spoilers.
+By default, if the thumbnail is missing or slow to load, PawlyGram may contact TikTok directly for a visible link in a regular chat or up to two clip links in the six messages just above the screen. This includes incoming messages. TikTok can see your IP address and the clip link before you tap. The request excludes the message text and chat ID. This feature skips secret chats and messages with spoilers.
 
 To use only the cache and Telegram for chat previews, go to Clips Settings → Feed and reactions and turn off TikTok previews in chats. Each account has its own setting.
 

@@ -426,8 +426,8 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
             : (ru ? "Лайки из чатов и «Друзей» сохраняются только на этом устройстве. Уже отправленные реакции останутся в Telegram." : "Likes from chats and Friends stay on this device. Existing Telegram reactions are unchanged.")))
         toggle(2, .chatCovers, ru ? "Обложки из TikTok" : "TikTok previews in chats")
         row(2, .footer(ru
-            ? "Если в чате нет обложки или она загружается долго, PawlyGram запросит её у TikTok. Сервис увидит ваш IP и ссылку на клип ещё до нажатия. Текст сообщения и данные собеседника не передаются. При выключенной настройке используются только Telegram и кэш."
-            : "If a chat preview is missing or slow, PawlyGram asks TikTok for it. TikTok can see your IP and the clip link before you tap. The message text and chat details stay private. Turn this off to use only Telegram and cached previews."))
+            ? "Если обложка не загружается из Telegram, PawlyGram запросит её у TikTok. Это касается и двух ближайших ссылок над экраном. Сервис увидит ваш IP и ссылку на клип ещё до нажатия. Текст сообщения и данные собеседника не передаются. При выключенной настройке используются только Telegram и кэш."
+            : "If Telegram is slow or a preview is missing, PawlyGram asks TikTok. This includes up to two nearby links above the screen. TikTok can see your IP and the clip link before you tap. The message text and chat details stay private. Turn this off to use only Telegram and cached previews."))
     case .discussion:
         toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
         toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")

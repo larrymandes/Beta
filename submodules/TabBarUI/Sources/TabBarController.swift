@@ -473,7 +473,7 @@ open class TabBarControllerImpl: ViewController, TabBarController {
     /// displayed, its status bar style, and its hold on the bar's search.
     private func connectCurrentController(_ currentController: ViewController) {
         currentController.displayNode.recursivelyEnsureDisplaySynchronously(true)
-        self.statusBar.statusBarStyle = currentController.statusBar.statusBarStyle
+        self.statusBar.statusBarStyle = currentController is DarkTabBarContent ? .White : currentController.statusBar.statusBarStyle
 
         currentController.tabBarSearchStateUpdated = { [weak self] transition in
             guard let self else {

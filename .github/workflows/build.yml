@@ -2,7 +2,7 @@ name: Build PawlyGram IPA
 
 on:
   push:
-    branches: [ main, clips-intel ]
+    branches: [ main ]
   workflow_dispatch:
 
 concurrency:
@@ -14,10 +14,7 @@ permissions:
 
 jobs:
   build:
-    # clips-intel remains opt-in: explicit dispatch or a build-trigger commit.
-    if: >-
-      github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' ||
-      (github.ref == 'refs/heads/clips-intel' && contains(github.event.head_commit.message, '[build clips]'))
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26-intel
     timeout-minutes: 360
     outputs:
@@ -562,7 +559,7 @@ jobs:
     needs: build
     if: >-
       success() && github.repository == 'larrymandes/PawlyGram-iOS' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/clips-intel')
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

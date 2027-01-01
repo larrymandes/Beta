@@ -133,7 +133,8 @@ public final class TelegramRootController: NavigationController, TelegramRootCon
                 strongSelf.clipsController?.setLanguage(presentationData.strings.primaryComponent.languageCode)
                 if previousTheme !== presentationData.theme {
                     (strongSelf.rootTabController as? TabBarControllerImpl)?.updateTheme(theme: presentationData.theme)
-                    strongSelf.rootTabController?.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
+                    let wantsLightStatus = (strongSelf.rootTabController as? TabBarControllerImpl)?.currentController is DarkTabBarContent
+                    strongSelf.rootTabController?.statusBar.statusBarStyle = wantsLightStatus ? .White : presentationData.theme.rootController.statusBarStyle.style
                 }
             }
         })

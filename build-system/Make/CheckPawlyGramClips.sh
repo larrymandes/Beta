@@ -6,7 +6,7 @@ src=submodules/TelegramUI/Sources
 work=$(mktemp -d "${TMPDIR:-/tmp}/pawly-check.XXXXXXXX")
 trap 'rm -f "$work/main.swift"; rmdir "$work"' EXIT
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
+    "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift" "$src/PawlyGramClipsNoteCard.swift"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPreview.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
 badge=submodules/Display/Source/PawlyGramSupportBadge.swift
@@ -30,7 +30,8 @@ xcrun swiftc -frontend -parse \
     submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 chat=submodules/TelegramUI/Components/ChatControllerInteraction/Sources
 xcrun swiftc -frontend -parse "$chat/ChatControllerInteraction.swift" "$chat/PawlyGramChatCovers.swift" \
-    submodules/TabBarUI/Sources/TabBarContollerNode.swift
+    submodules/TabBarUI/Sources/TabBarContollerNode.swift submodules/TabBarUI/Sources/TabBarController.swift \
+    "$src/ChatHistoryListNode.swift"
 cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" "$chat/PawlyGramCoverQueue.swift" > "$work/main.swift"
 # Exercise the real serializers and registry in a disposable preferences suite.
 cat >> "$work/main.swift" <<'SWIFT'
@@ -53,6 +54,20 @@ sed -n '/^public enum ClipReactionStatus: String {/,/^}/p' \
 sed -n '/^struct ClipHeart {/,/^}/p' "$src/PawlyGramClipsSession.swift" >> "$work/main.swift"
 cat >> "$work/main.swift" <<'SWIFT'
 do {
+    let clipLink = URL(string: "https://www.tiktok.com/@demo/video/7300000000000000099")!
+    let sample = "PawlyGram · личный пример №7 · 12345\n\(clipLink.absoluteString)\nЗаголовок\nПример\nhttps://t.me/pawlygram"
+    precondition(PGNotePreview.parse(sample, account: 12345, link: clipLink)?.number == 7)
+    precondition(PGNotePreview.parse(sample, account: 67890, link: clipLink) == nil)
+    precondition(PGNotePreview.parse(sample + "\n", account: 12345, link: clipLink) == nil)
+    precondition(PGNotePreview.parse(sample, account: 12345, link: clipLink.appendingPathComponent("wrong")) == nil)
+    for blocked in ["http://example.org", "https://test.org@x.org/a", "https://a.org:777", "https://a.org/%0a", "https://127.0.0.1", "tg://open"] {
+        let changed = sample.replacingOccurrences(of: "https://t.me/pawlygram", with: blocked)
+        precondition(PGNotePreview.parse(changed, account: 12345, link: clipLink) == nil)
+    }
+    precondition(PawlyGramCoverQueue.earlier(count: 0, oldest: 0).isEmpty)
+    precondition(PawlyGramCoverQueue.earlier(count: 90, oldest: 92).isEmpty)
+    precondition(PawlyGramCoverQueue.earlier(count: 90, oldest: 2) == [1, 0])
+    precondition(PawlyGramCoverQueue.earlier(count: 90, oldest: 30) == [29, 28, 27, 26, 25, 24])
     let links = (0..<96).map { "cover-\($0)" }
     let nearby = ["offscreen", "offscreen-2", "offscreen-3"]
     let initial = PawlyGramCoverQueue.next(visible: [], nearby: nearby, active: [])

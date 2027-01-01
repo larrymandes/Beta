@@ -5,6 +5,7 @@ import StorageUsageScreen
 import TelegramCore
 import TelegramPresentationData
 import TabBarUI
+import StoryContainerScreen
 import Display
 import AsyncDisplayKit
 import SafariServices
@@ -199,6 +200,9 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     private let tabs = UISegmentedControl(items: ["Для вас", "Нравится"])
     private let rail = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let info = ClipInfoView()
+    private var placement: PGClipNoteCard?
+    private var placementFits = false
+    private var pendingPreview: PGNotePreview?
     private let avatar = UIImageView()
     private let nameLabel = UILabel()
     private let verifiedIcon = UIImageView()
@@ -877,7 +881,12 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
 
     private func layoutInfo() {
         let w = info.bounds.width
-        guard w > 140 else { return }
+        guard w > 140 else {
+            placementFits = false
+            placement?.removeFromSuperview()
+            placement = nil
+            return
+        }
         let reserved = tabs.frame.maxY + rail.frame.height + 70
         let seek = preferences.scrub && !mini && !clean && players.count == 3 && currentPlayer.isPausedVideo && currentPlayer.progress != nil
         seekPanel.isHidden = !seek
@@ -898,7 +907,18 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         let h = min(expanded ? min(300, max(64, infoBottom - reserved - 28)) : 40, actual)
         let extra: CGFloat = (expanded || !hasCaption) && metadata.text?.isEmpty == false ? 24 : 0
         let height = senderHeight + h + 46 + extra
-        info.frame = CGRect(x: info.frame.minX, y: infoBottom - height - (seek ? 50 : 0), width: w, height: height)
+        // Measure the rendered caption, including styled hashtags, at the actual width.
+        let short = !hasCaption || (caption.text?.rangeOfCharacter(from: .newlines) == nil && actual <= ceil(caption.font.lineHeight) + 1)
+        let cardHeight: CGFloat = 76
+        placementFits = short && !seek && !clean && !mini && !expanded && !senderVisible && w >= 278 &&
+            available >= height + rail.frame.height + cardHeight + 32
+        if !placementFits {
+            placement?.removeFromSuperview()
+            placement = nil
+        }
+        let previewOffset: CGFloat = placement == nil ? 0 : cardHeight + 10
+        placement?.frame = CGRect(x: info.frame.minX, y: infoBottom - cardHeight, width: w, height: cardHeight)
+        info.frame = CGRect(x: info.frame.minX, y: infoBottom - height - (seek ? 50 : 0) - previewOffset, width: w, height: height)
         let fade = Double(max(0.25, min(0.83, info.frame.minY / max(shade.bounds.height, 1))))
         shade.colors = [UIColor.black.withAlphaComponent(0.35).cgColor, UIColor.clear.cgColor,
                         UIColor.black.withAlphaComponent(expanded ? 0.72 : 0).cgColor,
@@ -1008,6 +1028,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func clearStage(loading: Bool) {
+        if placement != nil { hidePlacement() }
         endZoom(animated: false)
         pagingAnimationID += 1
         pagingAnimator?.stopAnimation(true)
@@ -1035,6 +1056,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func resetStage(keepPosition: Bool = false) {
+        hidePlacement()
         viewing = PGViewing()
         cancelTaps()
         lastRendered = nil
@@ -1058,6 +1080,10 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        statusBar.statusBarStyle = .White
+        if let tabs = parent as? TabBarControllerImpl, tabs.currentController === self {
+            tabs.statusBar.statusBarStyle = .White
+        }
         showing = true
         reviewBar.editor.detect(context) { [weak self] in
             guard let self else { return }
@@ -1120,6 +1146,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func suspend() {
+        hidePlacement()
         watchTimer?.invalidate()
         watchTimer = nil
         resetStage(keepPosition: true)
@@ -1247,6 +1274,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
 
     private func render() {
         let clip = current
+        if let placement, placement.clip != clip?.id { hidePlacement() }
         updateReview()
         tabs.isHidden = clean || tabs.numberOfSegments < 2 || feed.disabledReason != nil || feed.recommendations.monitor.needsUpdate
         tabGlass.isHidden = tabs.isHidden
@@ -1319,7 +1347,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         lastPostId = clip.channelId
         let changedShare = lastFriendKey != clip.friendKey
         lastFriendKey = clip.friendKey
-        setSender(feed.reviewing ? nil : sourceMessage(for: clip))
+        setSender(feed.reviewing || pendingPreview != nil || placement != nil ? nil : sourceMessage(for: clip))
         if lastRendered != clip.id || changedShare {
             endZoom(animated: false)
             cancelTaps()
@@ -1545,6 +1573,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         let velocity = gesture.velocity(in: reference)
         switch gesture.state {
         case .began:
+            hidePlacement()
             cancelTaps()
             cancelPendingStep()
             panMode = .undecided
@@ -1724,6 +1753,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func settle(step: Int) {
+        hidePlacement()
         guard current != nil else { return }
         let h = stage.bounds.height
         if h <= 1 {
@@ -1801,7 +1831,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         animator.startAnimation()
     }
 
-    private func finishStep(_ step: Int) {
+    private func finishStep(_ step: Int, removeOutgoing: Bool = false) {
         endZoom(animated: false)
         cancelTaps()
         guard current != nil else { return }
@@ -1833,7 +1863,11 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
             players = [players[2], players[0], players[1]]
             slotClips = [oldSlots[2], oldSlots[0], oldSlots[1]]
         }
-        index = min(max(0, index + step), max(0, feed.items.count - 1))
+        if removeOutgoing {
+            feed.removeDislikedPage(at: index)
+        } else {
+            index = min(max(0, index + step), max(0, feed.items.count - 1))
+        }
         if step < 0, let clip = current, let id = feed.learningId(clip),
            feed.recommendations.history.events[id]?.seen == true {
             viewing.id = id
@@ -1982,7 +2016,8 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         if mini { restore() }
         setClean(false)
         let review = message.flatMap { PGReviewCard($0) }?.link == url
-        let inChat = review || (preferences.showFriends && preferences.chatSequence)
+        let example = message.flatMap { PGNotePreview.privateCard($0, account: context.account.peerId, link: url) }
+        let inChat = example == nil && (review || (preferences.showFriends && preferences.chatSequence))
         tabs.selectedSegmentIndex = inChat && preferences.showFriends ? 1 : 0
         index = 0
         pendingStep = 0
@@ -1999,6 +2034,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         rail.isHidden = true
         empty.isHidden = true
         edgeLoader.stopAnimating()
+        pendingPreview = example
         feed.reset(liked: false, link: url, origin: message, friends: inChat)
         render()
     }
@@ -2110,6 +2146,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     @objc private func comments() {
+        hidePlacement()
         guard feed.permitted, preferences.showComments, let clip = current, !mini, activeComments == nil,
               presentedViewController == nil, pagingAnimator == nil, pagingOffset == 0 else { return }
         cancelTaps()
@@ -2145,12 +2182,27 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         comments.foundShare = { [weak self] id in self?.sharedPeers.insert(id) }
         comments.log = { [weak self] in self?.feed.recommendations.monitor.log.add($0) }
         comments.openProfile = openProfile
+        comments.openStories = { [weak self] peer in
+            guard let self, self.showing, !self.mini, self.view.window != nil else { return }
+            StoryContainerScreen.openPeerStories(context: self.context, peerId: peer, parentController: self, avatarNode: nil)
+        }
         comments.telegramNavigation = { [weak self] in self?.navigationController as? NavigationController }
         comments.updatedCount = { [weak self] total in
             self?.feed.updateComments(id: id, count: total)
         }
         let navigation = UINavigationController(rootViewController: comments)
         navigation.overrideUserInterfaceStyle = .dark
+        navigation.view.overrideUserInterfaceStyle = .dark
+        navigation.view.backgroundColor = PawlyGramClipComments.canvas
+        let bar = navigation.navigationBar
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = PawlyGramClipComments.canvas
+        appearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        bar.standardAppearance = appearance
+        bar.scrollEdgeAppearance = appearance
+        bar.compactAppearance = appearance
+        bar.overrideUserInterfaceStyle = .dark
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
             if #available(iOS 16.0, *) {
@@ -2178,6 +2230,18 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         guard let learn = feed.learningId(clip), feed.recommendations.row(learn) != nil else { return }
         feed.recommendations.record(learn) { $0.mark = positive ? 1 : -1 }
         feed.recommendations.reloadNeeded = true
+        if !positive, feed.isRecommendationFeed, sourceMessage(for: clip) == nil {
+            hidePlacement()
+            cancelPendingStep()
+            _ = interruptPagingAnimation()
+            if feed.items.indices.contains(index + 1) {
+                finishStep(1, removeOutgoing: true)
+            } else {
+                // There may be another page in the index. Never clamp back to a
+                // previous item or leave the dismissed video playing at the end.
+                refresh()
+            }
+        }
         notice(positive ? tr("Отмечено как интересное", "Marked as interesting") : tr("Отмечено как неинтересное", "Marked as not interested"),
                symbol: positive ? "hand.thumbsup" : "hand.thumbsdown")
     }
@@ -2283,9 +2347,57 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         feed.markSeen(key)
     }
 
+    private func hidePlacement() {
+        pendingPreview = nil
+        guard let placement else { return }
+        placement.removeFromSuperview()
+        self.placement = nil
+        layoutInfo()
+    }
+
+    private func updatePlacement() {
+        guard pendingPreview != nil || placement != nil else { return }
+        guard showing, !mini, !clean, !expanded, zoomOrigin == nil, !returningFromMessage, !refreshing,
+              activeComments == nil, presentedViewController == nil, pagingAnimator == nil, pagingOffset == 0,
+              pendingStep == 0, UIApplication.shared.applicationState == .active, view.window != nil,
+              !info.isHidden, let clip = current, clip.photos.isEmpty, index == 0,
+              let source = sharedPost, clip.source == source.url else { return }
+        if let item = pendingPreview, currentPlayer.hasFrame, currentPlayer.advancing {
+            pendingPreview = nil
+            guard placementFits else {
+                notice(tr("Для примера нужно видео с короткой подписью", "Choose a video with a short caption"))
+                return
+            }
+            let card = PGClipNoteCard(frame: .zero)
+            card.onClose = { [weak self] in self?.hidePlacement() }
+            card.onInfo = { [weak self] item, open in self?.showPlacementInfo(item, open: open) }
+            displayNode.view.addSubview(card)
+            placement = card
+            card.display(item, on: clip.id, russian: russian, uptime: CACurrentMediaTime())
+            layoutInfo()
+        } else if let placement {
+            if placement.clip != clip.id || !placementFits { hidePlacement() }
+            else { placement.advance(CACurrentMediaTime()) }
+        }
+    }
+
+    private func showPlacementInfo(_ item: PGNotePreview, open: Bool) {
+        guard presentedViewController == nil, let link = item.destination, let host = link.host else { return }
+        hidePlacement()
+        let title = open ? tr("Перейти по ссылке?", "Follow link?") : tr("Личный пример", "Private preview")
+        let sheet = UIAlertController(title: title, message: item.title + "\n" + item.text + "\n\n" + item.url, preferredStyle: .alert)
+        sheet.overrideUserInterfaceStyle = .dark
+        sheet.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
+        sheet.addAction(UIAlertAction(title: tr("Открыть ", "Open ") + host, style: .default) { _ in
+            UIApplication.shared.open(link)
+        })
+        present(sheet, animated: true)
+    }
+
     private func trackVisible() {
         if (showing || mini) && UIApplication.shared.applicationState == .active { feed.checkControl() }
         guard players.count == 3 else { return }
+        updatePlacement()
         // Duration can arrive after an early pause, before the first frame.
         if showing && activeComments == nil && !mini && !clean && preferences.scrub && seekPanel.isHidden &&
             currentPlayer.isPausedVideo && currentPlayer.progress != nil {
@@ -2332,7 +2444,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
                 preferences.showShareNotes = settings.showShareNotes
                 if isViewLoaded, let clip = current {
                     clearSender()
-                    setSender(feed.reviewing ? nil : sourceMessage(for: clip))
+                    setSender(feed.reviewing || pendingPreview != nil || placement != nil ? nil : sourceMessage(for: clip))
                 }
             }
             feed.videoCache.configure(megabytes: settings.videoCacheMB)
@@ -2550,6 +2662,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func watchInChats() {
+        hidePlacement()
         guard !mini, let window = view.window, let scene = window.windowScene, current != nil else { return }
         if pagingAnimator != nil {
             _ = interruptPagingAnimation()

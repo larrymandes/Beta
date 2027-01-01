@@ -109,12 +109,12 @@ public final class PawlyGramSupportBadge: UIControl {
         emitter.emitterMode = .outline
         let star = CAEmitterCell()
         star.contents = sparkle.cgImage
-        star.birthRate = large ? 14 : 5
+        star.birthRate = large ? 10 : 5
         star.lifetime = large ? 1.4 : 0.95
         star.alphaSpeed = -1.0 / star.lifetime
         star.scale = (large ? 10 : 4.5) / CGFloat(sparkle.cgImage?.width ?? 14)
         star.scaleRange = star.scale * 0.35
-        star.velocity = large ? 18 : 6
+        star.velocity = large ? 8 : 6
         star.velocityRange = star.velocity * 0.35
         star.emissionRange = .pi * 2
         star.spin = 1.4
@@ -128,7 +128,11 @@ public final class PawlyGramSupportBadge: UIControl {
         CATransaction.setDisableActions(true)
         emitter.frame = bounds
         emitter.emitterPosition = CGPoint(x: bounds.midX, y: bounds.midY)
-        emitter.emitterSize = CGSize(width: bounds.width * 0.94, height: bounds.height * 0.94)
+        if bounds.width >= 64 {
+            emitter.emitterSize = CGSize(width: bounds.width * 0.86, height: bounds.height * 0.74)
+        } else {
+            emitter.emitterSize = CGSize(width: bounds.width * 0.94, height: bounds.height * 0.94)
+        }
         CATransaction.commit()
     }
 

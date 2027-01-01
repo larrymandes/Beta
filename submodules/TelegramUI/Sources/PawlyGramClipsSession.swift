@@ -347,6 +347,17 @@ final class PawlyGramClipsFeed {
     private var skipped = Set<URL>()
     private var slow = Set<URL>()
     private var standalone: URL?
+    var isRecommendationFeed: Bool {
+        permitted && !anchored && !friends && !likedOnly && !reviewing
+    }
+
+    // Drop the outgoing page only once the player has switched. Do not lose the
+    // next item's prepared decoder, or remove the same link from chat / Likes.
+    func removeDislikedPage(at index: Int) {
+        guard items.indices.contains(index) else { return }
+        items.remove(at: index)
+        if shownThrough > index { shownThrough -= 1 }
+    }
     private var friendState: SearchMessagesState?
     private var chatAnchor: EngineMessage?
     private var earlier = ClipChatSide()
