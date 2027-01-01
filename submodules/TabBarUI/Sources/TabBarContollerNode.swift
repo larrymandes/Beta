@@ -9,6 +9,9 @@ import TabBarComponent
 import TabBarLayout
 import GlassControls
 
+/// A full-screen media tab can request dark glass without changing the app theme.
+public protocol DarkTabBarContent: AnyObject {}
+
 final class TabBarControllerNode: ASDisplayNode {
     private struct Params: Equatable {
         let layout: ContainerViewLayout
@@ -88,7 +91,9 @@ final class TabBarControllerNode: ASDisplayNode {
         }
         
         let previousNode = self.currentController?.displayNode
+        let darkBarChanged = (self.currentController is DarkTabBarContent) != (controller is DarkTabBarContent)
         self.currentController = controller
+        if darkBarChanged { self.requestUpdate() }
         if let currentControllerNode = self.currentController?.displayNode {
             if !(isInPlace && currentControllerNode.supernode === self) {
                 if let previousNode {
@@ -301,10 +306,18 @@ final class TabBarControllerNode: ASDisplayNode {
         if self.tabBarView.view == nil {
             tabBarTransition = .immediate
         }
+        // Scope the override to the bar only. The next tab inherits its own
+        // Telegram theme, including after an interactive swipe or a theme edit.
+        let useDarkBar = self.currentController is DarkTabBarContent
+        let barTheme = useDarkBar && !self.theme.overallDarkAppearance ? defaultDarkColorPresentationTheme : self.theme
+        let barStyle: UIUserInterfaceStyle = useDarkBar ? .dark : .unspecified
+        if self.tabBarView.view?.overrideUserInterfaceStyle != barStyle {
+            self.tabBarView.view?.overrideUserInterfaceStyle = barStyle
+        }
         let tabBarSize = self.tabBarView.update(
             transition: tabBarTransition,
             component: AnyComponent(TabBarComponent(
-                theme: self.theme,
+                theme: barTheme,
                 strings: self.strings,
                 items: self.tabBarItems.map { item in
                     let itemId = AnyHashable(ObjectIdentifier(item.item))
@@ -381,6 +394,7 @@ final class TabBarControllerNode: ASDisplayNode {
         
         if let tabBarComponentView = self.tabBarView.view {
             if tabBarComponentView.superview == nil {
+                tabBarComponentView.overrideUserInterfaceStyle = barStyle
                 self.view.addSubview(tabBarComponentView)
             }
             let tabBarAlpha: CGFloat = params.toolbar == nil ? 1.0 : 0.0

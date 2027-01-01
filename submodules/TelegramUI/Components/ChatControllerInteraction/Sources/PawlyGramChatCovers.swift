@@ -12,7 +12,6 @@ public final class PawlyGramChatCovers: NSObject {
     public final class Card {
         fileprivate let key: String
         fileprivate let resource: EngineMediaResource?
-        fileprivate let outgoing: Bool
         fileprivate let allowLookup: Bool
         fileprivate let receive: (UIImage) -> Void
         fileprivate weak var owner: PawlyGramChatCovers?
@@ -23,11 +22,10 @@ public final class PawlyGramChatCovers: NSObject {
             }
         }
 
-        fileprivate init(key: String, resource: EngineMediaResource?, outgoing: Bool, allowLookup: Bool,
+        fileprivate init(key: String, resource: EngineMediaResource?, allowLookup: Bool,
                          visible: Bool, receive: @escaping (UIImage) -> Void) {
             self.key = key
             self.resource = resource
-            self.outgoing = outgoing
             self.allowLookup = allowLookup
             self.visible = visible
             self.receive = receive
@@ -46,6 +44,18 @@ public final class PawlyGramChatCovers: NSObject {
         var timer: DispatchWorkItem?
         var step = 0
         var canPreempt = true
+        var fallbackTimer: DispatchWorkItem?
+        var cancelFallback: (() -> Void)?
+        var directStarted = false
+        var directEnded = false
+        var telegramEnded = false
+
+        func stopFallback() {
+            fallbackTimer?.cancel()
+            fallbackTimer = nil
+            cancelFallback?()
+            cancelFallback = nil
+        }
 
         init(_ card: Card) {
             self.key = card.key
@@ -61,6 +71,10 @@ public final class PawlyGramChatCovers: NSObject {
         }
 
         deinit {
+            fallbackTimer?.cancel()
+            if let cancel = cancelFallback {
+                if Thread.isMainThread { cancel() } else { DispatchQueue.main.async { cancel() } }
+            }
             timer?.cancel()
             fetch.dispose()
             data.dispose()
@@ -77,11 +91,27 @@ public final class PawlyGramChatCovers: NSObject {
 
     public override init() {
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(preferencesChanged(_:)), name: PawlyGramClipCovers.preferencesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(clear(_:)), name: PawlyGramClipCovers.cleared, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(available(_:)), name: PawlyGramClipCovers.changed, object: nil)
     }
 
     deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func preferencesChanged(_ event: Notification) {
+        guard let context, let account = event.object as? Int64,
+              account == context.account.peerId.toInt64() else { return }
+        failed.removeAll()
+        for job in Array(active.values) {
+            job.stopFallback()
+            job.directStarted = false
+            job.directEnded = false
+            if !job.canPreempt { continue }
+            if job.telegramEnded { startFallback(job, context: context) }
+            else { scheduleFallback(job, context: context) }
+        }
+        pump()
+    }
 
     @objc private func clear(_ event: Notification) {
         active.removeAll()
@@ -119,8 +149,7 @@ public final class PawlyGramChatCovers: NSObject {
         self.context = context
         let key = PawlyGramCoverQueue.key(link)
         let resource = message.media.compactMap { $0 as? TelegramMediaWebpage }.compactMap { Self.resource($0) }.first
-        let outgoing = message.author?.id == context.account.peerId || message.id.peerId == context.account.peerId
-        let card = Card(key: key, resource: resource, outgoing: outgoing,
+        let card = Card(key: key, resource: resource,
                         allowLookup: allowLookup && message.id.peerId.namespace != Namespaces.Peer.SecretChat,
                         visible: visible, receive: receive)
         card.owner = self
@@ -141,8 +170,9 @@ public final class PawlyGramChatCovers: NSObject {
         // Free up Telegram downloads from old, already recycled cells after
         // a long jump. Never discard an image while it is being compressed.
         if active.count >= 4 && cards.contains(where: { $0.visible && active[$0.key] == nil && thumbnails[$0.key] == nil }) {
-            let live = Set(cards.map { $0.key })
+            let live = Set(cards.filter { $0.visible }.map { $0.key })
             for key in Array(active.keys) where !live.contains(key) && active[key]?.canPreempt == true {
+                active[key]?.stopFallback()
                 active[key]?.advance()
                 active[key] = nil
             }
@@ -152,7 +182,12 @@ public final class PawlyGramChatCovers: NSObject {
         var sources: [String: Card] = [:]
         for card in cards {
             let key = card.key
-            guard active[key] == nil else { continue }
+            if let current = active[key] {
+                if card.visible && card.allowLookup && current.canPreempt {
+                    scheduleFallback(current, context: context)
+                }
+                continue
+            }
             if let bytes = thumbnails[key], let image = UIImage(data: bytes) {
                 card.delivered = true
                 card.receive(image)
@@ -182,41 +217,75 @@ public final class PawlyGramChatCovers: NSObject {
             active[key] = job
             if let image = PawlyGramClipCovers.image(for: key) {
                 store(image, job: job)
-            } else if let resource = card.resource {
-                read(resource, job: job, context: context, attached: true)
             } else {
-                telegramPreview(job, context: context)
+                scheduleFallback(job, context: context)
+                if let resource = card.resource {
+                    read(resource, job: job, context: context, attached: true)
+                } else {
+                    telegramPreview(job, context: context)
+                }
             }
         }
     }
 
-    private func visibleSource(_ job: Job, outgoingOnly: Bool = false) -> Bool {
+    private func visibleSource(_ job: Job) -> Bool {
         return observers.contains { observer in
-            guard let card = observer.card, card.key == job.key, card.visible, card.allowLookup else { return false }
-            return !outgoingOnly || card.outgoing
+            guard let card = observer.card else { return false }
+            return card.key == job.key && card.visible && card.allowLookup && !card.delivered
         }
     }
 
-    // Only fall back to the existing public metadata loader for our own
-    // messages. Incoming URLs never go straight to a sender-controlled server.
-    private func localFallback(_ job: Job, context: AccountContext) {
-        job.advance()
-        guard visibleSource(job, outgoingOnly: true), let request = PawlyGramClipCovers.request else {
-            finish(job, nil)
+    // Give Telegram the first chance. If it is slow, keep the request alive
+    // and accept whichever image arrives first. Never fetch offscreen links.
+    private func scheduleFallback(_ job: Job, context: AccountContext) {
+        guard !job.directStarted, job.fallbackTimer == nil, visibleSource(job),
+              PawlyGramClipCovers.requests[context.account.peerId.toInt64()] != nil else { return }
+        let delay = DispatchWorkItem { [weak self, weak job] in
+            guard let self, let job else { return }
+            job.fallbackTimer = nil
+            self.startFallback(job, context: context)
+        }
+        job.fallbackTimer = delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + (job.resourceId == nil ? 0.25 : 0.65), execute: delay)
+    }
+
+    private func startFallback(_ job: Job, context: AccountContext) {
+        guard active[job.key] === job, job.canPreempt, !job.directStarted else { return }
+        job.fallbackTimer?.cancel()
+        job.fallbackTimer = nil
+        let request = PawlyGramClipCovers.requests[context.account.peerId.toInt64()]
+        let eligible = observers.contains { observer in
+            guard let card = observer.card, card.key == job.key, !card.delivered else { return false }
+            return PawlyGramCoverQueue.canLoadFromTikTok(visible: card.visible, allowed: card.allowLookup, hasLoader: request != nil)
+        }
+        guard eligible, let request else {
+            if job.telegramEnded { finish(job, nil) }
             return
         }
-        job.canPreempt = false
-        let step = job.step
-        let timer = DispatchWorkItem { [weak self, weak job] in
-            guard let self, let job, job.step == step else { return }
-            self.finish(job, nil)
-        }
-        job.timer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: timer)
-        request(context.account.peerId.toInt64(), job.key) { [weak self, weak job] image in
-            guard let self, let job, job.step == step, self.active[job.key] === job else { return }
+        job.directStarted = true
+        job.cancelFallback = request(job.key) { [weak self, weak job] image in
+            guard let self, let job, self.active[job.key] === job, job.canPreempt else { return }
+            job.directEnded = true
             if let image { self.store(image, job: job) }
-            else { self.finish(job, nil) }
+            else if job.telegramEnded { self.finish(job, nil) }
+        }
+    }
+
+    private func telegramFailed(_ job: Job, context: AccountContext) {
+        job.advance()
+        job.telegramEnded = true
+        if !job.directStarted { startFallback(job, context: context) }
+        // A disabled loader or an in-memory hit can finish synchronously.
+        guard active[job.key] === job, job.canPreempt else { return }
+        if job.directEnded {
+            finish(job, nil)
+        } else {
+            let timer = DispatchWorkItem { [weak self, weak job] in
+                guard let self, let job, job.canPreempt else { return }
+                self.finish(job, nil)
+            }
+            job.timer = timer
+            DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: timer)
         }
     }
 
@@ -224,20 +293,20 @@ public final class PawlyGramChatCovers: NSObject {
     // only, without the message body, tracking parameters or the chat identity.
     private func telegramPreview(_ job: Job, context: AccountContext) {
         job.advance()
-        guard visibleSource(job) else { finish(job, nil); return }
+        guard visibleSource(job) else { telegramFailed(job, context: context); return }
         let step = job.step
         let timer = DispatchWorkItem { [weak self, weak job] in
             guard let self, let job, job.step == step else { return }
-            self.localFallback(job, context: context)
+            self.telegramFailed(job, context: context)
         }
         job.timer = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: timer)
         job.fetch.set((webpagePreview(account: context.account, urls: [job.key])
         |> deliverOnMainQueue).start(next: { [weak self, weak job] value in
             guard let self, let job, job.step == step, case let .result(result) = value else { return }
-            guard let page = result?.webpage else { self.localFallback(job, context: context); return }
+            guard let page = result?.webpage else { self.telegramFailed(job, context: context); return }
             if case .Pending = page.content { return }
-            guard let resource = Self.resource(page) else { self.localFallback(job, context: context); return }
+            guard let resource = Self.resource(page) else { self.telegramFailed(job, context: context); return }
             self.read(resource, job: job, context: context, attached: false)
         }))
     }
@@ -249,7 +318,7 @@ public final class PawlyGramChatCovers: NSObject {
         let unavailable = { [weak self, weak job] in
             guard let self, let job, job.step == step else { return }
             if attached { self.telegramPreview(job, context: context) }
-            else { self.localFallback(job, context: context) }
+            else { self.telegramFailed(job, context: context) }
         }
         let timer = DispatchWorkItem(block: unavailable)
         job.timer = timer
@@ -278,6 +347,7 @@ public final class PawlyGramChatCovers: NSObject {
     private func store(_ image: UIImage, job: Job) {
         job.advance()
         job.canPreempt = false
+        job.stopFallback()
         // Paint first. Only JPEG compression runs behind the serial queue.
         deliver(image, key: job.key)
         Self.decode.async { [weak self, weak job] in
@@ -303,6 +373,7 @@ public final class PawlyGramChatCovers: NSObject {
         guard active[job.key] === job else { return }
         job.advance()
         active[job.key] = nil
+        job.stopFallback()
         if let image {
             failed[job.key] = nil
             deliver(image, key: job.key)

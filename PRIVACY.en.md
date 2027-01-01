@@ -1,6 +1,6 @@
 # PawlyGram privacy policy
 
-31 December 2026 · [Русский](PRIVACY.md)
+1 January 2027 · [Русский](PRIVACY.md)
 
 This page covers the iOS public beta, [pawlygram.lol](https://pawlygram.lol/) and [@pawlygrambot](https://t.me/pawlygrambot). The project owner, [@fucklarin](https://t.me/fucklarin), runs PawlyGram and handles privacy requests. The Android and Windows apps are in development.
 
@@ -25,7 +25,11 @@ Friend and Contact labels are specific to your account. Other viewers may see di
 
 The client uses Telegram to sign in, access chats, find clips, read the catalog and handle reactions and comments. See [Telegram’s privacy policy](https://telegram.org/privacy) for cloud data.
 
-If a message has no usable thumbnail, the client may ask Telegram for a preview using the clip link. This request omits the message text and chat ID. PawlyGram keeps compressed thumbnails in memory while the chat is open. Telegram also has its own media cache.
+PawlyGram first checks memory and asks Telegram for a thumbnail. It keeps compressed copies in memory while the chat is open. Telegram also has its own media cache.
+
+By default, if the thumbnail is missing or slow to load, PawlyGram may contact TikTok directly for a visible link in a regular chat. This includes incoming messages. TikTok can see your IP address and the clip link before you tap. The request excludes the message text and chat ID. This feature skips secret chats and messages with spoilers.
+
+To use only the cache and Telegram for chat previews, go to Clips Settings → Feed and reactions and turn off TikTok previews in chats. Each account has its own setting.
 
 Your device contacts TikTok and its media servers to load links, previews, videos, sounds, photos and public reposts. Preloading can start before you tap a clip. Servers receive requests including your network address and the requested resource. See TikTok’s privacy policy for your region.
 

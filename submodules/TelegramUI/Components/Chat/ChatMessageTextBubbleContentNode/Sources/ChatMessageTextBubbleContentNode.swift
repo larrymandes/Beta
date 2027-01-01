@@ -57,7 +57,7 @@ private final class CachedChatMessageText {
 }
 
 private let clipLinkPattern = try? NSRegularExpression(
-    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
+    pattern: #"(?<![\w/@])https://(?:(?:www\.|m\.)?tiktok\.com/@[A-Za-z0-9_.]{1,64}/(?:photo|video)/[0-9]{12,24}/?|(?:vm|vt)\.tiktok\.com/[A-Za-z0-9_-]{4,64}/?|www\.tiktok\.com/t/[A-Za-z0-9_-]{4,64}/?)(?=$|[\s?!#),.;])"#
 )
 
 public func pawlyClipPreview(_ message: EngineMessage) -> String? {
