@@ -8,7 +8,7 @@ trap 'rm -f "$work/main.swift"; rmdir "$work"' EXIT
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
     "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsStatistics.swift"
 xcrun swiftc -typecheck -warnings-as-errors -target arm64-apple-ios15.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
-    "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
+    "$src/PawlyGramClipsFeed.swift" "$src/PawlyGramClipsPreview.swift" "$src/PawlyGramClipsGallery.swift" "$src/PawlyGramClipsDust.swift"
 badge=submodules/Display/Source/PawlyGramSupportBadge.swift
 settings=submodules/SettingsUI/Sources/PawlyGramClipsSettings.swift
 art=submodules/TelegramUI/Resources/Animations
@@ -29,7 +29,8 @@ xcrun swiftc -frontend -parse \
     submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift \
     submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 chat=submodules/TelegramUI/Components/ChatControllerInteraction/Sources
-xcrun swiftc -frontend -parse "$chat/ChatControllerInteraction.swift" "$chat/PawlyGramChatCovers.swift"
+xcrun swiftc -frontend -parse "$chat/ChatControllerInteraction.swift" "$chat/PawlyGramChatCovers.swift" \
+    submodules/TabBarUI/Sources/TabBarContollerNode.swift
 cat "$src/PawlyGramClipsRank.swift" "$src/PawlyGramClipsRules.swift" "$src/PawlyGramClipsFeed.swift" "$chat/PawlyGramCoverQueue.swift" > "$work/main.swift"
 # Exercise the real serializers and registry in a disposable preferences suite.
 cat >> "$work/main.swift" <<'SWIFT'
@@ -76,9 +77,42 @@ do {
     let bare = "https://www.tiktok.com/@demo/video/7300000000000000099"
     precondition(PawlyGramCoverQueue.key("https://m.tiktok.com/@demo/video/7300000000000000099?a=1#title") == bare)
     precondition(PawlyGramCoverQueue.key(bare) == bare)
+    precondition(PawlyGramCoverQueue.key(bare + "/?share=1") == bare)
+    for visible in [true, false] {
+        for allowed in [true, false] {
+            for enabled in [true, false] {
+                let expected = visible && allowed && enabled
+                precondition(PawlyGramCoverQueue.canLoadFromTikTok(visible: visible, allowed: allowed, hasLoader: enabled) == expected)
+            }
+        }
+    }
     let clip = PawlyGramClip(["id": "7300000000000000099", "author": ["uniqueId": "demo"],
         "video": ["playAddr": "https://v16.tiktokcdn.com/test.mp4", "cover": ["urlList": ["https://v16.tiktokcdn.com/thumb.jpeg"]]]])
     precondition(clip?.cover?.lastPathComponent == "thumb.jpeg")
+    let thumb = "https://p16-common-sign.tiktokcdn-eu.com/test.jpeg"
+    let postId = "7300000000000000099"
+    let otherId = "7300000000000000011"
+    func preview(_ values: [String: Any], requested: String) -> [URL] {
+        var object = values
+        object["id"] = postId
+        let payload = try! JSONSerialization.data(withJSONObject: object)
+        let json = String(decoding: payload, as: UTF8.self)
+        let page = #"<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":\#(json)}}}}</script>"#
+        return PawlyGramClip.previewCovers(Data(page.utf8), id: requested).urls
+    }
+    // Cover-only metadata may be usable even if the player needs a new page.
+    let artwork = ["video": ["cover": thumb, "originCover": thumb]]
+    precondition(preview(artwork, requested: postId).map { $0.absoluteString } == [thumb])
+    precondition(preview(artwork, requested: otherId).isEmpty)
+    precondition(preview(["video": ["cover": thumb], "privateItem": true], requested: postId).isEmpty)
+    let gallery = ["imagePost": ["images": [["imageURL": ["urlList": [thumb]]]]]]
+    precondition(preview(gallery, requested: postId).first?.absoluteString == thumb)
+    precondition(PawlyGramClip.previewRedirect(URL(string: bare + "?track=1")!, image: false)?.absoluteString == bare)
+    for bad in ["https://tiktok.com.other.invalid/example", "http://www.tiktok.com/@demo/video/7300000000000000099", "https://example.org/thumb.jpg"] {
+        let url = URL(string: bad)!
+        precondition(PawlyGramClip.previewRedirect(url, image: false) == nil)
+        precondition(PawlyGramClip.previewRedirect(url, image: true) == nil)
+    }
 }
 do {
     precondition(ClipHeart.isHeart("❤") && ClipHeart.isHeart("❤️") && !ClipHeart.isHeart("💔"))
@@ -113,6 +147,8 @@ do {
     var pgChanged = pgInitial
     precondition(pgInitial.showRelationships && pgInitial.showVoiceComments && pgInitial.showStickerComments)
     precondition(pgInitial.reactToShares && pgInitial.showShareNotes)
+    precondition(pgInitial.chatCovers)
+    pgChanged.chatCovers = false
     pgChanged.reactToShares = false
     pgChanged.showShareNotes = false
     pgChanged.ignoredCommenters = ["441": "Test"]

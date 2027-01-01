@@ -1,7 +1,7 @@
 import UIKit
 
-// Cache covers of opened clips and links sent by the local account. Reading an incoming message
-// must never contact the sender's URL or disclose a private chat to TikTok.
+// Shared, small cache for public clip artwork. Chat lifetime and visibility
+// are managed separately by the chat's own controller.
 public enum PawlyGramClipCovers {
     private static let images: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -10,9 +10,11 @@ public enum PawlyGramClipCovers {
         return cache
     }()
 
-    /// Local sender only. The completion always runs on the main queue, including
-    /// when the directory is offline or the clip has no usable thumbnail.
-    public static var request: ((Int64, String, @escaping (UIImage?) -> Void) -> Void)?
+    /// Main queue. Only a normalized clip link is passed to the account's loader.
+    /// Releasing the last subscriber cancels the outstanding network request.
+    public typealias Request = (String, @escaping (UIImage?) -> Void) -> (() -> Void)
+    public static var requests: [Int64: Request] = [:]
+    public static let preferencesChanged = Notification.Name("PawlyGramClipCoverPreferencesChanged")
     public static let changed = Notification.Name("PawlyGramClipCoverAvailable")
     public static let cleared = Notification.Name("PawlyGramClipCoversCleared")
 

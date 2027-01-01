@@ -29,6 +29,7 @@ public struct PawlyGramClipsSettings: Equatable {
     public var prepareReply = true
     public var showShareNotes = true
     public var reactToShares = true
+    public var chatCovers = true
     public var showFriends = true
     public var includeSeen = false
     public var scrub = false
@@ -88,7 +89,7 @@ public struct PawlyGramClipsSettings: Equatable {
 }
 
 private enum ClipsOption: String, CaseIterable {
-    case relationships, voiceComments, stickerComments, shareNotes, reactToShares
+    case relationships, voiceComments, stickerComments, shareNotes, reactToShares, chatCovers
     case popular, startup, privateClips, groups, channels, bots, selectedOnly
     case chatSequence, prepareReply, friends, seen, scrub, hd, fitVideo, doubleTap, haptics, mute, smallCache, history, recommendations, shuffle, likes, comments, counts, preload, speed
 
@@ -108,6 +109,7 @@ private enum ClipsOption: String, CaseIterable {
         case .prepareReply: return \.prepareReply
         case .shareNotes: return \.showShareNotes
         case .reactToShares: return \.reactToShares
+        case .chatCovers: return \.chatCovers
         case .friends: return \.showFriends
         case .seen: return \.includeSeen
         case .scrub: return \.scrub
@@ -215,6 +217,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
         case "ignore": return tile("person.crop.circle.badge.minus", .systemRed)
         case "counts": return tile("number", .systemGreen)
         case "preload": return PresentationResourcesSettings.download
+        case "chatCovers": return PresentationResourcesSettings.photosBlue
         case "speed": return tile("forward.fill", .systemBlue)
         case "friends", "add": return PresentationResourcesSettings.contacts
         case "storage", "limit": return PresentationResourcesSettings.storageUsage
@@ -421,6 +424,10 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(1, .footer(settings.reactToShares
             ? (ru ? "Лайк сохранит клип в «Нравится» и поставит ❤️ на сообщении в чате. Если в канале есть этот клип, реакция появится и там." : "Liking a clip saves it to Likes and adds a heart to the chat message and any matching channel post.")
             : (ru ? "Лайки из чатов и «Друзей» сохраняются только на этом устройстве. Уже отправленные реакции останутся в Telegram." : "Likes from chats and Friends stay on this device. Existing Telegram reactions are unchanged.")))
+        toggle(2, .chatCovers, ru ? "Обложки из TikTok" : "TikTok previews in chats")
+        row(2, .footer(ru
+            ? "Если в чате нет обложки или она загружается долго, PawlyGram запросит её у TikTok. Сервис увидит ваш IP и ссылку на клип ещё до нажатия. Текст сообщения и данные собеседника не передаются. При выключенной настройке используются только Telegram и кэш."
+            : "If a chat preview is missing or slow, PawlyGram asks TikTok for it. TikTok can see your IP and the clip link before you tap. The message text and chat details stay private. Turn this off to use only Telegram and cached previews."))
     case .discussion:
         toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
         toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")
@@ -634,7 +641,7 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.main, ["PawlyGram", "TikTok", "клипы", "clips", "история", "history", "журнал", "log", "обратная связь", "ошибки", "предложения", "сайт", "пожаловаться", "feedback", "website", "beta", "сбросить настройки", "reset settings"]),
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
-        (.feed, ["лайки", "реакции", "likes", "reactions"]),
+        (.feed, ["лайки", "реакции", "обложки", "предпросмотр", "likes", "reactions", "previews", "covers"]),
         (.discussion, ["комментарии", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
         (.playback, ["звук", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "текст сообщения", "friends", "watched", "reply", "message text"]),

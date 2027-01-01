@@ -342,7 +342,37 @@ struct PawlyGramClip {
         return 180
     }
 
-    static func readPage(_ data: Data, requestedID: String?) -> (clips: [PawlyGramClip], issue: String, providerCode: Int?) {
+    // A public post can have usable artwork even when the response contains
+    // no playable stream. Never take the first, unrelated For You thumbnail.
+    static func previewCovers(_ data: Data, id: String) -> (urls: [URL], issue: String) {
+        var covers: [URL] = []
+        let page = readPage(data, requestedID: id, onMatch: { post in
+            let author = post["author"] as? [String: Any]
+            guard post["isAd"] as? Bool != true, post["isProhibited"] as? Bool != true,
+                  post["privateItem"] as? Bool != true, post["secret"] as? Bool != true,
+                  author?["privateAccount"] as? Bool != true, author?["isEmbedBanned"] as? Bool != true else { return }
+            func add(_ raw: Any?) {
+                if let url = progressive(raw), !covers.contains(url), covers.count < 3 { covers.append(url) }
+            }
+            if let video = post["video"] as? [String: Any] {
+                for key in ["cover", "originCover", "origin_cover", "Cover", "OriginCover"] { add(video[key]) }
+            }
+            if let gallery = post["imagePost"] as? [String: Any] {
+                add(gallery["cover"])
+                if let images = gallery["images"] as? [[String: Any]], let first = images.first {
+                    add(first["imageURL"] ?? first["imageUrl"] ?? first["image_url"])
+                }
+            }
+        })
+        return (covers, page.issue.isEmpty ? "нет обложки" : page.issue)
+    }
+
+    static func previewRedirect(_ url: URL, image: Bool) -> URL? {
+        if image { return mediaURL(url.absoluteString) }
+        return postURL(url.absoluteString)
+    }
+
+    static func readPage(_ data: Data, requestedID: String?, onMatch: (([String: Any]) -> Void)? = nil) -> (clips: [PawlyGramClip], issue: String, providerCode: Int?) {
         guard data.count <= 8 * 1024 * 1024, let html = String(data: data, encoding: .utf8) else {
             return ([], "неверный размер или кодировка", nil)
         }
@@ -358,6 +388,7 @@ struct PawlyGramClip {
         func matched(_ post: Object) -> PawlyGramClip? {
             let raw = post["id"] as? String ?? (post["id"] as? NSNumber)?.stringValue
             if let requestedID, raw != requestedID { return nil }
+            onMatch?(post)
             let clip = PawlyGramClip(post)
             if clip == nil { issue = "публикация недоступна или нет подходящего медиа" }
             return clip

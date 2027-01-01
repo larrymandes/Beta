@@ -93,7 +93,7 @@ Read the [privacy policy](PRIVACY.en.md) to see who can view your comments and r
 - **On your iPhone**, settings, watch history and interests are stored separately for each Telegram account. Ranking happens on the device. Watching clips from your private chats does not train For You.
 - **Telegram** hosts channel links, reactions and discussions. The app reads the [catalog](https://t.me/pawlygramindexes) in parts and checks selected clips against their channel posts.
 - **Supporter badges** appear in chats, profiles and Clips. PawlyGram matches user IDs against the public supporter list in the catalog and caches the list on the device. Tap the dog for details.
-- **TikTok and its media servers** receive requests for public pages, covers and media. Preloading can start requests before you tap a video.
+- **TikTok and its media servers** receive requests for public pages, covers and media. Preloading can start requests before you tap a video. If Telegram has no preview or takes too long, TikTok may see your IP address and a clip link from a regular chat before you tap. To disable this, go to Clips Settings → Feed and reactions → TikTok previews in chats.
 - **Repost import** runs on request and analyzes up to 500 available reposts from a public profile. You can review the results before applying them. The JSON export contains topic weights and excludes conversations and watch history. It can still reveal your interests.
 
 <a id="help"></a>

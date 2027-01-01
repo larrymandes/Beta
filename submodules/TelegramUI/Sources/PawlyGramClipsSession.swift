@@ -213,7 +213,8 @@ final class PawlyGramClipsFeed {
     private var wantsFeed = false
     // The chat owns scheduling. Join identical requests from multiple open
     // views and keep every waiter, including while the first manifest loads.
-    private var previewWaiters: [URL: [(UIImage?) -> Void]] = [:]
+    private var previews: [URL: PGClipPreview] = [:]
+    private let previewSession = PGClipPreview.makeSession()
     private var knownRevision: UInt64?
     var disabledReason: String? { recommendations.monitor.reason }
     var permitted: Bool { recommendations.monitor.allowed && !waitingForControl }
@@ -264,7 +265,7 @@ final class PawlyGramClipsFeed {
                 failed = false
                 pump()
             }
-            for url in Array(previewWaiters.keys) where previewTasks[url] == nil { startPreview(url) }
+            for preview in Array(previews.values) where !preview.running { startPreview(preview) }
         }
     }
 
@@ -343,7 +344,6 @@ final class PawlyGramClipsFeed {
     private var reading = false
     private var resolved: [URL: (Date, PawlyGramClip)] = [:]
     private var tasks: [URL: URLSessionDataTask] = [:]
-    private var previewTasks: [URL: URLSessionDataTask] = [:]
     private var skipped = Set<URL>()
     private var slow = Set<URL>()
     private var standalone: URL?
@@ -399,7 +399,6 @@ final class PawlyGramClipsFeed {
         videoCache.cancelWarmup()
     }
 
-    private var coverGeneration = 0
     func clearCache(keepingOpenChats: Bool = false) {
         stopWarmup()
         videoCache.clear()
@@ -702,69 +701,81 @@ final class PawlyGramClipsFeed {
         }
         aliases = UserDefaults.standard.dictionary(forKey: key + ".aliases") as? [String: String] ?? [:]
         recommendations.monitor.changed = { [weak self] in self?.controlChanged() }
-        PawlyGramClipCovers.request = { [weak self] account, key, completion in
-            guard let self, self.context.account.peerId.toInt64() == account else { completion(nil); return }
-            self.requestPreview(key, completion: completion)
+        configureChatCovers(PawlyGramClipsSettings(context: context).chatCovers)
+    }
+
+    func configureChatCovers(_ enabled: Bool) {
+        let account = context.account.peerId.toInt64()
+        if enabled {
+            PawlyGramClipCovers.requests[account] = { [weak self] key, completion in
+                guard let self else { completion(nil); return {} }
+                return self.requestPreview(key, completion: completion)
+            }
+        } else {
+            PawlyGramClipCovers.requests[account] = nil
+            cancelPreviews()
         }
+        NotificationCenter.default.post(name: PawlyGramClipCovers.preferencesChanged, object: account)
     }
 
     private func cancelPreviews() {
-        coverGeneration += 1
-        let pending = previewWaiters
-        previewWaiters.removeAll()
-        for task in previewTasks.values { task.cancel() }
-        previewTasks.removeAll()
-        for callbacks in pending.values { for callback in callbacks { callback(nil) } }
-    }
-
-    private func requestPreview(_ key: String, completion: @escaping (UIImage?) -> Void) {
-        guard let url = PawlyGramClip.postURL(key) else { completion(nil); return }
-        if let image = PawlyGramClipCovers.image(for: url.absoluteString) { completion(image); return }
-        previewWaiters[url, default: []].append(completion)
-        guard previewWaiters[url]?.count == 1 else { return }
-        guard permitted else {
-            checkControl()
-            if !recommendations.monitor.checking { finishPreview(url, image: nil) }
-            return
+        let pending = previews
+        previews.removeAll()
+        for preview in pending.values {
+            preview.cancel()
+            for callback in preview.waiters.values { callback(nil) }
         }
-        startPreview(url)
     }
 
-    private func startPreview(_ url: URL) {
+    private func requestPreview(_ key: String, completion: @escaping (UIImage?) -> Void) -> () -> Void {
+        guard let url = PawlyGramClip.postURL(key) else { completion(nil); return {} }
         if let image = PawlyGramClipCovers.image(for: url.absoluteString) {
-            finishPreview(url, image: image)
-            return
+            completion(image)
+            return {}
         }
-        if let cached = resolved[url], Date().timeIntervalSince(cached.0) < 900 { loadCover(cached.1, for: url) }
-        else { resolve(url, preview: true) }
-    }
-
-    private func finishPreview(_ url: URL, image: UIImage?) {
-        previewTasks[url] = nil
-        let callbacks = previewWaiters.removeValue(forKey: url) ?? []
-        for callback in callbacks { callback(image) }
-    }
-
-    private func loadCover(_ clip: PawlyGramClip, for url: URL) {
-        if let image = PawlyGramClipCovers.image(for: clip.link.absoluteString) {
-            finishPreview(url, image: image)
-            return
+        let preview = previews[url] ?? PGClipPreview(url: url, session: previewSession) { [weak self] operation, image, message in
+            self?.finishPreview(operation, image: image, message: message)
         }
-        guard let cover = clip.cover else { finishPreview(url, image: nil); return }
-        let token = coverGeneration
-        let task = details.dataTask(with: URLRequest(url: cover, timeoutInterval: 8)) { [weak self] data, _, _ in
-            let thumbnail = data.flatMap { $0.count < 5000000 ? UIImage(data: $0) : nil }?.preparingThumbnail(of: CGSize(width: 360, height: 480))
-            DispatchQueue.main.async {
-                guard let self, self.coverGeneration == token else { return }
-                if let thumbnail {
-                    PawlyGramClipCovers.save(thumbnail, for: url.absoluteString)
-                    if clip.link != url { PawlyGramClipCovers.save(thumbnail, for: clip.link.absoluteString) }
+        let id = UUID()
+        preview.waiters[id] = completion
+        previews[url] = preview
+        if !preview.running {
+            if permitted {
+                startPreview(preview)
+            } else {
+                checkControl()
+                if !recommendations.monitor.checking && !permitted {
+                    finishPreview(preview, image: nil, message: "каталог недоступен")
                 }
-                self.finishPreview(url, image: thumbnail)
             }
         }
-        previewTasks[url] = task
-        task.resume()
+        return { [weak self, weak preview] in
+            guard let self, let preview, self.previews[url] === preview else { return }
+            preview.waiters[id] = nil
+            if preview.waiters.isEmpty {
+                self.previews[url] = nil
+                preview.cancel()
+            }
+        }
+    }
+
+    private func startPreview(_ preview: PGClipPreview) {
+        let cached = resolved[preview.url].flatMap { Date().timeIntervalSince($0.0) < 900 ? $0.1 : nil }
+        if let cached, let image = PawlyGramClipCovers.image(for: cached.link.absoluteString) {
+            finishPreview(preview, image: image, message: "кэш плеера")
+            return
+        }
+        recommendations.monitor.log.add("Обложка чата · запрос TikTok · активных \(previews.count)")
+        preview.start(cached: cached?.cover)
+    }
+
+    private func finishPreview(_ preview: PGClipPreview, image: UIImage?, message: String) {
+        guard previews[preview.url] === preview else { return }
+        previews[preview.url] = nil
+        recommendations.monitor.log.add("Обложка чата · " + message)
+        // The chat retains the compressed thumbnail. Automatic previews must
+        // not populate watch history, aliases, post selection or feed failures.
+        for callback in preview.waiters.values { callback(image) }
     }
 
     deinit {
@@ -772,6 +783,7 @@ final class PawlyGramClipsFeed {
         latest.dispose()
         lookup?.dispose()
         for request in reactionLookups.values { request.dispose() }
+        previewSession.invalidateAndCancel()
         details.invalidateAndCancel()
     }
 
@@ -1246,28 +1258,28 @@ final class PawlyGramClipsFeed {
         changed?()
     }
 
-    private func resolve(_ url: URL, preview: Bool = false) {
-        if PawlyGramClip.isPostPath(url.path) { fetch(url, canonical: url, preview: preview); return }
-        let token = preview ? coverGeneration : generation
+    private func resolve(_ url: URL) {
+        if PawlyGramClip.isPostPath(url.path) { fetch(url, canonical: url); return }
+        let token = generation
         let task = details.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] _, response, _ in
             DispatchQueue.main.async {
-                guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
+                guard let self, token == self.generation else { return }
                 guard let raw = response?.url, let link = PawlyGramClip.postURL(raw.absoluteString),
-                      PawlyGramClip.isPostPath(link.path) else { self.finish(url, nil, preview: preview); return }
-                self.fetch(url, canonical: link, preview: preview)
+                      PawlyGramClip.isPostPath(link.path) else { self.finish(url, nil); return }
+                self.fetch(url, canonical: link)
             }
         }
-        if preview { previewTasks[url] = task } else { tasks[url] = task }
+        tasks[url] = task
         task.resume()
     }
 
-    private func fetch(_ url: URL, canonical: URL, preview: Bool, retry: Bool = false, firstCode: Int? = nil) {
+    private func fetch(_ url: URL, canonical: URL, retry: Bool = false, firstCode: Int? = nil) {
         let path = canonical.path.replacingOccurrences(of: "/photo/", with: "/video/")
         let target = retry ? canonical.absoluteString : "https://www.tiktok.com" + path + "?lang=ru-RU&region=US"
-        guard let endpoint = URL(string: target) else { finish(url, nil, preview: preview); return }
+        guard let endpoint = URL(string: target) else { finish(url, nil); return }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: retry ? 8 : 7)
         request.setValue("ru-RU,ru;q=0.9,en-US;q=0.5", forHTTPHeaderField: "Accept-Language")
-        let token = preview ? coverGeneration : generation
+        let token = generation
         let start = Date()
         let task = details.dataTask(with: request) { [weak self] data, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -1276,16 +1288,16 @@ final class PawlyGramClipsFeed {
             let code = (error as? URLError)?.code
             let transient = status == 200 || status == 408 || (500...599).contains(status) || code == .timedOut || code == .networkConnectionLost
             DispatchQueue.main.async {
-                guard let self, token == (preview ? self.coverGeneration : self.generation) else { return }
+                guard let self, token == self.generation else { return }
                 let elapsed = Int(Date().timeIntervalSince(start) * 1000)
                 let result = code.map { "ошибка сети \($0.rawValue)" } ?? (status == 0 ? "нет ответа" : "HTTP \(status)")
-                if clip == nil && !preview {
+                if clip == nil {
                     let again = !retry && transient && self.permitted
                     let action = again ? "повтор по прямой ссылке" : "пропуск"
                     let reason = page.map { " · " + $0.issue } ?? ""
                     self.recommendations.monitor.log.add("Метаданные TikTok · \(result) · \(elapsed) мс · \(data?.count ?? 0) Б\(reason) · \(action)")
                     if again {
-                        self.fetch(url, canonical: canonical, preview: false, retry: true, firstCode: page?.providerCode)
+                        self.fetch(url, canonical: canonical, retry: true, firstCode: page?.providerCode)
                         return
                     }
                     if self.ranked, self.standalone == nil, self.resolved[url] == nil,
@@ -1298,33 +1310,21 @@ final class PawlyGramClipsFeed {
                     }
                 } else if retry {
                     self.recommendations.monitor.log.add("Метаданные TikTok · повтор успешен · \(elapsed) мс")
-                } else if !preview && elapsed >= 1800 {
+                } else if elapsed >= 1800 {
                     self.recommendations.monitor.log.add("Метаданные TikTok · \(result) · \(elapsed) мс · запросов \(self.tasks.count)")
                 }
-                self.finish(url, clip, preview: preview)
+                self.finish(url, clip)
             }
         }
-        if preview { previewTasks[url] = task } else { tasks[url] = task }
+        tasks[url] = task
         task.resume()
     }
 
-    private func finish(_ url: URL, _ clip: PawlyGramClip?, preview: Bool) {
+    private func finish(_ url: URL, _ clip: PawlyGramClip?) {
         if let clip, !PawlyGramClip.isPostPath(url.path), aliases[url.absoluteString] != clip.id {
             if aliases.count >= 1000, let old = aliases.keys.first { aliases[old] = nil }
             aliases[url.absoluteString] = clip.id
             UserDefaults.standard.set(aliases, forKey: localKey + ".aliases")
-        }
-        if preview {
-            if let clip {
-                if resolved[url] == nil, resolved.count < 128 {
-                    resolved[url] = (Date(), clip)
-                    if resolved[clip.link] == nil { resolved[clip.link] = (Date(), clip) }
-                }
-                loadCover(clip, for: url)
-            } else {
-                finishPreview(url, image: nil)
-            }
-            return
         }
         tasks[url] = nil
         slow.remove(url)
