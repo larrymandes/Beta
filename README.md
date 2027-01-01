@@ -13,6 +13,12 @@
 
 **PawlyGram** — неофициальный клиент [Telegram для iOS](https://github.com/TelegramMessenger/Telegram-iOS) с отдельной вкладкой **Клипы**. Откройте TikTok из переписки, посмотрите другие ролики из того же чата и нажмите на имя отправителя, чтобы ответить на исходное сообщение.
 
+https://github.com/user-attachments/assets/ac42f597-3f08-474a-ac10-b0ae58797220
+
+<p align="center">
+  <strong>Клипы на iOS</strong> · 0:24 · 🔊 Включите звук, чтобы услышать ответ пса
+</p>
+
 **Публичная бета.** В этом репозитории доступен клиент для **iOS 15 и новее**. Для [Android](https://github.com/larrymandes/PawlyGram-Android) и [Windows](https://github.com/larrymandes/PawlyGram-Desktop) уже есть отдельные репозитории. В них пока исходный код Telegram. Сборки PawlyGram для этих платформ в разработке. Следить за новостями можно на [pawlygram.lol](https://pawlygram.lol/) и в [канале проекта](https://t.me/pawlygram).
 
 Мы продолжаем дорабатывать клиент, и в бета-версии возможны ошибки. [Сообщите о проблеме или предложите улучшение](https://t.me/pawlygrambot?start=feedback). Для просмотра публичных клипов достаточно войти в Telegram. Интерфейс клипов доступен на русском и английском языках.

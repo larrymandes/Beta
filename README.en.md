@@ -13,6 +13,12 @@
 
 **PawlyGram** is an independent [Telegram for iOS](https://github.com/TelegramMessenger/Telegram-iOS) client with a **Clips** tab. Open a TikTok link, swipe through other clips from the same chat and tap the sender’s name to reply to the original message.
 
+https://github.com/user-attachments/assets/ac42f597-3f08-474a-ac10-b0ae58797220
+
+<p align="center">
+  <strong>Clips on iOS</strong> · 0:24 · 🔊 Turn on sound for the dog’s reply
+</p>
+
 **Public beta.** This repository contains the client for **iOS 15 and later**. We’ve started the [Android](https://github.com/larrymandes/PawlyGram-Android) and [Windows desktop](https://github.com/larrymandes/PawlyGram-Desktop) repositories. Both still contain upstream Telegram code. PawlyGram builds for these platforms are in development. Follow [pawlygram.lol](https://pawlygram.lol/) and the [project channel](https://t.me/pawlygram) for updates.
 
 You may encounter bugs as we improve the app. [Report a problem or suggest a feature](https://t.me/pawlygrambot?start=feedback). Sign in to Telegram to watch public clips. No TikTok account is required. The Clips interface is available in English and Russian.
