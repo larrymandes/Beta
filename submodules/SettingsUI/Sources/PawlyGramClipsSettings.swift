@@ -286,7 +286,7 @@ private struct ClipsSettingsEntry: ItemListNodeEntry {
             let choose = (arguments as! ClipsSettingsActions).choose
             return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, icon: icon(command), title: title, label: label, labelStyle: .text, sectionId: section, style: .blocks, disclosureStyle: .arrow, action: { choose(command) })
         case let .action(title, key, command):
-            if command == "settings.reset" {
+            if command == "settings.reset" || command == "comments.erase" {
                 let choose = (arguments as! ClipsSettingsActions).choose
                 return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: .destructive, alignment: .center, sectionId: section, style: .blocks, action: { choose(command) })
             }
@@ -499,6 +499,8 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         let count = settings.ignoredCommenters.count
         row(3, .choose(ru ? "Скрытые пользователи" : "Hidden users", count == 0 ? (ru ? "Нет" : "None") : String(count), "ignore"))
         row(3, .footer(ru ? "Чтобы скрыть автора, удерживайте его комментарий. Фильтры действуют только для вас в «Клипах» и не блокируют личные сообщения." : "Hold a comment to hide its author. These filters only apply to your Clips and do not block private messages."))
+        row(4, .action(ru ? "Удалить мои комментарии" : "Delete my comments", key, "comments.erase"))
+        row(4, .footer(ru ? "Сначала покажем, сколько комментариев нашли. Работает и после отзыва согласия." : "Review the number of matches before deleting. Also works after withdrawing consent."))
     case .playback:
         row(0, .header(ru ? "Звук и качество" : "Sound and quality"))
         toggle(0, .showMusic, ru ? "Музыка в меню клипа" : "Sound in the clip menu")
@@ -585,6 +587,7 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     let key = PawlyGramClipsSettings.storage(context)
     var push: ((ViewController) -> Void)?
     var confirmReset: (() -> Void)?
+    var openCleanup: (() -> Void)?
     var openProjectLink: ((String) -> Void)?
     let actions = ClipsSettingsActions(update: { option, value in
         model.current[keyPath: option.path] = value
@@ -594,6 +597,10 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
     }, choose: { command in
         if command == "feedback" || command == "website" {
             openProjectLink?(command == "feedback" ? "https://t.me/pawlygrambot?start=feedback" : "https://pawlygram.lol/")
+            return
+        }
+        if command == "comments.erase" {
+            openCleanup?()
             return
         }
         if command == "settings.reset" {
@@ -673,6 +680,10 @@ private func clipsPageController(_ page: ClipsPage, model: ClipsPreferences) -> 
             presentationData: context.sharedContext.currentPresentationData.with { $0 },
             navigationController: navigation, dismissInput: {})
     }
+    openCleanup = { [weak controller] in
+        guard let controller else { return }
+        presentPawlyGramCommentCleanup(context: context, from: controller)
+    }
     confirmReset = { [weak controller, weak model] in
         guard let model, var presenter = controller?.view.window?.rootViewController else { return }
         while let next = presenter.presentedViewController { presenter = next }
@@ -704,7 +715,7 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
         (.feed, ["лайки", "реакции", "обложки", "предпросмотр", "likes", "reactions", "previews", "covers"]),
         (.appearance, ["оформление", "вкладки", "панель", "звонки", "контакты", "прозрачность", "стекло", "сплошной фон", "прозрачный фон", "видео над комментариями", "видео над панелью", "transparency", "appearance", "tabs", "calls", "contacts", "glass", "translucent"]),
-        (.discussion, ["комментарии", "прозрачность", "стекло", "фон комментариев", "метки", "видео над комментариями", "видео над панелью", "video above comments", "transparency", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
+        (.discussion, ["комментарии", "удалить мои комментарии", "мои ответы", "delete my comments", "прозрачность", "стекло", "фон комментариев", "метки", "видео над комментариями", "видео над панелью", "video above comments", "transparency", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
         (.playback, ["звук", "музыка", "трек", "music", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "текст сообщения", "friends", "watched", "reply", "message text"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),
@@ -717,5 +728,281 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         return SettingsSearchableItem(id: "pawlygram-clips/" + page.rawValue, title: page.title(ru), alternate: words, icon: .data, breadcrumbs: path, present: { context, _, present in
             present(.push, clipsPageController(page, model: ClipsPreferences(context)))
         })
+    }
+}
+
+// The same privacy control is available from Settings, the Clips access
+// screen and the bot help link. Presenting it never starts a search or deletion.
+public func presentPawlyGramCommentCleanup(context: AccountContext, from source: UIViewController) {
+    guard var presenter = source.viewIfLoaded?.window?.rootViewController else { return }
+    while let next = presenter.presentedViewController {
+        if next is PawlyGramCommentCleanupController { return }
+        presenter = next
+    }
+    guard !(presenter is UIAlertController), !presenter.isBeingDismissed else { return }
+    source.viewIfLoaded?.endEditing(true)
+    let screen = PawlyGramCommentCleanupController(context: context)
+    presenter.present(screen, animated: true)
+}
+
+private final class PawlyGramCommentCleanupController: UIViewController {
+    private enum Stage { case intro, search, preview, deleting, done, interrupted }
+    private let context: AccountContext
+    private let ru: Bool
+    private let request = MetaDisposable()
+    private var stage: Stage = .intro
+    private var pages = [PawlyGramCommentPage]()
+    private var scanned = 0
+    private var unverified = 0
+    private var total = 0
+    private var confirmed = 0
+    private var attempted = 0
+    private var stopRequested = false
+    private var generation = 0
+    private let symbol = UIImageView()
+    private let headline = UILabel()
+    private let detail = UILabel()
+    private let note = UILabel()
+    private let meter = UIProgressView(progressViewStyle: .default)
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let primary = UIButton(type: .system)
+    private let secondary = UIButton(type: .system)
+
+    init(context: AccountContext) {
+        self.context = context
+        self.ru = context.sharedContext.currentPresentationData.with { $0.strings.primaryComponent.languageCode.lowercased().hasPrefix("ru") }
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.prefersGrabberVisible = true
+        }
+    }
+
+    required init?(coder: NSCoder) { return nil }
+    deinit { request.dispose() }
+
+    private func tr(_ russian: String, _ english: String) -> String { ru ? russian : english }
+    private var accountLabel: String {
+        tr("Аккаунт Telegram", "Telegram account") + " · " + String(context.account.peerId.id._internalGetInt64Value())
+    }
+    private var exclusions: String {
+        unverified == 0 ? "" : tr("\nДругие ветки и неподтверждённые ответы пропущены · \(unverified).",
+                                   "\nSkipped replies in other or unverified threads · \(unverified).")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemGroupedBackground
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+        let identity = UILabel()
+        identity.text = accountLabel
+        identity.textColor = .secondaryLabel
+        identity.font = .preferredFont(forTextStyle: .footnote)
+        headline.font = .preferredFont(forTextStyle: .title1)
+        headline.accessibilityTraits = .header
+        detail.font = .preferredFont(forTextStyle: .body)
+        note.font = .preferredFont(forTextStyle: .subheadline)
+        note.textColor = .secondaryLabel
+        for label in [headline, detail, note, identity] {
+            label.adjustsFontForContentSizeCategory = true
+            label.numberOfLines = 0
+            label.textAlignment = .center
+        }
+        symbol.contentMode = .scaleAspectFit
+        symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 54, weight: .medium)
+        symbol.heightAnchor.constraint(equalToConstant: 70).isActive = true
+        let card = UIStackView(arrangedSubviews: [detail, spinner, meter, note])
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 20
+        card.layer.cornerCurve = .continuous
+        card.axis = .vertical
+        card.spacing = 14
+        card.isLayoutMarginsRelativeArrangement = true
+        card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 20, leading: 18, bottom: 20, trailing: 18)
+        let stack = UIStackView(arrangedSubviews: [symbol, headline, identity, card, primary, secondary])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.setCustomSpacing(6, after: headline)
+        stack.setCustomSpacing(24, after: identity)
+        stack.setCustomSpacing(24, after: card)
+        stack.setCustomSpacing(4, after: primary)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 42),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -20),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -40),
+            primary.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+            secondary.heightAnchor.constraint(greaterThanOrEqualToConstant: 46)
+        ])
+        primary.addTarget(self, action: #selector(startOrConfirm), for: .touchUpInside)
+        secondary.addTarget(self, action: #selector(stopOrClose), for: .touchUpInside)
+        show(.intro)
+    }
+
+    private func show(_ newStage: Stage) {
+        stage = newStage
+        let busy = stage == .search || stage == .deleting
+        isModalInPresentation = busy
+        spinner.isHidden = stage != .search
+        if stage == .search { spinner.startAnimating() } else { spinner.stopAnimating() }
+        meter.isHidden = stage != .deleting
+        primary.isHidden = busy
+        secondary.isEnabled = !busy || !stopRequested
+        secondary.setTitle(busy ? tr("Остановить", "Stop") : tr("Закрыть", "Close"), for: .normal)
+        var button = UIButton.Configuration.filled()
+        button.cornerStyle = .capsule
+        button.buttonSize = .large
+        button.title = tr("Найти комментарии", "Find comments")
+        symbol.tintColor = .systemBlue
+        symbol.image = UIImage(systemName: "bubble.left.and.bubble.right.fill")
+        switch stage {
+        case .intro:
+            headline.text = tr("Мои комментарии", "My comments")
+            detail.text = tr("Найдём ваши комментарии и ответы под клипами PawlyGram, включая голосовые и стикеры. Вы увидите количество перед удалением.",
+                             "Find your comments and replies on PawlyGram clips, including voice messages and stickers. Review the count before deleting.")
+            note.text = tr("Поиск идёт в Telegram с этого аккаунта. Доступ к клипам и согласие с правилами не нужны. Личные чаты и чужие сообщения останутся без изменений.",
+                           "Search uses this Telegram account. You don't need Clips access or consent. Private chats and other people's messages stay untouched.")
+        case .search:
+            headline.text = tr("Ищем в обсуждениях", "Searching discussions")
+            detail.text = tr("Проверено сообщений · \(scanned)\nНайдено комментариев · \(total)", "Messages checked · \(scanned)\nComments found · \(total)")
+            note.text = tr("Можно остановить поиск. Пока ничего не удалено.", "You can stop the search. Nothing has been deleted.")
+        case .preview:
+            headline.text = tr("Найдено · \(total)", "Found · \(total)")
+            detail.text = tr("Проверено сообщений · \(scanned).", "Messages checked · \(scanned).") + exclusions
+            note.text = tr("Удаление действует для всех в Telegram. Пересланные копии, скриншоты и ответы других людей могут остаться. Ваше согласие не изменится.",
+                           "Deletion affects everyone in Telegram. Forwarded copies, screenshots and other people's replies may remain. Your consent stays unchanged.")
+            primary.isHidden = total == 0
+            button.baseBackgroundColor = .systemRed
+            button.title = tr("Удалить найденные", "Delete matches")
+        case .deleting:
+            headline.text = stopRequested ? tr("Останавливаем…", "Stopping…") : tr("Удаляем комментарии", "Deleting comments")
+            meter.setProgress(Float(attempted) / Float(max(total, 1)), animated: !UIAccessibility.isReduceMotionEnabled)
+            meter.accessibilityLabel = tr("Проверено при удалении", "Processed for deletion")
+            detail.text = tr("Проверено · \(attempted) из \(total)\nУдалено · \(confirmed)", "Processed · \(attempted) of \(total)\nDeleted · \(confirmed)")
+            note.text = tr("Оставьте окно открытым. При остановке текущий запрос завершится. Уже удалённое вернуть нельзя.",
+                           "Keep this sheet open. Stopping lets the current request finish. Deleted comments can't be restored.")
+        case .done:
+            let complete = total == confirmed
+            symbol.image = UIImage(systemName: complete ? "checkmark.circle.fill" : "info.circle.fill")
+            if complete { symbol.tintColor = .systemGreen }
+            headline.text = complete ? tr("Удаление завершено", "Deletion complete") : (stopRequested
+                ? tr("Удаление остановлено", "Deletion stopped")
+                : tr("Удалено не всё", "Some comments remain"))
+            detail.text = tr("Удалено · \(confirmed) из \(total)", "Deleted · \(confirmed) of \(total)") + exclusions
+            note.text = tr("Учтены только подтверждённые удаления. Новые комментарии и копии вне обсуждения не затронуты.",
+                           "Only confirmed deletions are counted. New comments and copies outside the discussion were left alone.")
+            button.title = tr("Проверить ещё раз", "Check again")
+        case .interrupted:
+            symbol.image = UIImage(systemName: "exclamationmark.circle.fill")
+            symbol.tintColor = .systemOrange
+            headline.text = tr("Проверка прервана", "Check interrupted")
+            detail.text = tr("Проверено сообщений · \(scanned)\nПодтверждено удалений · \(confirmed)", "Messages checked · \(scanned)\nConfirmed deletions · \(confirmed)")
+            note.text = tr("Telegram не подтвердил запрос. Проверьте связь и доступ к обсуждениям. Позже повторите поиск — он покажет, что осталось.",
+                           "Telegram couldn't confirm the request. Check your connection and access to the discussion. Search again later to see what remains.")
+            button.title = tr("Повторить поиск", "Search again")
+        }
+        primary.configuration = button
+    }
+
+    @objc private func startOrConfirm() {
+        switch stage {
+        case .intro, .done, .interrupted:
+            generation += 1
+            pages.removeAll()
+            scanned = 0
+            unverified = 0
+            total = 0
+            attempted = 0
+            confirmed = 0
+            stopRequested = false
+            meter.progress = 0
+            show(.search)
+            scan(after: nil)
+        case .preview:
+            guard total > 0 else { return }
+            let alert = UIAlertController(title: tr("Удалить для всех?", "Delete for everyone?"),
+                message: accountLabel + "\n" + tr("Комментарии и ответы · \(total). Отменить удаление нельзя.", "Comments and replies · \(total). This can't be undone."), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: tr("Отмена", "Cancel"), style: .cancel))
+            alert.addAction(UIAlertAction(title: tr("Удалить", "Delete"), style: .destructive) { [weak self] _ in
+                guard let self, self.stage == .preview else { return }
+                self.show(.deleting)
+                self.removePage(0)
+            })
+            present(alert, animated: true)
+        case .search, .deleting: break
+        }
+    }
+
+    @objc private func stopOrClose() {
+        if stage == .deleting {
+            stopRequested = true
+            show(.deleting)
+        } else if stage == .search {
+            generation += 1
+            request.set(nil)
+            pages.removeAll()
+            show(.intro)
+        } else {
+            dismiss(animated: true)
+        }
+    }
+
+    private func scan(after previous: PawlyGramCommentPage?) {
+        let token = generation
+        request.set((context.engine.messages.pawlyGramCommentPage(after: previous)
+            |> take(1) |> deliverOnMainQueue
+            |> timeout(45, queue: .mainQueue(), alternate: .single(nil))).start(next: { [weak self] value in
+                guard let self, self.stage == .search, self.generation == token else { return }
+                guard let page = value else { self.show(.interrupted); return }
+                self.scanned += page.checked
+                self.unverified += page.unresolved
+                self.total += page.count
+                if page.count > 0 { self.pages.append(page) }
+                if page.nextOffset != nil {
+                    self.show(.search)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        guard let self, self.stage == .search, self.generation == token else { return }
+                        self.scan(after: page)
+                    }
+                } else {
+                    self.show(.preview)
+                }
+            }))
+    }
+
+    private func removePage(_ index: Int) {
+        guard !stopRequested, index < pages.count else { show(.done); return }
+        guard viewIfLoaded?.window != nil, UIApplication.shared.applicationState == .active else {
+            stopRequested = true
+            show(.done)
+            return
+        }
+        let page = pages[index]
+        request.set((context.engine.messages.removePawlyGramComments(page)
+            |> take(1) |> deliverOnMainQueue
+            |> timeout(60, queue: .mainQueue(), alternate: .single(nil))).start(next: { [weak self] value in
+                guard let self, self.stage == .deleting else { return }
+                guard let count = value else { self.show(.interrupted); return }
+                self.attempted += page.count
+                self.confirmed += count
+                self.show(.deleting)
+                if self.stopRequested || index + 1 == self.pages.count {
+                    self.show(.done)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+                        self?.removePage(index + 1)
+                    }
+                }
+            }))
     }
 }

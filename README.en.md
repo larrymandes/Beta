@@ -78,6 +78,8 @@ This guide covers `main`. Some features may arrive in the next release. Each rel
 
 > **Comments are public.** Posting a comment sends a message from your Telegram account to the linked discussion group. Tap the sender’s name to reply in the original chat instead.
 
+Go to **Clips Settings → Comments → Delete my comments** at any time, including after withdrawing consent. Review the number of matches before confirming. [How deletion works](PRIVACY.en.md#my-comments)
+
 <a id="settings"></a>
 ## Clips Settings
 

@@ -208,6 +208,217 @@ private func mergedState(transaction: Transaction, seedConfiguration: SeedConfig
     }
 }
 
+// PawlyGram: the scope is fixed. Never accept peer or message ids from a link,
+// a bot, a local preference or a submitted manifest.
+private enum PawlyGramCommentScope {
+    static let source: Int64 = 5885121097
+    static let group: Int64 = 5650704347
+
+    static func clip(_ text: String) -> Bool {
+        let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return link.range(of: #"^https://(?:www\.)?tiktok\.com/@[A-Za-z0-9._]{1,64}/(?:video|photo)/[0-9]{12,24}/?$"#, options: .regularExpression) != nil
+    }
+
+    static func root(id: Int32, top: Int32?, reply: Int32?, isMine: Bool, sameChat: Bool) -> Int32? {
+        guard isMine, sameChat, let key = top ?? reply, key > 0, key < id else { return nil }
+        return key
+    }
+
+    static func older(_ id: Int32, than offset: Int32) -> Bool {
+        id > 0 && (offset == 0 || id < offset)
+    }
+
+    static func selected(candidates: [Int32: Int32], verified: Set<Int32>) -> [Int32: Int32] {
+        candidates.filter { verified.contains($0.value) }
+    }
+}
+// End PawlyGram comment scope
+
+/// One read-only page. The ids and account binding cannot be supplied by UI code.
+public struct PawlyGramCommentPage {
+    fileprivate let owner: PeerId
+    fileprivate let accessHash: Int64
+    fileprivate let targets: [Int32: Int32]
+    public let checked: Int
+    public let unresolved: Int
+    public let nextOffset: Int32?
+    public var count: Int { targets.count }
+}
+
+private enum PawlyGramDiscussion {
+    static let source = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(PawlyGramCommentScope.source))
+    static let group = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(PawlyGramCommentScope.group))
+
+    static func channel(_ hash: Int64) -> Api.InputChannel {
+        .inputChannel(.init(channelId: PawlyGramCommentScope.group, accessHash: hash))
+    }
+
+    static func lookup(_ account: Account) -> Signal<Int64?, NoError> {
+        // Works on a new device without a locally cached chat or a Clips session.
+        return account.network.request(Api.functions.contacts.resolveUsername(flags: 0, username: "pawlygramvideos", referer: nil), automaticFloodWait: false)
+        |> mapToSignal { result -> Signal<Int64?, MTRpcError> in
+            guard case let .resolvedPeer(value) = result, value.peer.peerId == source else { return .single(nil) }
+            for chat in value.chats {
+                guard case let .channel(info) = chat, info.id == PawlyGramCommentScope.source,
+                      let hash = info.accessHash else { continue }
+                let input = Api.InputChannel.inputChannel(.init(channelId: PawlyGramCommentScope.source, accessHash: hash))
+                return account.network.request(Api.functions.channels.getFullChannel(channel: input), automaticFloodWait: false)
+                |> map { response -> Int64? in
+                    guard case let .chatFull(full) = response,
+                          case let .channelFull(link) = full.fullChat,
+                          link.linkedChatId == PawlyGramCommentScope.group else { return nil }
+                    for other in full.chats {
+                        if case let .channel(c) = other, c.id == PawlyGramCommentScope.group, let access = c.accessHash {
+                            return access
+                        }
+                    }
+                    return nil
+                }
+            }
+            return .single(nil)
+        }
+        |> `catch` { _ -> Signal<Int64?, NoError> in .single(nil) }
+    }
+
+    static func messages(_ value: Api.messages.Messages) -> [Api.Message]? {
+        switch value {
+        case let .channelMessages(x): return x.messages
+        case let .messages(x): return x.messages
+        case let .messagesSlice(x): return x.messages
+        case .messagesNotModified: return nil
+        }
+    }
+
+    static func read(_ account: Account, hash: Int64, ids: Set<Int32>) -> Signal<[Api.Message]?, NoError> {
+        guard !ids.isEmpty else { return .single([]) }
+        guard ids.count <= 100, ids.allSatisfy({ $0 > 0 }) else { return .single(nil) }
+        let keys = ids.sorted().map { Api.InputMessage.inputMessageID(.init(id: $0)) }
+        return account.network.request(Api.functions.channels.getMessages(channel: channel(hash), id: keys), automaticFloodWait: false)
+        |> map { messages($0) }
+        |> `catch` { _ -> Signal<[Api.Message]?, NoError> in .single(nil) }
+    }
+
+    static func target(_ item: Api.Message, owner: PeerId) -> (Int32, Int32)? {
+        guard case let .message(m) = item, m.peerId.peerId == group,
+              let reply = m.replyTo, case let .messageReplyHeader(header) = reply,
+              let root = PawlyGramCommentScope.root(id: m.id, top: header.replyToTopId, reply: header.replyToMsgId,
+                  isMine: m.fromId?.peerId == owner,
+                  sameChat: header.replyToPeerId == nil || header.replyToPeerId?.peerId == group) else { return nil }
+        return (m.id, root)
+    }
+
+    static func isRoot(_ item: Api.Message) -> Int32? {
+        guard case let .message(m) = item, m.peerId.peerId == group, m.fromId?.peerId == source,
+              let forward = m.fwdFrom, case let .messageFwdHeader(f) = forward,
+              f.fromId?.peerId == source, (f.channelPost ?? 0) > 0,
+              PawlyGramCommentScope.clip(m.message) else { return nil }
+        return m.id
+    }
+}
+
+public extension TelegramEngine.Messages {
+    func pawlyGramCommentPage(after previous: PawlyGramCommentPage?) -> Signal<PawlyGramCommentPage?, NoError> {
+        let account = self.account
+        let offset: Int32
+        let lookup: Signal<Int64?, NoError>
+        if let previous {
+            guard previous.owner == account.peerId, let next = previous.nextOffset else { return .single(nil) }
+            offset = next
+            lookup = .single(previous.accessHash)
+        } else {
+            offset = 0
+            lookup = PawlyGramDiscussion.lookup(account)
+        }
+        return lookup |> mapToSignal { hash -> Signal<PawlyGramCommentPage?, NoError> in
+            guard let hash else { return .single(nil) }
+            let peer = Api.InputPeer.inputPeerChannel(.init(channelId: PawlyGramCommentScope.group, accessHash: hash))
+            return account.network.request(Api.functions.messages.search(flags: 1, peer: peer, q: "", fromId: .inputPeerSelf,
+                savedPeerId: nil, savedReaction: nil, topMsgId: nil, filter: .inputMessagesFilterEmpty,
+                minDate: 0, maxDate: 0, offsetId: offset, addOffset: 0, limit: 100, maxId: 0, minId: 0, hash: 0),
+                automaticFloodWait: false)
+            |> map { PawlyGramDiscussion.messages($0) }
+            |> `catch` { _ -> Signal<[Api.Message]?, NoError> in .single(nil) }
+            |> mapToSignal { result -> Signal<PawlyGramCommentPage?, NoError> in
+                guard let result else { return .single(nil) }
+                var scanned = Set<Int32>()
+                var candidates = [Int32: Int32]()
+                for item in result {
+                    let id: Int32
+                    switch item {
+                    case let .message(x): id = x.id
+                    case let .messageEmpty(x): id = x.id
+                    case let .messageService(x): id = x.id
+                    }
+                    guard PawlyGramCommentScope.older(id, than: offset), scanned.insert(id).inserted else { continue }
+                    if let (_, root) = PawlyGramDiscussion.target(item, owner: account.peerId) { candidates[id] = root }
+                }
+                guard result.isEmpty || !scanned.isEmpty else { return .single(nil) }
+                // A short page need not be the last one. Continue until an empty response.
+                return PawlyGramDiscussion.read(account, hash: hash, ids: Set(candidates.values))
+                |> map { roots -> PawlyGramCommentPage? in
+                    guard let roots else { return nil }
+                    let valid = Set(roots.compactMap(PawlyGramDiscussion.isRoot))
+                    let selected = PawlyGramCommentScope.selected(candidates: candidates, verified: valid)
+                    return PawlyGramCommentPage(owner: account.peerId, accessHash: hash, targets: selected,
+                        checked: scanned.count, unresolved: candidates.count - selected.count, nextOffset: scanned.min())
+                }
+            }
+        }
+    }
+
+    /// Recheck the author and thread immediately before issuing an explicit, bounded delete.
+    /// Only clear local rows after Telegram confirms the request and a read verifies absence.
+    func removePawlyGramComments(_ page: PawlyGramCommentPage) -> Signal<Int?, NoError> {
+        let account = self.account
+        guard page.owner == account.peerId, (1...100).contains(page.count) else { return .single(nil) }
+        let ids = Set(page.targets.keys)
+        let hash = page.accessHash
+        return PawlyGramDiscussion.read(account, hash: hash, ids: ids)
+        |> mapToSignal { latest -> Signal<Int?, NoError> in
+            guard let latest else { return .single(nil) }
+            var verified = Set<Int32>()
+            for item in latest {
+                if let (id, root) = PawlyGramDiscussion.target(item, owner: account.peerId), page.targets[id] == root {
+                    verified.insert(id)
+                }
+            }
+            // The signed-in author and the root must still match the approved snapshot.
+            let targets = verified.sorted()
+            guard !targets.isEmpty else { return .single(0) }
+            return account.network.request(Api.functions.channels.deleteMessages(channel: PawlyGramDiscussion.channel(hash), id: targets), automaticFloodWait: false)
+            |> map { response -> Bool in
+                switch response {
+                case let .affectedMessages(change):
+                    account.stateManager.addUpdateGroups([.updateChannelPts(channelId: PawlyGramCommentScope.group, pts: change.pts, ptsCount: change.ptsCount)])
+                }
+                return true
+            }
+            |> `catch` { _ -> Signal<Bool, NoError> in .single(false) }
+            |> mapToSignal { acknowledged -> Signal<Int?, NoError> in
+                guard acknowledged else { return .single(nil) }
+                return PawlyGramDiscussion.read(account, hash: hash, ids: Set(targets))
+                |> mapToSignal { remaining -> Signal<Int?, NoError> in
+                    guard let remaining else { return .single(nil) }
+                    var gone = Set(targets)
+                    for item in remaining {
+                        switch item {
+                        case let .message(m): gone.remove(m.id)
+                        case let .messageService(m): gone.remove(m.id)
+                        case .messageEmpty: break
+                        }
+                    }
+                    guard !gone.isEmpty else { return .single(0) }
+                    let deleted = gone.map { MessageId(peerId: PawlyGramDiscussion.group, namespace: Namespaces.Message.Cloud, id: $0) }
+                    return account.postbox.transaction { transaction -> Int? in
+                        self.deleteMessages(transaction: transaction, ids: deleted)
+                        return deleted.count
+                    }
+                }
+            }
+        }
+    }
+}
+
 public extension TelegramEngine.Messages {
     // Use the channel post as the read key. Telegram returns comments with
     // message ids belonging to the linked discussion group.

@@ -70,6 +70,14 @@ To serve the site, the host receives request data including your IP address, req
 
 ## How can I correct or delete my data?
 
+### My comments
+
+In PawlyGram for iOS, go to Settings → Clips Settings → Comments → Delete my comments. If Clips is locked, choose My comments on the access screen. You can also send /mycomments to @pawlygrambot for instructions. This works at any time, including after withdrawing consent. Using /withdraw leaves comments in place. Deleting comments leaves your consent unchanged.
+
+On request, the app searches Telegram for messages from the current account in the discussion group and checks which belong to PawlyGram clips. The list stays in app memory and is never sent to the bot. You see the number of matching comments and replies, including voice messages and stickers. Only after you confirm will the app request permanent deletion for everyone. Stopping prevents further requests. A pending request may still complete.
+
+Only accessible Telegram history is searched. Messages may remain if a thread is unavailable, the author or original post cannot be verified, or Telegram rejects a request. Run the search again after an interruption. Messages sent as a channel, other people's replies, forwarded copies and screenshots may remain.
+
 Use the message menu to delete your own comment if Telegram permits it. Otherwise, send the message link to a moderator. Uninstalling the app leaves public messages in place.
 
 To ask what data the project holds about you, request correction or deletion, withdraw consent or raise a privacy concern, contact [@fucklarin](https://t.me/fucklarin) from the relevant account. Describe your request and include a ticket number or message link if available. Keep personal details out of public comments and GitHub issues.

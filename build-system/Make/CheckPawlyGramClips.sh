@@ -48,6 +48,30 @@ sed -n '/^public struct PawlyGramClipsSettings:/,/^private struct ClipsSettingsA
     | sed '/^private struct ClipsSettingsActions {/d;s/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
 sed -n '/^public enum PawlyGramSupporters {/,/^}/p' "$badge" \
     | sed 's/UserDefaults.standard/pgDefaults/g' >> "$work/main.swift"
+# Exercise the exact scope constraints without issuing any deletion or network call.
+sed -n '/^private enum PawlyGramCommentScope {/,/^}/p' \
+    submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift >> "$work/main.swift"
+cat >> "$work/main.swift" <<'SWIFT'
+do {
+    typealias Scope = PawlyGramCommentScope
+    precondition(Scope.source == PGChannels.source && Scope.group != Scope.source)
+    precondition(Scope.clip("https://www.tiktok.com/@demo/video/7580000000000000001"))
+    precondition(Scope.clip("https://www.tiktok.com/@demo/photo/7580000000000000001"))
+    precondition(!Scope.clip("https://www.tiktok.com.example.org/@demo/video/7580000000000000001"))
+    precondition(!Scope.clip("Group rules"))
+    precondition(Scope.root(id: 101, top: nil, reply: 5, isMine: true, sameChat: true) == 5)
+    precondition(Scope.root(id: 103, top: 5, reply: 99, isMine: true, sameChat: true) == 5)
+    precondition(Scope.root(id: 103, top: nil, reply: nil, isMine: true, sameChat: true) == nil)
+    precondition(Scope.root(id: 103, top: 5, reply: 99, isMine: false, sameChat: true) == nil)
+    precondition(Scope.root(id: 103, top: 5, reply: 99, isMine: true, sameChat: false) == nil)
+    precondition(Scope.root(id: 103, top: 103, reply: 5, isMine: true, sameChat: true) == nil)
+    precondition(Scope.selected(candidates: [101: 5, 103: 5, 104: 6], verified: [5]) == [101: 5, 103: 5])
+    precondition(Scope.selected(candidates: [101: 5], verified: []).isEmpty)
+    precondition(Scope.older(103, than: 0) && Scope.older(80, than: 103))
+    precondition(!Scope.older(0, than: 0) && !Scope.older(103, than: 103) && !Scope.older(104, than: 103))
+    print("PawlyGram comment ownership, clip roots and pagination passed")
+}
+SWIFT
 # Exercise the exact RPC classification and counter model used by the app.
 sed -n '/^public enum ClipReactionStatus: String {/,/^}/p' \
     submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift >> "$work/main.swift"

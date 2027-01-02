@@ -693,7 +693,11 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
             else { self.checkClipAccess(explicit: true) }
         }
         statusPanel.external = { [weak self] in
-            guard let self, let link = self.pendingOpen?.url else { return }
+            guard let self else { return }
+            guard let link = self.pendingOpen?.url else {
+                if !self.feed.hasAccess { presentPawlyGramCommentCleanup(context: self.context, from: self) }
+                return
+            }
             self.pendingOpen = nil
             self.render()
             UIApplication.shared.open(link)
@@ -1392,7 +1396,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
                     ("checkmark.shield.fill", tr("Бот сохранит ваш Telegram ID, дату и версию правил. После согласия вернитесь сюда.", "The bot records your Telegram ID, time and rules version. Come back after accepting."))
                 ], button: tr("Открыть правила в боте", "Review rules in the bot"),
                 alternative: feed.checkingAccess ? tr("Проверяем…", "Checking…") : tr("Проверить доступ", "Check access"),
-                openLink: pendingOpen == nil ? nil : tr("Открыть ссылку вне PawlyGram", "Open link outside PawlyGram"))
+                openLink: pendingOpen == nil ? tr("Мои комментарии", "My comments") : tr("Открыть ссылку вне PawlyGram", "Open link outside PawlyGram"))
             return
         }
         statusPanel.isHidden = true

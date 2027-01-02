@@ -16,6 +16,7 @@ import PresentationDataUtils
 import UrlWhitelist
 import OpenUserGeneratedUrl
 import DebugSettingsUI
+import SettingsUI
 import MessageWidget
 
 public struct ParsedSecureIdUrl {
@@ -380,6 +381,13 @@ func openExternalUrlImpl(context: AccountContext, urlContext: OpenURLContext, ur
 }
 
 private func openCheckedExternalUrl(context: AccountContext, urlContext: OpenURLContext, url: String, forceExternal: Bool, presentationData: PresentationData, navigationController: NavigationController?, dismissInput: @escaping () -> Void) {
+    if !forceExternal, url == "https://pawlygram.lol/privacy.html#my-comments", let navigationController {
+        // A public help link can only open the explanation. Both search and
+        // removal require separate, explicit taps by the current account.
+        dismissInput()
+        presentPawlyGramCommentCleanup(context: context, from: navigationController)
+        return
+    }
     if !forceExternal, let clip = PawlyGramClip.postURL(url),
        let root = TelegramRootController.clipRoots.object(forKey: context.account) {
         var sourceMessage: EngineMessage?
