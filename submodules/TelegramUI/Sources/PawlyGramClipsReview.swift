@@ -10,6 +10,34 @@ struct PGReviewCard {
     let link: URL
     let suggested: [UInt16]
 
+    var batch = false
+    var approved = false
+    struct Key: Hashable {
+        let message: EngineMessage.Id
+        let number: Int
+        let version: Int
+    }
+    var key: Key { Key(message: source.id, number: number, version: version) }
+
+    private init(_ source: EngineMessage, entry: PGSubmission) {
+        self.source = source
+        number = entry.number
+        version = entry.version
+        link = entry.link
+        suggested = entry.topics
+        approved = entry.approved
+        batch = true
+    }
+
+    static func submissions(_ message: EngineMessage, opened: URL) -> [PGReviewCard]? {
+        guard message.id.peerId.namespace == Namespaces.Peer.CloudUser,
+              message.id.peerId.id._internalGetInt64Value() == 9011045578,
+              message.author?.id == message.id.peerId,
+              message.forwardInfo == nil, message.id.namespace == Namespaces.Message.Cloud,
+              let rows = PGSubmission.parse(message.text, opened: opened) else { return nil }
+        return rows.map { PGReviewCard(message, entry: $0) }
+    }
+
     init?(_ message: EngineMessage) {
         guard message.id.peerId.namespace == Namespaces.Peer.CloudUser,
               message.id.peerId.id._internalGetInt64Value() == 9011045578,
@@ -120,11 +148,11 @@ final class PGEditorSession {
 
 final class PGReviewBar: PGReviewControls {
     private var ru = false
-    private var edits = [EngineMessage.Id: [UInt16]]()
-    private var handled = Set<EngineMessage.Id>()
+    private var edits = [PGReviewCard.Key: [UInt16]]()
+    private var handled = Set<PGReviewCard.Key>()
     let editor = PGEditorSession()
     private let nextCard = MetaDisposable()
-    private var waiting: EngineMessage.Id?
+    private var waiting: PGReviewCard.Key?
     private var card: PGReviewCard?
     var pick: ((PGTopicPicker) -> Void)?
     var done: ((PGReviewCard, PGReviewCard?) -> Void)?
@@ -140,7 +168,7 @@ final class PGReviewBar: PGReviewControls {
     deinit { nextCard.dispose() }
     private func labels(_ card: PGReviewCard) -> [UInt16] {
         let names = PGTopics.shared?.names ?? [:]
-        return Array((edits[card.source.id] ?? card.suggested).filter { names[$0] != nil }.prefix(8))
+        return Array((edits[card.key] ?? card.suggested).filter { names[$0] != nil }.prefix(8))
     }
     func update(_ card: PGReviewCard?, russian: Bool, hidden: Bool) {
         self.card = card
@@ -151,30 +179,40 @@ final class PGReviewBar: PGReviewControls {
         let selected = labels(card)
         var topic = selected.first.flatMap { PGTopics.shared?.names[$0] } ?? (ru ? "Выбрать темы" : "Select topics")
         if selected.count > 1 { topic += " +\(selected.count - 1)" }
-        showReview(topic: topic, finished: handled.contains(card.source.id), busy: waiting != nil, russian: ru)
+        showReview(topic: topic, finished: handled.contains(card.key), busy: waiting != nil, russian: ru)
     }
     private func selectTopics() {
         guard let card, let topics = PGTopics.shared else { return }
         pick?(PGTopicPicker(topics: topics, selected: labels(card), russian: ru) { [weak self] selected in
-            guard let self, self.card?.source.id == card.source.id else { return }
-            self.edits[card.source.id] = selected
+            guard let self, self.card?.key == card.key else { return }
+            self.edits[card.key] = selected
             self.update(card, russian: self.ru, hidden: self.isHidden)
         })
     }
     private func send(_ action: PGReviewDecision) {
         guard let card, let context, waiting == nil else { return }
+        if card.batch && action == .skip { complete(card, nil); return }
         let selected = action == .approve ? labels(card) : []
         if action == .approve, selected.isEmpty { selectTopics(); return }
         let labelsText = selected.isEmpty ? "-" : selected.map { String($0) }.joined(separator: ",")
-        waiting = card.source.id
+        waiting = card.key
         update(card, russian: ru, hidden: false)
         editor.send("\(action.rawValue) \(card.number) \(card.version) \(labelsText)", reply: card.source.id, context: context) { [weak self] result in
             guard let self else { return }
+            if card.batch {
+                guard result == "saved" else {
+                    self.failed(result == "error" ? (self.ru ? "Заявка изменилась. Обновите /submissions" : "Refresh /submissions") : nil)
+                    return
+                }
+                self.handled.insert(card.key)
+                self.complete(card, nil)
+                return
+            }
             guard let result, let number = Int(result), number >= 0 else {
                 self.failed(result == "error" ? (self.ru ? "Карточка устарела или изменились темы. Откройте /review" : "Check the latest card in /review") : nil)
                 return
             }
-            if action != .skip { self.handled.insert(card.source.id) }
+            if action != .skip { self.handled.insert(card.key) }
             guard number > 0 else { self.complete(card, nil); return }
             self.find(number, after: card, attempt: 0)
         }
@@ -187,12 +225,12 @@ final class PGReviewBar: PGReviewControls {
     private func complete(_ from: PGReviewCard, _ next: PGReviewCard?) {
         waiting = nil
         update(card, russian: ru, hidden: isHidden)
-        if card?.source.id == from.source.id && !isHidden { done?(from, next) }
+        if card?.key == from.key && !isHidden { done?(from, next) }
     }
     private func find(_ number: Int, after source: PGReviewCard, attempt: Int) {
         guard let context else { failed(nil); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + [0.55, 1.0, 2.0, 3.0][attempt]) { [weak self] in
-            guard let self, self.waiting == source.source.id else { return }
+            guard let self, self.waiting == source.key else { return }
             let peer = source.source.id.peerId
             self.nextCard.set((context.engine.messages.clipHistory(peer: peer)
             |> take(1) |> deliverOnMainQueue).start(next: { [weak self] result in

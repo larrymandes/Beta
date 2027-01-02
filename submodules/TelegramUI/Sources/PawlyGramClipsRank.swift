@@ -283,15 +283,25 @@ struct PGInterests: Codable {
     var taxonomy = "pawlygram-v3"
     var topics: [String: Double] = [:]
 
+    mutating func mergeTopics(known: Set<UInt16>) {
+        for (old, target) in PGTopics.aliases where !known.contains(old) && known.contains(target) {
+            guard let value = topics.removeValue(forKey: String(old)) else { continue }
+            let key = String(target)
+            if abs(value) > abs(topics[key] ?? 0) { topics[key] = value }
+        }
+    }
+
     static func decode(_ data: Data, known: Set<UInt16>) throws -> PGInterests {
         guard data.count <= 131072 else { throw PGSnapshot.Failure.length }
-        let value = try JSONDecoder().decode(PGInterests.self, from: data)
+        var value = try JSONDecoder().decode(PGInterests.self, from: data)
         guard value.version == 1, value.taxonomy == "pawlygram-v3",
-              !value.topics.isEmpty, value.topics.count <= known.count else { throw PGSnapshot.Failure.version }
+              !value.topics.isEmpty, value.topics.count <= known.count + PGTopics.aliases.count else { throw PGSnapshot.Failure.version }
         for (key, weight) in value.topics {
-            guard let tag = UInt16(key), String(tag) == key, known.contains(tag),
+            guard let tag = UInt16(key), String(tag) == key,
+                  known.contains(tag) || PGTopics.aliases[tag].map({ known.contains($0) }) == true,
                   weight.isFinite, abs(weight) <= 12 else { throw PGSnapshot.Failure.dictionary }
         }
+        value.mergeTopics(known: known)
         return value
     }
 }
@@ -359,6 +369,28 @@ struct PGHistory: Codable {
     var hiddenTags = Set<UInt16>()
     var hiddenAuthors = Set<UInt64>()
     var authorNames = [UInt64: String]()
+
+    // Fold old positive and negative signals once without multiplying the
+    // influence of a clip that carried both the child and its parent.
+    mutating func mergeTopics(known: Set<UInt16>) {
+        let map = PGTopics.aliases.filter { !known.contains($0.key) && known.contains($0.value) }
+        guard !map.isEmpty else { return }
+        imported.mergeTopics(known: known)
+        func merged(_ source: [UInt16: Double]) -> [UInt16: Double] {
+            var result = [UInt16: Double]()
+            for key in source.keys.sorted() {
+                let target = map[key] ?? key
+                if let value = source[key], abs(value) > abs(result[target] ?? 0) { result[target] = value }
+            }
+            return result
+        }
+        // Do not turn a single hidden artist into a ban on an entire genre.
+        if map[103] == 28, hiddenTags.remove(103) != nil { hiddenTags.insert(28) }
+        if let old = adjustments { adjustments = merged(old) }
+        for id in Array(events.keys) {
+            if let old = events[id]?.features { events[id]?.features = merged(old) }
+        }
+    }
 
     mutating func setHiddenCreators(_ creators: [UInt64: String], hidden: Bool) {
         for (id, name) in creators where id != 0 {

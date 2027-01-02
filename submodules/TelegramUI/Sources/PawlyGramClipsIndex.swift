@@ -407,6 +407,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                     }
                 }
             }
+            if let topics = PGTopics.shared { state.mergeTopics(known: Set(topics.names.keys)) }
             let history = state
             let cached = try? Data(contentsOf: directory.appendingPathComponent("catalog.bin"))
             let ranker = cached.flatMap { try? PGSnapshot.read($0, source: PGChannels.source, newerThan: 0) }.map(PGRanker.init)

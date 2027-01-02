@@ -231,6 +231,23 @@ precondition(PGControl.document(pgNewData + Data([32]), filename: pgFilename) ==
 precondition(pgNew.requiresUpdate(build: 3783) && !pgNew.requiresUpdate(build: 3784))
 precondition(!pgHeader.requiresUpdate(build: 3782))
 let pgSubjects = PGDirectory.read(pgNewData, control: pgNew, message: 90)!.subjects!
+let pgReviewURL = URL(string: "https://www.tiktok.com/@demo/video/7580000000000000001")!
+let pgEnvelope = "Заявки PawlyGram · №8\n\(pgReviewURL.absoluteString)\nОткрыть\n47.1.r - @demo/v/7580000000000000001\n48.2.a 28,107 @other/p/7580000000000000002"
+let pgBatch = PGSubmission.parse(pgEnvelope, opened: pgReviewURL)
+precondition(pgBatch?.count == 2 && pgBatch?.first?.approved == false)
+precondition(pgBatch?.last?.topics == [28,107] && pgBatch?.last?.approved == true)
+precondition(PGSubmission.parse(pgEnvelope + "\n47.1.r - @demo/v/7580000000000000001", opened: pgReviewURL) == nil)
+precondition(PGSubmission.parse(pgEnvelope.replacingOccurrences(of: "28,107", with: "0"), opened: pgReviewURL) == nil)
+precondition(PGSubmission.parse(pgEnvelope.replacingOccurrences(of: "demo/v/", with: "other/v/"), opened: pgReviewURL) == nil)
+precondition(PGTopics.shared?.names.count == 89 && PGTopics.shared?.names[103] == nil)
+precondition(PGTopics.shared?.search("#hotline_miami").contains(1) == true)
+let pgChecks = PGTopics.shared!.classify(["desc":"#hotline_miami #ванпанчмен #грустноещп"])
+precondition(pgChecks[1] != nil && pgChecks[108] != nil && pgChecks[28] != nil && pgChecks[103] == nil)
+var pgMigrated = PGHistory()
+pgMigrated.hiddenTags.insert(103)
+pgMigrated.imported.topics = ["103": 3.0, "28": 2.0]
+pgMigrated.mergeTopics(known: Set(PGTopics.shared!.names.keys))
+precondition(pgMigrated.imported.topics == ["28":3.0] && pgMigrated.hiddenTags == Set<UInt16>([28]))
 PGTopics.install(pgSubjects, revision: pgNew.revision)
 precondition(PGTopics.shared?.search("#cars") == [999])
 precondition(PGTopics.shared?.names[101] == nil)

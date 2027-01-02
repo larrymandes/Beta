@@ -56,6 +56,12 @@ When you write to the bot, Telegram provides the message and sender details. The
 
 The working database is cleaned at startup and hourly while the bot runs. These time periods apply to that database. Cleanup does not erase Telegram messages or separate database backups. Only the owner can manage feedback. The bot checks access to individual tickets in the private chat.
 
+When you suggest reposts, the bot checks up to 50 public posts from the profile you specify. It keeps the handle, your Telegram ID, requested count and job result until the next cleanup after 7 days. The owner can browse the submitted links, edit topics and approve or reject clips. The feed does not identify who submitted them. Individual clips follow the retention periods above. When you start the bot from the report menu, Telegram sends it the clip ID. You can review the message with the link and cancel before sending it to the owner.
+
+For You includes public TikTok clips from reposts and user submissions. Some clips are selected automatically without prior review. You may encounter controversial opinions, political topics or upsetting footage. Inclusion in the feed does not imply endorsement by PawlyGram.
+
+Use **••• → Report clip** or send a link and a short explanation via /report in [@pawlygrambot](https://t.me/pawlygrambot). Please avoid forwarding the footage. The project owner will review the report and may remove the clip from PawlyGram recommendations. To report the original, contact TikTok.
+
 ## How does the website work?
 
 The demo uses fictional profiles. What you type stays in tab memory until you reload. The site does not send demo messages to Telegram or the bot. Your browser saves your language choice in local storage. Clear site data to reset it.

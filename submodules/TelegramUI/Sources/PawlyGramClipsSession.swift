@@ -398,12 +398,13 @@ final class PawlyGramClipsFeed {
     private var ranked: Bool { scope != nil || (personalize && !shuffle && !friends && !likedOnly) }
     private var selectionHasOverflow = false
     var finishedCatalog: Bool {
+        if !submissions.isEmpty { return !loading && items.count + skipped.count >= submissions.count }
         if scope != nil && selectionHasOverflow { return false }
         if scope == nil && shuffle && !friends && !likedOnly { return exhausted && !failed }
         return ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed
     }
     var canReplay: Bool {
-        scope == nil && permitted && finishedCatalog && !loading &&
+        !isSelection && permitted && finishedCatalog && !loading &&
             recommendations.history.events.contains(where: { entry in
                 let event = entry.value
                 return event.excludedAsSeen && event.mark >= 0 && !event.liked && !self.recommendations.savedLikes.contains(entry.key)
@@ -450,7 +451,13 @@ final class PawlyGramClipsFeed {
     private var beforeLimit = 1
     private var beforeCount = 0
     var anchored: Bool { chatAnchor != nil }
+    private(set) var submissions: [PGReviewCard] = []
+    var isSelection: Bool { scope != nil || !submissions.isEmpty }
+    func submission(_ clip: PawlyGramClip) -> PGReviewCard? {
+        submissions.first { $0.link.lastPathComponent == clip.id }
+    }
     var reviewing: Bool {
+        if !submissions.isEmpty { return true }
         guard let chatAnchor, let card = PGReviewCard(chatAnchor) else { return false }
         return card.link == standalone
     }
@@ -567,6 +574,7 @@ final class PawlyGramClipsFeed {
     }
 
     func markSeen(_ key: String) {
+        guard !reviewing else { return }
         let path = libraryKey + ".seen"
         var ids = UserDefaults.standard.stringArray(forKey: path) ?? []
         guard !ids.contains(key) else { return }
@@ -697,7 +705,7 @@ final class PawlyGramClipsFeed {
 
     private func readFriends() {
         guard !anchored else { return }
-        guard !reading, !friendEnd, pageBudget > 0, let filter = friendFilter else { return }
+        guard submissions.isEmpty, !reading, !friendEnd, pageBudget > 0, let filter = friendFilter else { return }
         guard hasFriendSources else { friendEnd = true; return }
         reading = true
         pageBudget -= 1
@@ -715,6 +723,7 @@ final class PawlyGramClipsFeed {
             for raw in batch.messages {
                 let message = EngineMessage(raw)
                 guard message.id.peerId != self.chatAnchor?.id.peerId, PGReviewCard(message) == nil,
+                      !message.text.hasPrefix("Заявки PawlyGram · №"),
                       message.timestamp >= (self.friendSince ?? 0), self.accepts(message, filter: filter),
                       let link = PawlyGramClip.firstPost(in: message.text) else { continue }
                 let key = Self.friendKey(message.id)
@@ -732,7 +741,7 @@ final class PawlyGramClipsFeed {
         failures = 0
         failed = false
         exhausted = false
-        friendEnd = false
+        friendEnd = !submissions.isEmpty
         if anchored {
             earlier.failed = false
             later.failed = false
@@ -941,13 +950,14 @@ final class PawlyGramClipsFeed {
         self.shuffle = shuffle
         lookAhead = preload ? 7 : 2
         let target = max(0, index - beforeCount) + lookAhead
-        limit = scope == nil ? target : max(limit, target)
+        limit = isSelection ? max(limit, target) : target
     }
 
-    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, scope: PGRanker.Scope? = nil) {
+    func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, scope: PGRanker.Scope? = nil, submissions: [PGReviewCard] = []) {
         guard hasAccess else { return }
         warmingStartup = false
         self.friends = friends
+        self.submissions = submissions
         recommendations.reset(scope: scope)
         selectionHasOverflow = false
         if !liked && !friends { recommendations.reloadNeeded = false }
@@ -961,7 +971,11 @@ final class PawlyGramClipsFeed {
         beforeCount = 0
         if let chatAnchor { friendMessages[Self.friendKey(chatAnchor.id)] = chatAnchor }
         friendState = nil
-        friendEnd = false
+        friendEnd = !submissions.isEmpty
+        for card in submissions {
+            // Key by clip rather than the shared envelope. No chat reactions or history.
+            friendRows.append(("submission." + String(card.number), card.link))
+        }
         pageBudget = 4
         let filter = PawlyGramClipsSettings(context: context)
         friendFilter = friends ? filter : nil
@@ -993,7 +1007,7 @@ final class PawlyGramClipsFeed {
         slow.removeAll()
         failures = 0
         items.removeAll()
-        limit = scope == nil ? lookAhead : PGRanker.Scope.gridPageSize
+        limit = isSelection ? PGRanker.Scope.gridPageSize : lookAhead
         failed = false
         if reload {
             let rejectedIDs = Set(rejected.keys)
@@ -1022,16 +1036,17 @@ final class PawlyGramClipsFeed {
     }
 
     var selectionUnavailable: Int {
-        scope == nil ? 0 : skipped.count + recommendations.missingPosts
+        if !submissions.isEmpty { return skipped.count }
+        return scope == nil ? 0 : skipped.count + recommendations.missingPosts
     }
 
     // Request more grid cells without advancing the watch cursor. A manual
     // continuation after a failed batch keeps all verified playable clips.
     func extendSelection() {
-        guard scope != nil, permitted, !loading else { return }
+        guard isSelection, permitted, !loading else { return }
         failures = 0
         failed = false
-        recommendations.retryCatalog()
+        if submissions.isEmpty { recommendations.retryCatalog() }
         limit = max(limit, items.count + PGRanker.Scope.gridPageSize)
         pump()
     }

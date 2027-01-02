@@ -430,9 +430,9 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         row(3, .action(ru ? "Журнал клипов" : "Clips log", key, "rank.log"))
         row(3, .footer(ru ? "Журнал остаётся на устройстве. При обращении в бот можно вставить нужные строки без личных данных." : "The log stays on your device. You can paste relevant lines into a report after removing personal data."))
         row(4, .header(ru ? "PawlyGram · публичная бета" : "PawlyGram · Public beta"))
-        row(4, .choose(ru ? "Ошибки и предложения" : "Bugs and suggestions", "", "feedback"))
+        row(4, .choose(ru ? "Жалобы и предложения" : "Reports and feedback", "", "feedback"))
         row(4, .choose(ru ? "Сайт проекта" : "Project website", "pawlygram.lol", "website"))
-        row(4, .footer(ru ? "Мы продолжаем улучшать клипы. Если что-то работает не так, напишите в @pawlygrambot, что произошло и как это повторить." : "We’re still improving Clips. If something goes wrong, tell @pawlygrambot what happened and how to reproduce it."))
+        row(4, .footer(ru ? "Лента собирается из открытых репостов TikTok и заявок. Часть роликов попадает в неё без ручной проверки. Мы не выражаем поддержку взглядам авторов. Если увидите нарушение, нажмите ••• → «Пожаловаться на клип». Жалобу рассмотрит владелец PawlyGram." : "The feed includes public TikTok reposts and submissions. Some clips appear without prior review. Their views belong to the creators. Tap ••• → Report clip to ask PawlyGram to review it."))
         row(5, .action(ru ? "Сбросить настройки клипов" : "Reset Clips settings", key, "settings.reset"))
     case .recommendations:
         toggle(0, .recommendations, ru ? "Персональная лента" : "Personalized feed")

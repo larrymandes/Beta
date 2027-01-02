@@ -58,6 +58,10 @@ The release notes also include a [GitHub CLI](https://cli.github.com/manual/gh_a
 <a id="clips"></a>
 ## Features
 
+For You includes public TikTok clips from reposts and user submissions. Some clips are selected automatically without prior review. You may encounter controversial opinions, political topics or upsetting footage. Inclusion in the feed does not imply endorsement by PawlyGram.
+
+Use **••• → Report clip** or send a link and a short explanation via /report in [@pawlygrambot](https://t.me/pawlygrambot). Please avoid forwarding the footage. The project owner will review the report and may remove the clip from PawlyGram recommendations. To report the original, contact TikTok.
+
 This guide covers `main`. Some features may arrive in the next release. Each release links to the source commit used to build its IPA.
 
 | Feed | What you’ll find |
@@ -121,7 +125,7 @@ When PawlyGram confirms there is no channel post, it hides the comments button. 
 
 Tap the current tab again. Individual posts can be private, deleted or restricted in your region. If an update is required, check the [latest release](https://github.com/larrymandes/PawlyGram-iOS/releases/latest).
 
-If the issue persists, check **Clips Settings → Clips log**. Choose **Clips Settings → Bugs and suggestions** to [message the project bot](https://t.me/pawlygrambot?start=feedback). Include the build number, iOS version, device model and steps to reproduce. The app does not send logs automatically.
+If the issue persists, check **Clips Settings → Clips log**. Choose **Clips Settings → Reports and feedback** to [message the project bot](https://t.me/pawlygrambot?start=feedback). Include the build number, iOS version, device model and steps to reproduce. The app does not send logs automatically.
 
 The project owner receives the report. The bot stores your message and Telegram ID for 30 days so you can get a reply. Never include personal chats, passwords or login codes. For public discussions, use [GitHub Issues](https://github.com/larrymandes/PawlyGram-iOS/issues/new).
 

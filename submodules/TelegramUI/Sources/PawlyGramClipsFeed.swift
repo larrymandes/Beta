@@ -49,6 +49,54 @@ struct PawlyGramClipOrder {
     }
 }
 
+// Compact private review list. Authentication of the Telegram message is
+// deliberately separate, and all mutations are revalidated by the bot.
+struct PGSubmission {
+    let number: Int
+    let version: Int
+    let approved: Bool
+    let link: URL
+    let topics: [UInt16]
+
+    static func parse(_ body: String, opened: URL) -> [PGSubmission]? {
+        let lines = body.components(separatedBy: "\n")
+        let prefix = "Заявки PawlyGram · №"
+        guard (4...53).contains(lines.count), lines[0].hasPrefix(prefix),
+              let job = Int(lines[0].dropFirst(prefix.count)), job > 0,
+              lines[1] == opened.absoluteString else { return nil }
+        var result: [PGSubmission] = []
+        var numbers = Set<Int>()
+        var ids = Set<String>()
+        for line in lines.dropFirst(3) {
+            let fields = line.components(separatedBy: " ")
+            guard fields.count == 3 else { return nil }
+            let key = fields[0].components(separatedBy: ".")
+            let path = fields[2].components(separatedBy: "/")
+            guard key.count == 3, let number = Int(key[0]), number > 0,
+                  numbers.insert(number).inserted, let version = Int(key[1]), version > 0,
+                  key[2] == "r" || key[2] == "a", path.count == 3, path[0].hasPrefix("@"),
+                  path[1] == "v" || path[1] == "p", UInt64(path[2]) != nil,
+                  ids.insert(path[2]).inserted else { return nil }
+            let kind = path[1] == "v" ? "video" : "photo"
+            let raw = "https://www.tiktok.com/\(path[0])/\(kind)/\(path[2])"
+            guard let url = PawlyGramClip.postURL(raw), url.absoluteString == raw,
+                  PawlyGramClip.isPostPath(url.path) else { return nil }
+            var topics = [UInt16]()
+            if fields[1] != "-" {
+                for value in fields[1].components(separatedBy: ",") {
+                    guard topics.count < 8, let topic = UInt16(value), topic > 0,
+                          !topics.contains(topic) else { return nil }
+                    topics.append(topic)
+                }
+            }
+            result.append(PGSubmission(number: number, version: version, approved: key[2] == "a",
+                                       link: url, topics: topics))
+        }
+        guard result.first?.link == opened else { return nil }
+        return result
+    }
+}
+
 // Only read public post metadata delivered in the HTML. Never serialize page state or cookies.
 struct PawlyGramClip {
     var media: URL
