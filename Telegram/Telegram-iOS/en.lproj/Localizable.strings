@@ -403,10 +403,10 @@
 
 // Tour
 "Tour.Title1" = "PawlyGram";
-"Tour.Text1" = "An unofficial client in the\nTelegram ecosystem, built\nwith the **Telegram API**.";
+"Tour.Text1" = "An unofficial client in the\n**Telegram** ecosystem";
 
 "Tour.Title2" = "Chats";
-"Tour.Text2" = "Open your **Telegram chats**\nand pick up where you left off.";
+"Tour.Text2" = "PawlyGram connects to your chats\nthrough the **Telegram API**.";
 
 "Tour.Title3" = "Share";
 "Tour.Text3" = "Send **photos, videos and files**\nto friends and groups.";

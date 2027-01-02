@@ -249,6 +249,7 @@ final class PawlyGramClipsPlayer: UIView {
             if oldValue != commentViewport {
                 dots.alpha = commentViewport == nil ? 1 : 0
                 setNeedsLayout()
+                layoutIfNeeded()
             }
         }
     }
@@ -449,8 +450,9 @@ final class PawlyGramClipsPlayer: UIView {
         let controlWidth = min(available, max(88, dots.intrinsicContentSize.width + 16))
         let centerY = compact ? bounds.height - 23 : (dotCenterY ?? bounds.height - 220)
         dots.frame = CGRect(x: (bounds.width - controlWidth) / 2, y: max(0, centerY - 22), width: controlWidth, height: 44)
-        loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        state.frame = bounds.insetBy(dx: 10, dy: 8)
+        let viewport = commentViewport ?? bounds
+        loader.center = CGPoint(x: viewport.midX, y: viewport.midY)
+        state.frame = viewport.insetBy(dx: 10, dy: 8)
         let side: CGFloat = bounds.width < 200 ? 46 : 66
         badge.bounds = CGRect(x: 0, y: 0, width: side, height: side)
         badge.center = loader.center

@@ -565,6 +565,14 @@ final class PGRanker {
 
     struct Scope {
         enum Match { case topic(UInt16), sound(UInt64) }
+        // Grid demand is independent of the player's preload setting. The
+        // Telegram reader still verifies candidates in batches of ten.
+        static let gridPageSize = 15
+        static func needsMore(loaded: Int, lastVisible: Int?, loading: Bool, finished: Bool, failed: Bool) -> Bool {
+            guard !loading, !finished, !failed, loaded > 0, let lastVisible else { return false }
+            return lastVisible >= loaded - 5
+        }
+
         let match: Match
         let title: String
     }

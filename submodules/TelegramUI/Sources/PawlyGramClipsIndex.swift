@@ -299,6 +299,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
     private var reserved = Set<UInt64>()
     var savedLikes = Set<UInt64>()
     private var misses = 0
+    private(set) var missingPosts = 0
     private var reasons = [UInt64: PGRanker.Pick]()
 
     func hidden(_ id: UInt64) -> Bool {
@@ -545,6 +546,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
         catalogFailed = false
         previous.removeAll()
         reserved.removeAll()
+        missingPosts = 0
         order.removeAll()
         fallback = false
         exhausted = false
@@ -872,6 +874,7 @@ final class PGRecommendations: PGInterestModel, PGStatisticsModel {
                         self.servedWeights[bound.row.tiktokId] = model.weights(bound.row.tiktokId)
                     }
                     self.reserved.formUnion(ids)
+                    if scope != nil { self.missingPosts += missing.count }
                     self.previous = Array((self.previous + rows.map { $0.row.tiktokId }).suffix(9))
                     self.order.append(contentsOf: rows.map { $0.row.mid })
                     self.misses = rows.isEmpty ? self.misses + 1 : 0

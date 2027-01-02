@@ -341,7 +341,7 @@ private enum ClipsPage: String {
         case .main: return PawlyGramClipsSettings.title(ru ? "ru" : "en")
         case .transfer: return ru ? "Перенос интересов" : "Transfer interests"
         case .recommendations: return ru ? "Рекомендации" : "Recommendations"
-        case .appearance: return ru ? "Оформление и вкладки" : "Appearance and tabs"
+        case .appearance: return ru ? "Прозрачность и вкладки" : "Transparency and tabs"
         case .discussion: return ru ? "Комментарии" : "Comments"
         case .feed: return ru ? "Лента и реакции" : "Feed and reactions"
         case .playback: return ru ? "Воспроизведение" : "Playback"
@@ -393,6 +393,17 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
     func toggle(_ section: Int32, _ option: ClipsOption, _ title: String) {
         row(section, .toggle(option, title, settings[keyPath: option.path]))
     }
+    func videoAboveComments(_ section: Int32) {
+        row(section, .header(ru ? "Просмотр с комментариями" : "Watching with comments"))
+        toggle(section, .liftVideo, ru ? "Видео над панелью" : "Video above the panel")
+        row(section, .footer(ru
+            ? "Клип уменьшится и целиком поместится над комментариями. Если раскрыть панель на весь экран или закрыть её, видео вернётся на место."
+            : "Fit the entire clip above comments. Expanding or closing the panel restores the usual size."))
+    }
+    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+    let systemHint = ru
+        ? "В iOS включено снижение прозрачности. Чтобы увидеть стекло, отключите его в разделе «Универсальный доступ» → «Дисплей и размер текста»."
+        : "Reduce Transparency is on. Turn it off in iOS Settings → Accessibility → Display & Text Size to see glass."
     switch page {
     case .main:
         let off = ru ? "Выкл." : "Off"
@@ -402,7 +413,9 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
         link(0, .playback, mode + " · " + quality)
         link(0, .appearance)
         link(0, .feed)
-        link(0, .discussion, settings.showComments ? "" : off)
+        let glass = settings.glassComments && !UIAccessibility.isReduceTransparencyEnabled
+        let style = glass ? (ru ? "Стекло" : "Glass") : (ru ? "Сплошной фон" : "Solid")
+        link(0, .discussion, settings.showComments ? style : off)
         link(0, .friends, settings.showFriends ? ClipsPage.period.valueTitle(settings.friendDays, ru: ru) : off)
         row(1, .header(ru ? "Для вас" : "For You"))
         link(1, .recommendations, settings.shuffle ? (ru ? "Случайно" : "Shuffle") : (settings.recommendations ? (ru ? "По интересам" : "Personalized") : off))
@@ -457,29 +470,35 @@ private func clipsEntries(page: ClipsPage, settings: PawlyGramClipsSettings, key
             ? "Если обложка не загружается из Telegram, PawlyGram запросит её у TikTok. Это касается и двух ближайших ссылок над экраном. Сервис увидит ваш IP и ссылку на клип ещё до нажатия. Текст сообщения и данные собеседника не передаются. При выключенной настройке используются только Telegram и кэш."
             : "If Telegram is slow or a preview is missing, PawlyGram asks TikTok. This includes up to two nearby links above the screen. TikTok can see your IP and the clip link before you tap. The message text and chat details stay private. Turn this off to use only Telegram and cached previews."))
     case .appearance:
-        row(0, .header(ru ? "Нижняя панель" : "Tab bar"))
-        toggle(0, .contactsTab, ru ? "Контакты" : "Contacts")
-        toggle(0, .callsTab, ru ? "Звонки" : "Calls")
-        toggle(0, .clipsTab, ru ? "Клипы" : "Clips")
-        row(0, .footer(ru ? "Чаты и настройки всегда рядом. Даже если скрыть «Клипы», ролики из чатов можно открыть." : "Chats and Settings always stay visible. You can still open clips from chats."))
-        row(1, .header(ru ? "Прозрачный фон" : "Translucent backgrounds"))
-        toggle(1, .glassTabs, ru ? "Вкладки «Для вас» и «Друзья»" : "Feed tabs")
-        toggle(1, .glassActions, ru ? "Панель реакций" : "Reaction controls")
-        toggle(1, .glassComments, ru ? "Комментарии" : "Comments")
-        row(1, .footer(ru ? "Выключите прозрачность для сплошного тёмного фона. Системное снижение прозрачности действует на все панели." : "Turn off for a solid dark background. Reduce Transparency in iOS applies to all panels."))
-        toggle(2, .liftVideo, ru ? "Видео над комментариями" : "Video above comments")
-        row(2, .footer(ru ? "Пока комментарии открыты частично, ролик целиком поместится над ними." : "Keep the whole clip visible above the partially open comments."))
+        row(0, .header(ru ? "Прозрачный фон" : "Transparent background"))
+        toggle(0, .glassComments, ru ? "Комментарии" : "Comments")
+        toggle(0, .glassActions, ru ? "Лайки и действия" : "Likes and actions")
+        toggle(0, .glassTabs, ru ? "Верхние вкладки" : "Feed tabs")
+        row(0, .footer(reduceTransparency ? systemHint : (ru
+            ? "Включите стекло для нужных панелей. У остальных будет сплошной тёмный фон."
+            : "Turn on glass for the panels you want. The others will have a solid dark background.")))
+        videoAboveComments(1)
+        row(2, .header(ru ? "Нижняя панель Telegram" : "Telegram tab bar"))
+        toggle(2, .contactsTab, ru ? "Контакты" : "Contacts")
+        toggle(2, .callsTab, ru ? "Звонки" : "Calls")
+        toggle(2, .clipsTab, ru ? "Клипы" : "Clips")
+        row(2, .footer(ru ? "Чаты и настройки всегда видны. Даже если скрыть «Клипы», ролики из чатов можно открыть." : "Chats and Settings always stay visible. You can still open clips from chats."))
     case .discussion:
         toggle(0, .comments, ru ? "Показывать комментарии" : "Show comments")
         toggle(0, .popular, ru ? "Сначала популярные" : "Most liked first")
-        row(1, .header(ru ? "Показывать в обсуждениях" : "Show in discussions"))
-        toggle(1, .relationships, ru ? "Метки «Друг» и «Знакомый»" : "Friend and Known labels")
-        toggle(1, .voiceComments, ru ? "Голосовые сообщения" : "Voice messages")
-        toggle(1, .stickerComments, ru ? "Стикеры" : "Stickers")
-        row(1, .footer(ru ? "Нажмите на метку рядом с именем, чтобы узнать, почему она появилась." : "Tap a label next to a name to see why it appears."))
+        toggle(0, .glassComments, ru ? "Прозрачный фон" : "Transparent background")
+        row(0, .footer(reduceTransparency ? systemHint : (ru
+            ? "Выключите прозрачность, если удобнее читать на сплошном тёмном фоне."
+            : "Turn off transparency to read on a solid dark background.")))
+        videoAboveComments(1)
+        row(2, .header(ru ? "Показывать в обсуждениях" : "Show in discussions"))
+        toggle(2, .relationships, ru ? "Метки у имён" : "Name labels")
+        toggle(2, .voiceComments, ru ? "Голосовые сообщения" : "Voice messages")
+        toggle(2, .stickerComments, ru ? "Стикеры" : "Stickers")
+        row(2, .footer(ru ? "Нажмите «Друг» или «Знакомый» рядом с именем, чтобы узнать, почему появилась эта метка." : "Tap Friend or Known next to a name to see why the label appears."))
         let count = settings.ignoredCommenters.count
-        row(2, .choose(ru ? "Скрытые пользователи" : "Hidden users", count == 0 ? (ru ? "Нет" : "None") : String(count), "ignore"))
-        row(2, .footer(ru ? "Чтобы скрыть автора, удерживайте его комментарий. Фильтры действуют только для вас в «Клипах» и не блокируют личные сообщения." : "Hold a comment to hide its author. These filters only apply to your Clips and do not block private messages."))
+        row(3, .choose(ru ? "Скрытые пользователи" : "Hidden users", count == 0 ? (ru ? "Нет" : "None") : String(count), "ignore"))
+        row(3, .footer(ru ? "Чтобы скрыть автора, удерживайте его комментарий. Фильтры действуют только для вас в «Клипах» и не блокируют личные сообщения." : "Hold a comment to hide its author. These filters only apply to your Clips and do not block private messages."))
     case .playback:
         row(0, .header(ru ? "Звук и качество" : "Sound and quality"))
         toggle(0, .showMusic, ru ? "Музыка в меню клипа" : "Sound in the clip menu")
@@ -684,8 +703,8 @@ func pawlyGramClipsSearchItems(language: String) -> [SettingsSearchableItem] {
         (.transfer, ["импорт", "экспорт", "репосты", "reposts", "import", "export"]),
         (.recommendations, ["рекомендации", "статистика", "сбросить просмотренные", "темы", "скрытые авторы", "перемешать", "shuffle", "stats", "recommendations"]),
         (.feed, ["лайки", "реакции", "обложки", "предпросмотр", "likes", "reactions", "previews", "covers"]),
-        (.appearance, ["оформление", "вкладки", "панель", "звонки", "контакты", "прозрачность", "видео над комментариями", "appearance", "tabs", "calls", "contacts", "glass", "translucent"]),
-        (.discussion, ["комментарии", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
+        (.appearance, ["оформление", "вкладки", "панель", "звонки", "контакты", "прозрачность", "стекло", "сплошной фон", "прозрачный фон", "видео над комментариями", "видео над панелью", "transparency", "appearance", "tabs", "calls", "contacts", "glass", "translucent"]),
+        (.discussion, ["комментарии", "прозрачность", "стекло", "фон комментариев", "метки", "видео над комментариями", "видео над панелью", "video above comments", "transparency", "игнор", "скрытые пользователи", "знакомый", "друг", "стикеры", "голосовые", "comments", "stickers", "voice", "ignore"]),
         (.playback, ["звук", "музыка", "трек", "music", "видео целиком", "вписать", "на весь экран", "умный", "размер", "smart", "fit video", "жесты", "качество", "перемотка", "HD", "карусель", "фото", "точки", "ускорение", "2x", "2×", "speed", "carousel", "playback", "quality", "mute", "seek"]),
         (.friends, ["друзья", "просмотренные", "ответ", "текст сообщения", "friends", "watched", "reply", "message text"]),
         (.sources, ["чаты", "исключения", "избранные", "группы", "каналы", "chats", "exceptions", "favorites"]),

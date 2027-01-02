@@ -351,6 +351,43 @@ precondition(replayPage(reopened).isEmpty)
 precondition(reopened.events[firstClip]?.earlierViews == 1 && reopened.events[firstClip]?.earlierFinishes == 1)
 precondition(reopened.events[firstClip]?.liked == false && reopened.events[firstClip]?.seconds == 0)
 
+// An explicit topic spans multiple Telegram reads, including child topics,
+// watched clips and likes. A short grid must fetch even without a scroll.
+do {
+    let rows = pgSnapshot.rows.map { row in
+        PGSnapshot.Row(mid: row.mid, tiktokId: row.tiktokId, author: row.author,
+            sound: 9, tags: [2], duration: row.duration, created: row.created,
+            popularity: row.popularity, language: row.language, photo: row.photo,
+            flags: row.flags, day: row.day)
+    }
+    let catalog = PGSnapshot(revision: pgSnapshot.revision, source: pgSnapshot.source,
+        tags: pgSnapshot.tags, rows: rows, byTikTokId: pgSnapshot.byTikTokId,
+        byteCount: pgSnapshot.byteCount, fileDigest: pgSnapshot.fileDigest, latestDay: pgSnapshot.latestDay)
+    let model = PGRanker(catalog)
+    var state = PGHistory()
+    for row in rows { state.record(row.tiktokId, at: 100) { $0.liked = true; $0.seen = true } }
+    for match in [PGRanker.Scope.Match.topic(1), .topic(2), .sound(9)] {
+        let selection = PGRanker.Scope(match: match, title: "Test")
+        let first = model.matching(selection, history: state, reserved: [], minDay: 19000)
+        let second = model.matching(selection, history: state, reserved: Set(first), minDay: 19000)
+        precondition(first.count == 10 && second.count == 6)
+        precondition(first + second == rows.map { $0.tiktokId })
+        precondition(model.matching(selection, history: state, reserved: Set(first + second), minDay: 19000).isEmpty)
+        precondition(model.matching(selection, history: state, reserved: [], minDay: 19001).isEmpty)
+    }
+    state.hiddenTags = [1]
+    let child = PGRanker.Scope(match: .topic(2), title: "Test")
+    precondition(model.matching(child, history: state, reserved: [], minDay: 0).isEmpty)
+    typealias Scope = PGRanker.Scope
+    precondition(Scope.needsMore(loaded: 4, lastVisible: 3, loading: false, finished: false, failed: false))
+    precondition(Scope.needsMore(loaded: 15, lastVisible: 10, loading: false, finished: false, failed: false))
+    precondition(!Scope.needsMore(loaded: 15, lastVisible: 8, loading: false, finished: false, failed: false))
+    precondition(!Scope.needsMore(loaded: 15, lastVisible: nil, loading: false, finished: false, failed: false))
+    precondition(!Scope.needsMore(loaded: 15, lastVisible: 14, loading: true, finished: false, failed: false))
+    precondition(!Scope.needsMore(loaded: 15, lastVisible: 14, loading: false, finished: true, failed: false))
+    precondition(!Scope.needsMore(loaded: 15, lastVisible: 14, loading: false, finished: false, failed: true))
+}
+
 // Diversity still applies in a small catalog where every author is the same.
 let soundRows = pgSnapshot.rows.enumerated().map { i, row in
     PGSnapshot.Row(mid: row.mid, tiktokId: row.tiktokId, author: 1, sound: UInt64(i % 2 + 1), tags: row.tags,
@@ -412,6 +449,31 @@ precondition(PawlyGramClipOrder.pinned([10, 11, 12, 13], displayed: [11, 12]) ==
 precondition(PawlyGramClipOrder.pinned([10, 11, 13], displayed: [11, 12]) == [11, 10, 13])
 
 let phone = CGRect(x: 0, y: 0, width: 393, height: 852)
+do {
+    func top(_ y: CGFloat, _ panel: CGFloat, large: Bool = false) -> CGFloat? {
+        PGVideoLayout.sheetTop(measured: y, panelHeight: panel, windowHeight: phone.height,
+            safeTop: 59, safeBottom: 34, fraction: 0.67, expanded: large)
+    }
+    precondition(top(325, 520) == 325)
+    precondition(top(0, 527) == 325)
+    let fallback = top(0, phone.height)!
+    precondition(fallback > 300 && fallback < 325)
+    precondition(top(0, phone.height, large: true) == nil)
+    precondition(top(110, 742, large: true) == nil)
+    precondition(top(.nan, 500) == nil)
+    for screen in [phone, CGRect(x: 0, y: 0, width: 320, height: 568), CGRect(x: 0, y: 0, width: 820, height: 1180)] {
+        let edge = screen.height * 0.38
+        let lifted = PGVideoLayout.aboveComments(in: screen, sheetTop: edge, safeTop: 59)
+        let frame = lifted.frame!
+        precondition(lifted.opacity == 0 && frame.minY == 59 && abs(frame.maxY - edge + 6) < 0.01)
+        precondition(frame.width == screen.width && frame.height > 0)
+        let restored: [CGFloat?] = [nil, 0, 60, screen.height, screen.height + 10]
+        for y in restored {
+            let normal = PGVideoLayout.aboveComments(in: screen, sheetTop: y, safeTop: 59)
+            precondition(normal.frame == nil && normal.opacity == 1)
+        }
+    }
+}
 precondition(PGVideoLayout.canFill(CGSize(width: 1080, height: 1920), in: phone))
 for size in [CGSize(width: 1920, height: 1080), CGSize(width: 720, height: 720), CGSize(width: 576, height: 1256)] {
     precondition(!PGVideoLayout.canFill(size, in: phone))

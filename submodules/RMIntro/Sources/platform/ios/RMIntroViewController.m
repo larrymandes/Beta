@@ -207,9 +207,9 @@ typedef enum {
             }
         }
         if ([[[NSLocale.preferredLanguages firstObject] lowercaseString] hasPrefix:@"ru"]) {
-            tourStrings[@"Tour.Text1"] = @"Неофициальный клиент\nв экосистеме Telegram.\nИспользует **Telegram API**.";
+            tourStrings[@"Tour.Text1"] = @"Неофициальный клиент\nв экосистеме **Telegram**";
             tourStrings[@"Tour.Title2"] = @"Чаты";
-            tourStrings[@"Tour.Text2"] = @"Ваши **чаты Telegram** и каналы\nуже здесь. Просто войдите.";
+            tourStrings[@"Tour.Text2"] = @"Ваши чаты и каналы доступны\nчерез **Telegram API**.";
             tourStrings[@"Tour.Title3"] = @"Общение";
             tourStrings[@"Tour.Text3"] = @"Делитесь **фото и видео**\nс друзьями и в группах.";
             tourStrings[@"Tour.Title4"] = @"Приватность";

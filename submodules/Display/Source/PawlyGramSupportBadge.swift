@@ -154,6 +154,8 @@ public final class PawlyGramSupportBadge: UIControl {
             self.style = style
         }
         isHidden = visibleId == nil
+        // Chat rows and navigation titles own the tap, including the space occupied by the badge.
+        isUserInteractionEnabled = visibleId != nil && style != .plain
         guard visibleId != nil else { return false }
         if dog == nil {
             let image = UIImageView(image: Self.poster)
@@ -165,7 +167,7 @@ public final class PawlyGramSupportBadge: UIControl {
         }
         accessibilityLabel = russian ? "Поддержал PawlyGram" : "PawlyGram supporter"
         isAccessibilityElement = true
-        accessibilityTraits = .button
+        accessibilityTraits = isUserInteractionEnabled ? .button : .image
         syncPlayback()
         return true
     }
@@ -245,13 +247,13 @@ public final class PawlyGramSupportBadge: UIControl {
     }
 
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        return bounds.insetBy(dx: -3, dy: -4).contains(point)
+        return isUserInteractionEnabled && !isHidden && bounds.insetBy(dx: -3, dy: -4).contains(point)
     }
 
     public static var presentSupport: ((UIViewController, Bool) -> Void)?
 
     @objc private func details() {
-        guard let userId, PawlyGramSupporters.contains(userId),
+        guard isUserInteractionEnabled, style != .plain, let userId, PawlyGramSupporters.contains(userId),
               var controller = window?.rootViewController else { return }
         while let presented = controller.presentedViewController { controller = presented }
         guard !controller.isBeingDismissed, !controller.isBeingPresented else { return }

@@ -56,10 +56,16 @@ class BrandingTests(unittest.TestCase):
         self.check_png(self.resources / "Resources/intro/PawlyWelcome.png", 720, color_type=6)
         tour = (self.resources / "en.lproj/Localizable.strings").read_text(encoding="utf-8")
         self.assertIn('"Tour.Title1" = "PawlyGram";', tour)
-        self.assertRegex(tour, r'"Tour\.Text1" = ".*Telegram API.*";')
         intro = (ROOT / "submodules/RMIntro/Sources/platform/ios/RMIntroViewController.m").read_text(encoding="utf-8")
         self.assertIn('set_pawly_texture(setup_texture(@"PawlyWelcome.png", color))', intro)
         self.assertIn('imageNamed:@"PawlyWelcome.png"', intro)
+        for text, key in [(tour, '"Tour.Text{}" = "'), (intro, 'tourStrings[@"Tour.Text{}"] = @"')]:
+            first = text.split(key.format(1), 1)[1].split('";', 1)[0]
+            chats = text.split(key.format(2), 1)[1].split('";', 1)[0]
+            self.assertEqual(first.count(r"\n"), 1)
+            self.assertIn("Telegram", first)
+            self.assertNotIn("API", first)
+            self.assertIn("**Telegram API**", chats)
         self.assertNotIn("telegram_plane", intro)
 
 

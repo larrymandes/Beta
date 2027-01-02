@@ -112,7 +112,7 @@ private final class ClipCommentTextContent {
 
 private final class ClipCommentCell: UITableViewCell {
     private let avatar = AvatarNode(font: .systemFont(ofSize: 14, weight: .medium))
-    private let moderationAvatar = UIImageView(image: PawlyGramSupportBadge.heroPoster)
+    private let moderationAvatar = UIImageView(image: UIImage(named: "PawlyCoral") ?? PawlyGramSupportBadge.poster)
     private let moderationCheck = UIImageView(image: PawlyGramClipsController.blueCheck)
     private let authorButton = UIButton(type: .custom)
     private let supporter = PawlyGramSupportBadge(frame: .zero)
@@ -250,8 +250,8 @@ private final class ClipCommentCell: UITableViewCell {
         avatar.view.isUserInteractionEnabled = true
         avatar.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(avatarTapped)))
         contentView.addSubview(avatar.view)
-        moderationAvatar.contentMode = .scaleAspectFit
-        moderationAvatar.backgroundColor = UIColor(white: 0.18, alpha: 1)
+        moderationAvatar.contentMode = .scaleAspectFill
+        moderationAvatar.backgroundColor = .systemRed
         moderationAvatar.clipsToBounds = true
         moderationAvatar.isUserInteractionEnabled = true
         moderationAvatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(profileTapped)))
@@ -715,6 +715,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     deinit {
+        tracker?.invalidate()
         liveRequest.dispose()
         liveArrivals.dispose()
         liveRemovals.dispose()
@@ -734,23 +735,27 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     }
 
     var glass: Bool { filters.glassComments && !UIAccessibility.isReduceTransparencyEnabled }
+    var liftVideo: Bool { filters.liftVideo }
+    static let compactFraction: CGFloat = 0.67
     static let canvas = UIColor(white: 0.108, alpha: 1)
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
-        // The small sheet inherits the window's material on recent iOS. Keep
-        // foreground and backdrop in the same fixed palette at every detent.
         view.overrideUserInterfaceStyle = .dark
-        view.isOpaque = !glass
-        view.backgroundColor = glass ? .clear : Self.canvas
-        if glass {
-            let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-            backdrop.overrideUserInterfaceStyle = .dark
+        if !glass {
+            view.backgroundColor = Self.canvas
+        } else if #available(iOS 26.0, *) {
+            // A standard system background lets the page sheet provide its own
+            // continuous glass at the short detent and material at full height.
+            view.backgroundColor = .secondarySystemBackground
+        } else {
+            view.isOpaque = false
+            view.backgroundColor = .clear
+            let backdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
             backdrop.frame = view.bounds
             backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            backdrop.contentView.backgroundColor = UIColor.black.withAlphaComponent(0.56)
             backdrop.isUserInteractionEnabled = false
             view.insertSubview(backdrop, at: 0)
         }
@@ -758,8 +763,13 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeSheet))
         NotificationCenter.default.addObserver(self, selector: #selector(supportersChanged), name: PawlyGramSupporters.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-        table.isOpaque = !glass
-        table.backgroundColor = glass ? .clear : Self.canvas
+        table.isOpaque = false
+        table.backgroundColor = .clear
+        if #available(iOS 26.0, *), glass {
+            // The table already starts below the title and ends above the composer.
+            table.topEdgeEffect.isHidden = true
+            table.bottomEdgeEffect.isHidden = true
+        }
         table.separatorStyle = .none
         table.dataSource = self
         table.delegate = self
@@ -859,24 +869,45 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
     var sheetPosition: ((CGFloat?) -> Void)?
     private final class SheetTracker: NSObject {
         weak var owner: PawlyGramClipComments?
-        private var lastTop: CGFloat?
-        private var lastSize: CGSize?
         @objc func tick(_ link: CADisplayLink) {
             guard let owner else { link.invalidate(); return }
-            guard let panel = owner.navigationController?.presentationController?.presentedView,
-                  let parent = panel.superview, let window = panel.window else { return }
-            let frame = panel.layer.presentation()?.frame ?? panel.frame
-            let top = parent.convert(frame, to: window).minY
-            if top != lastTop || window.bounds.size != lastSize {
-                lastTop = top
-                lastSize = window.bounds.size
-                owner.sheetPosition?(top)
-            }
+            owner.updateSheetPosition()
         }
     }
+
     private var tracker: CADisplayLink?
+    private var lastTop: CGFloat?
+    private var lastWindowSize: CGSize = .zero
+    private var lastInsets: UIEdgeInsets = .zero
+
+    private func updateSheetPosition(force: Bool = false) {
+        guard let sheetPosition, let navigation = navigationController,
+              let panel = navigation.viewIfLoaded, let window = panel.window else { return }
+        // The thing that moves on iOS 26+ is often an ancestor of the navigation
+        // view. Convert between presentation layers all the way to the window.
+        let y: CGFloat
+        if let layer = panel.layer.presentation(), let root = window.layer.presentation() {
+            y = layer.convert(layer.bounds, to: root).minY
+        } else {
+            y = panel.convert(panel.bounds, to: window).minY
+        }
+        let insets = window.safeAreaInsets
+        let large = navigation.sheetPresentationController?.selectedDetentIdentifier == .large
+        let fraction: CGFloat
+        if #available(iOS 16.0, *) { fraction = Self.compactFraction } else { fraction = 0.5 }
+        let top = PGVideoLayout.sheetTop(measured: y, panelHeight: panel.bounds.height,
+            windowHeight: window.bounds.height, safeTop: insets.top, safeBottom: insets.bottom,
+            fraction: fraction, expanded: large || panel.traitCollection.verticalSizeClass == .compact)
+        guard force || top != lastTop || window.bounds.size != lastWindowSize || insets != lastInsets else { return }
+        lastTop = top
+        lastWindowSize = window.bounds.size
+        lastInsets = insets
+        sheetPosition(top)
+    }
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.presentationController?.presentedView?.overrideUserInterfaceStyle = .dark
         if sheetPosition != nil && tracker == nil {
             let target = SheetTracker()
             target.owner = self
@@ -902,6 +933,7 @@ final class PawlyGramClipComments: UIViewController, UITableViewDataSource, UITa
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        updateSheetPosition(force: true)
         startLive()
         composer.prepareKeyboard()
     }

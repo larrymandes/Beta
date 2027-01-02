@@ -484,6 +484,29 @@ struct PGChatWindow {
 }
 
 enum PGVideoLayout {
+    // The presentation controller can report a full-window wrapper, even at
+    // a short detent. Use the actual navigation view first, then its height.
+    static func sheetTop(measured: CGFloat, panelHeight: CGFloat, windowHeight: CGFloat,
+                         safeTop: CGFloat, safeBottom: CGFloat, fraction: CGFloat,
+                         expanded: Bool) -> CGFloat? {
+        guard !expanded, windowHeight > 0, panelHeight > 0, measured.isFinite else { return nil }
+        if measured > 1 { return measured }
+        let fromHeight = windowHeight - panelHeight
+        if fromHeight > safeTop + 44 { return fromHeight }
+        return windowHeight - safeBottom - (windowHeight - safeTop - safeBottom) * fraction
+    }
+
+    static func aboveComments(in bounds: CGRect, sheetTop: CGFloat?, safeTop: CGFloat) -> (frame: CGRect?, opacity: CGFloat) {
+        guard let y = sheetTop, y.isFinite, bounds.width > 0, bounds.height > 0 else { return (nil, 1) }
+        // Blend back to normal framing when approaching the large detent or dismissal.
+        let free = y - safeTop
+        let lift = min(1, (free - 22) / 68, (bounds.height - y) / 90)
+        guard lift > 0 else { return (nil, 1) }
+        let top = safeTop * lift
+        let bottom = bounds.height - (bounds.height - y + 6) * lift
+        return (CGRect(x: 0, y: top, width: bounds.width, height: max(1, bottom - top)), 1 - lift)
+    }
+
     static func canFill(_ source: CGSize, in bounds: CGRect) -> Bool {
         guard source.height > 0, bounds.width > 0, bounds.height > bounds.width else { return false }
         let aspect = source.width / source.height

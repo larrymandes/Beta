@@ -396,7 +396,9 @@ final class PawlyGramClipsFeed {
     private(set) var personalize = true
     var scope: PGRanker.Scope? { recommendations.scope }
     private var ranked: Bool { scope != nil || (personalize && !shuffle && !friends && !likedOnly) }
+    private var selectionHasOverflow = false
     var finishedCatalog: Bool {
+        if scope != nil && selectionHasOverflow { return false }
         if scope == nil && shuffle && !friends && !likedOnly { return exhausted && !failed }
         return ranked && recommendations.exhausted && !recommendations.fallback && !recommendations.catalogFailed
     }
@@ -420,7 +422,7 @@ final class PawlyGramClipsFeed {
     // A few missing posts should not strand a new viewer on an empty page.
     // Stay conservative on transport errors and background preloading.
     private var failureLimit: Int {
-        ranked && standalone == nil && !warmingStartup && items.isEmpty ? 10 : 5
+        ranked && standalone == nil && !warmingStartup && (items.isEmpty || scope != nil) ? 10 : 5
     }
     private var missingUntil: [URL: Date] = [:]
     private var reading = false
@@ -938,7 +940,8 @@ final class PawlyGramClipsFeed {
         warmingStartup = false
         self.shuffle = shuffle
         lookAhead = preload ? 7 : 2
-        limit = max(0, index - beforeCount) + lookAhead
+        let target = max(0, index - beforeCount) + lookAhead
+        limit = scope == nil ? target : max(limit, target)
     }
 
     func reset(liked: Bool, link: URL? = nil, origin: EngineMessage? = nil, reload: Bool = false, friends: Bool = false, scope: PGRanker.Scope? = nil) {
@@ -946,6 +949,7 @@ final class PawlyGramClipsFeed {
         warmingStartup = false
         self.friends = friends
         recommendations.reset(scope: scope)
+        selectionHasOverflow = false
         if !liked && !friends { recommendations.reloadNeeded = false }
         friendRows.removeAll()
         friendMessages.removeAll()
@@ -989,7 +993,7 @@ final class PawlyGramClipsFeed {
         slow.removeAll()
         failures = 0
         items.removeAll()
-        limit = lookAhead
+        limit = scope == nil ? lookAhead : PGRanker.Scope.gridPageSize
         failed = false
         if reload {
             let rejectedIDs = Set(rejected.keys)
@@ -1009,12 +1013,27 @@ final class PawlyGramClipsFeed {
         let now = Date()
         resolved = resolved.filter { now.timeIntervalSince($0.value.0) < 900 }
         missingUntil = missingUntil.filter { $0.value > now }
-        if ranked && link == nil {
+        if scope == nil && ranked && link == nil {
             // A refresh immediately after a failed batch should try the
             // next posts, without suppressing a direct link or a chat share.
             skipped.formUnion(missingUntil.keys.filter { resolved[$0] == nil })
         }
         open()
+    }
+
+    var selectionUnavailable: Int {
+        scope == nil ? 0 : skipped.count + recommendations.missingPosts
+    }
+
+    // Request more grid cells without advancing the watch cursor. A manual
+    // continuation after a failed batch keeps all verified playable clips.
+    func extendSelection() {
+        guard scope != nil, permitted, !loading else { return }
+        failures = 0
+        failed = false
+        recommendations.retryCatalog()
+        limit = max(limit, items.count + PGRanker.Scope.gridPageSize)
+        pump()
     }
 
     func open(at index: Int = 0) {
@@ -1315,8 +1334,14 @@ final class PawlyGramClipsFeed {
                    !seenIds.insert(key).inserted { continue }
             }
             if let scope, let clip = resolved[post.url]?.1 {
-                guard let tid = UInt64(clip.id), recommendations.row(tid)?.mid == id else { continue }
-                if case let .sound(key) = scope.match, let actual = clip.musicId, UInt64(actual) != key { continue }
+                guard let tid = UInt64(clip.id), recommendations.row(tid)?.mid == id else {
+                    skipped.insert(post.url)
+                    continue
+                }
+                if case let .sound(key) = scope.match, let actual = clip.musicId, UInt64(actual) != key {
+                    skipped.insert(post.url)
+                    continue
+                }
             }
             if !skipped.contains(post.url) {
                 if match == id || standalone == post.url { continue }
@@ -1328,6 +1353,7 @@ final class PawlyGramClipsFeed {
             }
             if queue.count >= limit + 1 { break }
         }
+        selectionHasOverflow = scope != nil && queue.count > limit
         if queue.count < limit && failures < failureLimit {
             if friends { readFriends() }
             else if !likedOnly || pageBudget > 0 { readPage() }

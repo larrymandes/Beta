@@ -280,7 +280,10 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
                 if self.offline {
                     self.notice(self.tr("Нет подключения", "Offline"), symbol: "wifi.slash")
                 } else if wasOffline {
-                    if self.current == nil && !self.feed.anchored { self.refresh() }
+                    if self.feed.scope != nil && (self.selectionGrid != nil || self.current == nil) {
+                        // A normal pull-to-refresh would leave the selected topic.
+                        self.feed.resumeAfterNetwork(at: self.index)
+                    } else if self.current == nil && !self.feed.anchored { self.refresh() }
                     else if self.current != nil && self.currentPlayer.needsRetry { self.retryCurrentClip() }
                     else { self.feed.resumeAfterNetwork(at: self.index) }
                 }
@@ -756,6 +759,7 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
             }
         } else {
             tabGlass.effect = nil
+            tabGlass.layer.borderWidth = 0
             tabGlass.backgroundColor = solid
         }
         rail.overrideUserInterfaceStyle = .dark
@@ -1255,11 +1259,12 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
     }
 
     private func received() {
-        guard (showing || mini) && UIApplication.shared.applicationState != .background else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
         if let grid = selectionGrid {
             grid.refreshGrid()
             return
         }
+        guard showing || mini else { return }
         if refreshing && (!feed.loading || !feed.items.isEmpty) {
             refreshing = false
             pullRaw = 0
@@ -2296,13 +2301,11 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         let navigation = UINavigationController(rootViewController: comments)
         navigation.overrideUserInterfaceStyle = .dark
         navigation.view.overrideUserInterfaceStyle = .dark
-        navigation.view.isOpaque = !comments.glass
-        navigation.view.backgroundColor = comments.glass ? .clear : PawlyGramClipComments.canvas
         let bar = navigation.navigationBar
         let appearance = UINavigationBarAppearance()
         if comments.glass {
             appearance.configureWithTransparentBackground()
-            appearance.backgroundColor = UIColor.black.withAlphaComponent(0.28)
+            appearance.shadowColor = .clear
         } else {
             appearance.configureWithOpaqueBackground()
             appearance.backgroundColor = PawlyGramClipComments.canvas
@@ -2311,47 +2314,47 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
         bar.standardAppearance = appearance
         bar.scrollEdgeAppearance = appearance
         bar.compactAppearance = appearance
+        bar.compactScrollEdgeAppearance = appearance
         bar.overrideUserInterfaceStyle = .dark
         navigation.modalPresentationStyle = .pageSheet
         if let sheet = navigation.sheetPresentationController {
             if #available(iOS 16.0, *) {
-                sheet.detents = [.custom { $0.maximumDetentValue * 0.67 }, .large()]
+                sheet.detents = [.custom { $0.maximumDetentValue * PawlyGramClipComments.compactFraction }, .large()]
             } else {
                 sheet.detents = [.medium(), .large()]
             }
+            sheet.selectedDetentIdentifier = sheet.detents.first?.identifier
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
         }
-        if preferences.liftVideo && !mini {
-            comments.sheetPosition = { [weak self] top in
-                guard let self, self.players.count == 3 else { return }
-                let size = self.stage.bounds.size
-                var visible: CGRect?
-                var opacity: CGFloat = 1
-                if let top, let window = self.stage.window, size.height > 0, size.width > 0, !self.mini {
-                    let y = self.stage.convert(CGPoint(x: 0, y: top), from: window).y
-                    let safe = self.stage.safeAreaInsets.top
-                    // Interpolate back to the full player as the sheet approaches either end.
-                    let amount = max(0, min(1, min((y - safe - 24) / 70, (size.height - y) / 95)))
-                    if amount > 0 {
-                        let topInset = min(safe, y * 0.2) * amount
-                        visible = CGRect(x: 0, y: topInset, width: size.width, height: max(1, size.height - (size.height - y + 6) * amount - topInset))
-                        opacity = 1 - amount
-                    }
+        if comments.liftVideo && !mini {
+            comments.sheetPosition = { [weak self, weak comments] top in
+                guard let self, self.activeComments === comments, self.players.count == 3 else { return }
+                let y = top.flatMap { value -> CGFloat? in
+                    guard let window = self.stage.window, !self.mini else { return nil }
+                    return self.stage.convert(CGPoint(x: 0, y: value), from: window).y
                 }
-                self.currentPlayer.commentViewport = visible
+                let layout = PGVideoLayout.aboveComments(in: self.stage.bounds, sheetTop: y,
+                    safeTop: max(self.topExclusion, self.stage.safeAreaInsets.top))
+                let opacity = layout.opacity
+                self.currentPlayer.commentViewport = layout.frame
                 self.tabs.alpha = opacity
                 self.tabGlass.alpha = opacity
                 self.scopeButton.alpha = opacity
                 self.rail.alpha = opacity
                 self.info.alpha = opacity
+                self.seekPanel.alpha = opacity
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.shade.opacity = Float(opacity)
                 CATransaction.commit()
             }
         }
-        present(navigation, animated: true)
+        present(navigation, animated: true) { [weak self, weak comments] in
+            guard let self, let comments, self.activeComments === comments, self.players.count == 3 else { return }
+            let height = Int(self.currentPlayer.commentViewport?.height ?? 0)
+            self.feed.recommendations.monitor.log.add("Комментарии · стекло \(comments.glass) · видео сверху \(comments.liftVideo) · высота \(height)")
+        }
     }
 
     @objc private func shareClip() {
@@ -2529,6 +2532,11 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
                 preferences.chatCovers = settings.chatCovers
                 feed.configureChatCovers(settings.chatCovers)
             }
+            if settings.glassTabs != preferences.glassTabs || settings.glassActions != preferences.glassActions {
+                preferences.glassTabs = settings.glassTabs
+                preferences.glassActions = settings.glassActions
+                if isViewLoaded { applyMaterials() }
+            }
             if !settings.reactToShares { feed.cancelShareLookups() }
             if !settings.clipsTab { feed.stopWarmup() }
             preferences.reactToShares = settings.reactToShares
@@ -2695,7 +2703,6 @@ final class PawlyGramClipsController: ViewController, DarkTabBarContent {
             self.render()
         }
         feed.reset(liked: false, scope: scope)
-        feed.open(at: 10)
         let navigation = UINavigationController(rootViewController: grid)
         navigation.overrideUserInterfaceStyle = .dark
         navigation.modalPresentationStyle = .pageSheet
@@ -3156,7 +3163,7 @@ private final class PGClipSelectionGrid: UICollectionViewController, UICollectio
     private let message = UILabel()
     private let loader = UIActivityIndicatorView(style: .large)
     private var clips: [PawlyGramClip] = []
-    private var requested = 0
+    private var checkScheduled = false
     private var selection: String?
     var finished: ((String?) -> Void)?
 
@@ -3191,28 +3198,103 @@ private final class PGClipSelectionGrid: UICollectionViewController, UICollectio
         done?(selection)
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        refreshGrid()
+    }
+
+    private lazy var moreButton = UIBarButtonItem(title: nil, style: .plain, target: self, action: #selector(loadMore))
+    private let progress = UIActivityIndicatorView(style: .medium)
+    private lazy var working = UIBarButtonItem(customView: progress)
+
+    @objc private func loadMore() {
+        guard let scope = feed.scope, !feed.loading, feed.permitted else { return }
+        if feed.finishedCatalog {
+            // An explicit retry should recheck previously unavailable links.
+            feed.reset(liked: false, scope: scope)
+        } else {
+            feed.extendSelection()
+        }
+    }
+
+    private func checkVisibleEnd() {
+        guard !checkScheduled, !feed.loading, !feed.failed, !feed.finishedCatalog else { return }
+        checkScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.checkScheduled = false }
+            guard self.viewIfLoaded?.window != nil, self.finished != nil, self.selection == nil,
+                  !self.isBeingDismissed, self.navigationController?.isBeingDismissed != true,
+                  self.feed.scope != nil else { return }
+            self.collectionView.layoutIfNeeded()
+            let last = self.collectionView.indexPathsForVisibleItems.map { $0.item }.max()
+            if PGRanker.Scope.needsMore(loaded: self.clips.count, lastVisible: last,
+                loading: self.feed.loading, finished: self.feed.finishedCatalog, failed: self.feed.failed) {
+                self.feed.extendSelection()
+            }
+        }
+    }
+
     func refreshGrid() {
         guard isViewLoaded else { return }
         guard feed.hasAccess else { close(); return }
         if !feed.permitted && !feed.loading { close(); return }
-        if clips.map({ $0.id }) != feed.items.map({ $0.id }) {
-            clips = feed.items
-            collectionView.reloadData()
+        let next = feed.items
+        let oldCount = clips.count
+        let samePrefix = zip(clips, next).allSatisfy { $0.0.id == $0.1.id }
+        if next.count != oldCount || !samePrefix {
+            let append = samePrefix && oldCount > 0 && next.count > oldCount &&
+                collectionView.window != nil && collectionView.numberOfItems(inSection: 0) == oldCount
+            clips = next
+            if append {
+                // Preserve visible cells and their thumbnail requests during pagination.
+                UIView.performWithoutAnimation {
+                    collectionView.insertItems(at: (oldCount..<next.count).map { IndexPath(item: $0, section: 0) })
+                }
+            } else {
+                collectionView.reloadData()
+            }
         }
-        if clips.isEmpty && feed.loading {
+        let loading = feed.loading
+        let finished = feed.finishedCatalog
+        let skipped = feed.selectionUnavailable
+        let count = clips.count
+        if clips.isEmpty && loading {
             collectionView.backgroundView = loader
             loader.startAnimating()
         } else {
             loader.stopAnimating()
             collectionView.backgroundView = clips.isEmpty ? message : nil
-            if feed.failed {
-                message.text = ru ? "Не удалось загрузить подборку.\nПопробуйте ещё раз." : "Couldn't load clips. Please try again."
+            if feed.failed || skipped > 0 {
+                message.text = ru ? "Не удалось загрузить клипы.\nПопробуйте ещё раз." : "Couldn't load clips. Please try again."
             } else {
                 message.text = ru ? "В этой подборке пока нет доступных клипов" : "No available clips in this selection yet"
             }
         }
-        if feed.loading || clips.isEmpty { navigationItem.prompt = nil }
-        else if feed.finishedCatalog { navigationItem.prompt = ru ? "Все клипы подборки" : "All clips in this selection" }
+        let countText = ru ? "Загружено · \(count)" : "Loaded · \(count)"
+        if loading {
+            navigationItem.prompt = count == 0 ? (ru ? "Ищем клипы…" : "Finding clips…") : countText
+            if count > 0 { progress.startAnimating() }
+            navigationItem.rightBarButtonItem = count > 0 ? working : nil
+        } else {
+            progress.stopAnimating()
+            if finished {
+                let total = ru ? "Клипов · \(count)" : "Clips · \(count)"
+                navigationItem.prompt = skipped == 0 ? total :
+                    (ru ? "\(total)   Недоступно · \(skipped)" : "\(total)   Unavailable · \(skipped)")
+            } else if feed.failed {
+                navigationItem.prompt = ru ? "\(countText)   Загрузка прервана" : "\(countText)   Loading stopped"
+            } else {
+                navigationItem.prompt = countText
+            }
+            if finished {
+                moreButton.title = ru ? "Повторить" : "Retry"
+            } else {
+                moreButton.title = feed.failed ? (ru ? "Продолжить" : "Continue") : (ru ? "Ещё" : "More")
+            }
+            navigationItem.rightBarButtonItem = finished && skipped == 0 && !feed.failed ? nil : moreButton
+            checkVisibleEnd()
+        }
     }
 
     override func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { clips.count }
@@ -3245,12 +3327,7 @@ private final class PGClipSelectionGrid: UICollectionViewController, UICollectio
     }
 
     override func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        guard indexPath.item >= clips.count - 4, requested < clips.count else { return }
-        requested = clips.count
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.view.window != nil, self.feed.scope != nil, self.finished != nil else { return }
-            self.feed.open(at: self.requested + 6)
-        }
+        if indexPath.item >= clips.count - 5 { checkVisibleEnd() }
     }
 
     override func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
