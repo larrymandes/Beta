@@ -213,7 +213,11 @@ jobs:
           precondition(pgModel.hidden(baseline + 2, history: pgState))
           precondition(!pgModel.hidden(baseline + 4, history: pgState))
           let pgTopics = PGTopics.shared!
-          precondition(pgTopics.names.count == 190)
+          precondition(pgTopics.names.count == 89 && pgTopics.names[28] != nil && pgTopics.names[103] == nil)
+          let pgFilmEdit = pgTopics.classify(["desc":"#brothers#brothersmovie#brothersedit #tobeymaguire #tobeymaguireedit"])
+          precondition(Set(pgFilmEdit.keys) == Set<UInt16>([3, 4]))
+          precondition(pgTopics.classify(["desc":"#brothers"])[4] == nil)
+          precondition(pgTopics.classify(["desc":"#fragmovie"])[4] == nil)
           var pgReposts = PGRepostSummary()
           let pgItem: [String: Any] = ["id":"7300000000000000001", "desc":"#fyp#minecraft#5opka"]
           pgReposts.analyze(pgItem, topics: pgTopics)
