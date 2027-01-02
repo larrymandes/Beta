@@ -4,11 +4,6 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
-    inputs:
-      recover_3807:
-        description: Verify the two pinned artifacts from run 76 and publish only that identical IPA
-        type: boolean
-        default: false
 
 concurrency:
   group: pawlygram-${{ github.ref }}
@@ -38,7 +33,6 @@ jobs:
         run: python3 -I -B build-system/Make/PawlyGramIPA.py --check
 
   build:
-    if: ${{ !inputs.recover_3807 }}
     needs: preflight
     runs-on: macos-26-intel
     timeout-minutes: 360
@@ -590,14 +584,8 @@ jobs:
   # Only the finished IPA leaves this job. Publishing retains separate permissions.
   configure:
     name: Configure the unsigned IPA
-    needs: [preflight, build]
-    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && needs.preflight.result == 'success' &&
-      (needs.build.result == 'success' ||
-       (inputs.recover_3807 && needs.build.result == 'skipped' && github.repository == 'larrymandes/PawlyGram-iOS'))
-    permissions:
-      contents: read
-      actions: read
+    needs: build
+    if: github.ref == 'refs/heads/main'
     environment: pawlygram-ios
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -608,28 +596,17 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /build-system/Make/PawlyGramIPA.py
-          fetch-depth: 2
-      - name: Verify the original build and packaged IPA from run 76
-        if: inputs.recover_3807
-        id: recover
+      - name: Require an exact input artifact before downloading
         env:
-          GH_TOKEN: ${{ github.token }}
+          TEMPLATE_ID: ${{ needs.build.outputs.template_id }}
+          TEMPLATE_SHA256: ${{ needs.build.outputs.template_sha256 }}
+          VERSION: ${{ needs.build.outputs.app_version }}
+          NUMBER: ${{ needs.build.outputs.build_number }}
         run: |
           set -euo pipefail
-          original=47499c59baf688898d340efdb34096d202fd8aa4
-          test "$(git rev-parse HEAD^)" = "$original"
-          test "$(git diff --no-renames --name-only "$original" HEAD)" = .github/workflows/build.yml
-          mkdir input
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18437846579/zip" > template.zip
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18438675132/zip" > original.zip
-          echo "c9c9993a3b127db71f4571e6515b01a619c0e6a87b0336b969dbea868c3feb50  template.zip" | sha256sum --check
-          echo "974f3ae84f748a8bfb596bb0c606afa49902ab36fb1c1d2a33ed0b2f3b8edb5f  original.zip" | sha256sum --check
-          unzip -p template.zip PawlyGram.ipa.in > input/PawlyGram.ipa.in
-          unzip -p original.zip PawlyGram.ipa > original.ipa
-          test -s original.ipa
-          echo "sha256=$(sha256sum input/PawlyGram.ipa.in | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          [[ "$TEMPLATE_ID" =~ ^[1-9][0-9]*$ && "$TEMPLATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ && "$NUMBER" =~ ^[1-9][0-9]*$ ]]
       - name: Fetch the unconfigured build by artifact ID
-        if: ${{ !inputs.recover_3807 }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.template_id }}
@@ -638,13 +615,10 @@ jobs:
           digest-mismatch: error
       - name: Verify and configure the app
         env:
-          TEMPLATE_SHA256: ${{ steps.recover.outputs.sha256 || needs.build.outputs.template_sha256 }}
+          TEMPLATE_SHA256: ${{ needs.build.outputs.template_sha256 }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: python3 -I -B build-system/Make/PawlyGramIPA.py --package
-      - name: Require byte-for-byte equality with the original IPA
-        if: inputs.recover_3807
-        run: cmp --silent original.ipa PawlyGram.ipa
       # Outputs from jobs with secrets can be suppressed by the Actions runner.
       # Keep the checksum with the IPA in one digest-verified, run-scoped artifact.
       - name: Record final IPA digest
@@ -655,7 +629,7 @@ jobs:
       - name: Upload unsigned IPA and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: PawlyGram-IPA-${{ inputs.recover_3807 && '3807' || needs.build.outputs.build_number }}
+          name: PawlyGram-IPA-${{ needs.build.outputs.build_number }}
           path: |
             PawlyGram.ipa
             PawlyGram.ipa.sha256
@@ -667,8 +641,8 @@ jobs:
     name: Verify and publish PawlyGram
     needs: [build, configure]
     if: >-
-      !cancelled() && needs.configure.result == 'success' &&
-      github.repository == 'larrymandes/PawlyGram-iOS' && github.ref == 'refs/heads/main'
+      success() && github.repository == 'larrymandes/PawlyGram-iOS' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -680,13 +654,13 @@ jobs:
       - name: Download only the release bundle from this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: PawlyGram-IPA-${{ inputs.recover_3807 && '3807' || needs.build.outputs.build_number }}
+          name: PawlyGram-IPA-${{ needs.build.outputs.build_number }}
           digest-mismatch: error
 
       - name: Check the IPA against the final packaging digest
         env:
-          VERSION: ${{ inputs.recover_3807 && '13.5' || needs.build.outputs.app_version }}
-          NUMBER: ${{ inputs.recover_3807 && '3807' || needs.build.outputs.build_number }}
+          VERSION: ${{ needs.build.outputs.app_version }}
+          NUMBER: ${{ needs.build.outputs.build_number }}
         run: |
           set -euo pipefail
           test -s PawlyGram.ipa
@@ -717,9 +691,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ATTESTATION: ${{ steps.provenance.outputs.attestation-url }}
-          RECOVER: ${{ inputs.recover_3807 }}
-          VERSION: ${{ inputs.recover_3807 && '13.5' || needs.build.outputs.app_version }}
-          NUMBER: ${{ inputs.recover_3807 && '3807' || needs.build.outputs.build_number }}
+          VERSION: ${{ needs.build.outputs.app_version }}
+          NUMBER: ${{ needs.build.outputs.build_number }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ && "$NUMBER" =~ ^[0-9]+$ ]]
@@ -728,10 +701,6 @@ jobs:
           repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           run="$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           digest="$(cut -d ' ' -f1 PawlyGram.ipa.sha256)"
-          origin_note=""
-          if [[ "$RECOVER" == true ]]; then
-            origin_note="[Сборка приложения №76]($repo/actions/runs/53214753638) · [Код приложения]($repo/tree/47499c59baf688898d340efdb34096d202fd8aa4). При выпуске проверено полное совпадение IPA с файлом из сборки №76."
-          fi
           cat > notes.md <<EOF
           **PawlyGram для iOS** · публичная бета · iOS 15+ · arm64
 
@@ -745,9 +714,7 @@ jobs:
 
           Скачайте **PawlyGram.ipa** в разделе Assets. Перед установкой подпишите IPA самостоятельно.
 
-          $origin_note
-
-          [Выпуск GitHub Actions №$GITHUB_RUN_NUMBER ($GITHUB_REF_NAME)]($run) · [Исходный код $GITHUB_SHA]($repo/tree/$GITHUB_SHA) · [Подтверждение происхождения IPA]($ATTESTATION)
+          [Сборка GitHub Actions №$GITHUB_RUN_NUMBER ($GITHUB_REF_NAME)]($run) · [Исходный код $GITHUB_SHA]($repo/tree/$GITHUB_SHA) · [Подтверждение происхождения IPA]($ATTESTATION)
 
           **SHA-256** \`$digest\`
 
